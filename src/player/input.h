@@ -1,0 +1,25 @@
+/* input.h - evdev keyboards, mice and touch panels with hotplug */
+#ifndef TM_INPUT_H
+#define TM_INPUT_H
+
+#include <poll.h>
+
+enum { IE_KEY, IE_MOVE, IE_BUTTON, IE_WHEEL, IE_ABS };
+
+typedef struct {
+    int type;
+    int code;   /* IE_KEY/IE_BUTTON: evdev code */
+    int value;  /* IE_KEY: 0 release, 1 press, 2 autorepeat; IE_BUTTON: 0/1; IE_WHEEL: steps */
+    int dx, dy; /* IE_MOVE */
+    int ax, ay; /* IE_ABS: 0..65535 */
+} in_event_t;
+
+typedef void (*input_cb)(const in_event_t *ev, void *ud);
+
+/* grab = 1: take exclusive access so key presses never reach the console */
+int input_init(int grab);
+int input_pollfds(struct pollfd *pfd, int max);
+void input_dispatch(const struct pollfd *pfd, int n, input_cb cb, void *ud);
+int input_device_count(void);
+
+#endif

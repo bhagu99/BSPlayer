@@ -1,0 +1,19 @@
+#!/bin/sh
+# Supervisor wrapper. BusyBox init respawns this script whenever it exits, so
+# a crash of the player is recovered within about a second. The log lives in
+# RAM (/tmp) to avoid wearing the SD card.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export TINYMUSIC_APPLIANCE=1 TINYMUSIC_DATA=/data/tinymusic HOME=/data
+
+LOG=/tmp/log/tinymusic.log
+mkdir -p /tmp/log
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 524288 ]; then
+	mv -f "$LOG" "$LOG.1"
+fi
+
+echo "<5>tinymusicos: player starting" > /dev/kmsg
+/usr/bin/tinymusic >> "$LOG" 2>&1
+rc=$?
+echo "<4>tinymusicos: player exited with status $rc, restarting" > /dev/kmsg
+sleep 1

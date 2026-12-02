@@ -1,0 +1,235 @@
+/* input.c - evdev keyboards, mice and touch panels with hotplug (inotify) */
+#include "input.h"
+#include "util.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/inotify.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+#define MAX_DEV 16
+#define NBITS(x) ((((x) - 1) / (8 * sizeof(long))) + 1)
+#define TEST_BIT(bit, arr) ((arr[(bit) / (8 * sizeof(long))] >> ((bit) % (8 * sizeof(long)))) & 1)
+
+typedef struct {
+    int fd;
+    char name[32];
+    int is_abs;
+    struct input_absinfo ax, ay;
+    int absx, absy, abs_dirty;
+    int rdx, rdy;
+} dev_t_;
+
+static dev_t_ devs[MAX_DEV];
+static int ndev;
+static int ino_fd = -1;
+static int grab_mode;
+
+static void dev_open(const char *name)
+{
+    if (strncmp(name, "event", 5) != 0)
+        return;
+    for (int i = 0; i < ndev; i++)
+        if (!strcmp(devs[i].name, name))
+            return;
+    if (ndev >= MAX_DEV)
+        return;
+    char path[64];
+    snprintf(path, sizeof path, "/dev/input/%s", name);
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    unsigned long ev[NBITS(EV_MAX + 1)], keys[NBITS(KEY_MAX + 1)], abs[NBITS(ABS_MAX + 1)];
+    memset(ev, 0, sizeof ev);
+    memset(keys, 0, sizeof keys);
+    memset(abs, 0, sizeof abs);
+    if (ioctl(fd, EVIOCGBIT(0, sizeof ev), ev) < 0) {
+        close(fd);
+        return;
+    }
+    ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
+    ioctl(fd, EVIOCGBIT(EV_ABS, sizeof abs), abs);
+    int has_key = TEST_BIT(EV_KEY, ev);
+    int has_rel = TEST_BIT(EV_REL, ev);
+    int pointer_abs = TEST_BIT(EV_ABS, ev) && TEST_BIT(ABS_X, abs) && TEST_BIT(ABS_Y, abs) &&
+                      (TEST_BIT(BTN_TOUCH, keys) || TEST_BIT(BTN_LEFT, keys));
+    if (!has_key && !has_rel && !pointer_abs) {
+        close(fd);
+        return;
+    }
+    dev_t_ *d = &devs[ndev++];
+    memset(d, 0, sizeof *d);
+    d->fd = fd;
+    str_copy(d->name, sizeof d->name, name);
+    if (pointer_abs) {
+        d->is_abs = 1;
+        ioctl(fd, EVIOCGABS(ABS_X), &d->ax);
+        ioctl(fd, EVIOCGABS(ABS_Y), &d->ay);
+    }
+    if (grab_mode && has_key)
+        ioctl(fd, EVIOCGRAB, 1);
+    char dname[128] = "?";
+    ioctl(fd, EVIOCGNAME(sizeof dname), dname);
+    LOG("input: %s '%s'%s", path, dname, d->is_abs ? " (absolute pointer)" : "");
+}
+
+static void dev_close(int i)
+{
+    LOG("input: %s removed", devs[i].name);
+    close(devs[i].fd);
+    devs[i] = devs[--ndev];
+}
+
+int input_init(int grab)
+{
+    grab_mode = grab;
+    ino_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (ino_fd >= 0 && inotify_add_watch(ino_fd, "/dev/input", IN_CREATE | IN_ATTRIB) < 0) {
+        close(ino_fd);
+        ino_fd = -1;
+    }
+    DIR *d = opendir("/dev/input");
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)))
+            dev_open(de->d_name);
+        closedir(d);
+    }
+    return 0;
+}
+
+int input_device_count(void)
+{
+    return ndev;
+}
+
+int input_pollfds(struct pollfd *pfd, int max)
+{
+    int n = 0;
+    if (ino_fd >= 0 && n < max) {
+        pfd[n].fd = ino_fd;
+        pfd[n].events = POLLIN;
+        pfd[n].revents = 0;
+        n++;
+    }
+    for (int i = 0; i < ndev && n < max; i++) {
+        pfd[n].fd = devs[i].fd;
+        pfd[n].events = POLLIN;
+        pfd[n].revents = 0;
+        n++;
+    }
+    return n;
+}
+
+static int norm(int v, const struct input_absinfo *a)
+{
+    if (a->maximum <= a->minimum)
+        return 0;
+    long r = (long)(v - a->minimum) * 65535 / (a->maximum - a->minimum);
+    return (int)CLAMP(r, 0, 65535);
+}
+
+static void read_dev(int i, input_cb cb, void *ud)
+{
+    dev_t_ *d = &devs[i];
+    struct input_event ev[64];
+    for (;;) {
+        ssize_t r = read(d->fd, ev, sizeof ev);
+        if (r < 0) {
+            if (errno == EAGAIN || errno == EINTR)
+                return;
+            dev_close(i); /* ENODEV: unplugged */
+            return;
+        }
+        if (r == 0)
+            return;
+        int n = (int)(r / (ssize_t)sizeof ev[0]);
+        for (int k = 0; k < n; k++) {
+            struct input_event *e = &ev[k];
+            in_event_t o;
+            memset(&o, 0, sizeof o);
+            if (e->type == EV_KEY) {
+                if (e->code == BTN_LEFT || e->code == BTN_RIGHT || e->code == BTN_MIDDLE ||
+                    e->code == BTN_TOUCH) {
+                    o.type = IE_BUTTON;
+                    o.code = e->code == BTN_TOUCH ? BTN_LEFT : e->code;
+                    o.value = e->value ? 1 : 0;
+                    if (d->abs_dirty) { /* deliver the position first */
+                        in_event_t a = { .type = IE_ABS, .ax = d->absx, .ay = d->absy };
+                        cb(&a, ud);
+                        d->abs_dirty = 0;
+                    }
+                } else {
+                    o.type = IE_KEY;
+                    o.code = e->code;
+                    o.value = e->value;
+                }
+                cb(&o, ud);
+            } else if (e->type == EV_REL) {
+                if (e->code == REL_X)
+                    d->rdx += e->value;
+                else if (e->code == REL_Y)
+                    d->rdy += e->value;
+                else if (e->code == REL_WHEEL) {
+                    o.type = IE_WHEEL;
+                    o.value = e->value;
+                    cb(&o, ud);
+                }
+            } else if (e->type == EV_ABS && d->is_abs) {
+                if (e->code == ABS_X) {
+                    d->absx = norm(e->value, &d->ax);
+                    d->abs_dirty = 1;
+                } else if (e->code == ABS_Y) {
+                    d->absy = norm(e->value, &d->ay);
+                    d->abs_dirty = 1;
+                }
+            } else if (e->type == EV_SYN && e->code == SYN_REPORT) {
+                if (d->rdx || d->rdy) {
+                    o.type = IE_MOVE;
+                    o.dx = d->rdx;
+                    o.dy = d->rdy;
+                    d->rdx = d->rdy = 0;
+                    cb(&o, ud);
+                }
+                if (d->abs_dirty) {
+                    o.type = IE_ABS;
+                    o.ax = d->absx;
+                    o.ay = d->absy;
+                    d->abs_dirty = 0;
+                    cb(&o, ud);
+                }
+            }
+        }
+    }
+}
+
+void input_dispatch(const struct pollfd *pfd, int n, input_cb cb, void *ud)
+{
+    for (int k = 0; k < n; k++) {
+        if (!pfd[k].revents)
+            continue;
+        if (pfd[k].fd == ino_fd) {
+            char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+            ssize_t r;
+            while ((r = read(ino_fd, buf, sizeof buf)) > 0) {
+                for (char *p = buf; p < buf + r;) {
+                    struct inotify_event *ie = (struct inotify_event *)p;
+                    if (ie->len)
+                        dev_open(ie->name);
+                    p += sizeof *ie + ie->len;
+                }
+            }
+            continue;
+        }
+        for (int i = 0; i < ndev; i++)
+            if (devs[i].fd == pfd[k].fd) {
+                read_dev(i, cb, ud);
+                break;
+            }
+    }
+}

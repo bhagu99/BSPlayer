@@ -1,0 +1,36 @@
+#!/bin/sh
+# Mounts the small ext4 settings partition (mmcblk0p3) on /data.
+# ext4 journaling + the player's atomic write-and-rename means a power cut can
+# lose at most the last few seconds of changes, never corrupt the file system.
+# If the partition is unusable it is re-created; as a last resort settings
+# live in RAM so the player always starts.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+DEV=/dev/mmcblk0p3
+OPTS=noatime,commit=30
+
+log() { echo "<5>tinymusicos: $*" > /dev/kmsg 2>/dev/null; }
+
+mkdir -p /data 2>/dev/null
+
+if [ -b "$DEV" ]; then
+	e2fsck -p "$DEV" >/dev/null 2>&1
+	if [ $? -ge 4 ]; then
+		log "data partition damaged, running full repair"
+		e2fsck -fy "$DEV" >/dev/null 2>&1
+	fi
+	if mount -t ext4 -o "$OPTS" "$DEV" /data 2>/dev/null; then
+		:
+	elif mke2fs -q -t ext4 -L TMOSDATA -F "$DEV" >/dev/null 2>&1 &&
+		mount -t ext4 -o "$OPTS" "$DEV" /data; then
+		log "data partition re-created (settings were reset)"
+	else
+		log "data partition unavailable, settings kept in RAM"
+		mount -t tmpfs -o size=4m tmpfs /data
+	fi
+else
+	mount -t tmpfs -o size=4m tmpfs /data
+fi
+
+mkdir -p /data/tinymusic/playlists
+rm -f /data/tinymusic/*.tmp 2>/dev/null

@@ -1,0 +1,11 @@
+# TinyMusicOS: the root filesystem is a read-only squashfs. Everything that
+# changes at runtime lives in RAM, except /data (small ext4 partition for
+# settings/playlists, mounted by /usr/lib/tinymusic/mount-data).
+# <file system> <mount pt> <type>   <options>                          <dump> <pass>
+proc            /proc      proc     defaults                           0      0
+sysfs           /sys       sysfs    defaults                           0      0
+devpts          /dev/pts   devpts   defaults,gid=5,mode=620,ptmxmode=0666 0   0
+tmpfs           /dev/shm   tmpfs    mode=0777,size=8m                  0      0
+tmpfs           /tmp       tmpfs    mode=1777,nosuid,nodev,size=32m    0      0
+tmpfs           /run       tmpfs    mode=0755,nosuid,nodev,size=4m     0      0
+tmpfs           /media     tmpfs    mode=0755,nosuid,nodev,size=64k    0      0

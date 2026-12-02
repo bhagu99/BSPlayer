@@ -1,0 +1,4 @@
+/output/
+/.cache/
+src/player/*.o
+src/player/tinymusic

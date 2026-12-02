@@ -1,0 +1,17 @@
+# TinyMusicOS /etc/inittab (BusyBox init)
+#
+# No login prompt on the screen: the music player owns the display.
+# A root shell for maintenance is available on the serial console only
+# (GPIO14/15, 115200 8N1).
+
+::sysinit:/etc/init.d/rcS
+
+# The player. BusyBox init restarts it automatically if it ever exits/crashes.
+::respawn:/usr/bin/tinymusic-launch
+
+# Serial maintenance console
+ttyAMA0::respawn:/sbin/getty -L 115200 ttyAMA0 vt100
+
+::ctrlaltdel:/sbin/reboot
+::shutdown:/etc/init.d/rcK
+::restart:/sbin/init

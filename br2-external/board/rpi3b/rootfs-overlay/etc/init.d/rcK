@@ -1,0 +1,20 @@
+#!/bin/sh
+# TinyMusicOS shutdown: let the player save its state, then release storage.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+
+if pidof tinymusic >/dev/null 2>&1; then
+	killall -TERM tinymusic 2>/dev/null
+	i=0
+	while pidof tinymusic >/dev/null 2>&1 && [ $i -lt 30 ]; do
+		usleep 100000
+		i=$((i + 1))
+	done
+fi
+
+sync
+for m in $(awk '$2 ~ "^/media/" { print $2 }' /proc/mounts); do
+	umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null
+done
+umount /data 2>/dev/null || mount -o remount,ro /data 2>/dev/null
+sync

@@ -1,0 +1,48 @@
+#!/bin/sh
+# TinyMusicOS early boot. Runs once, as fast as possible, then BusyBox init
+# starts the player. No other background services exist.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH
+
+mkdir -p /dev/pts /dev/shm 2>/dev/null
+mount -a 2>/dev/null
+mkdir -p /run/tinymusic /tmp/log
+
+hostname -F /etc/hostname 2>/dev/null
+
+# --- kernel tunables -------------------------------------------------------
+echo 10 > /proc/sys/kernel/panic            # reboot 10 s after a kernel panic
+echo 1  > /proc/sys/kernel/panic_on_oops
+echo 1500 > /proc/sys/vm/dirty_writeback_centisecs
+for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+	[ -w "$g" ] && echo ondemand > "$g"
+done
+
+# --- hotplug (USB storage, keyboards, mice, USB audio) ---------------------
+echo > /dev/mdev.seq
+/sbin/mdev -d                                # netlink daemon for hotplug events
+/sbin/mdev -s                                # coldplug devices present at boot
+# load modules for devices found at boot (most drivers are built in)
+find /sys/devices -name modalias -type f 2>/dev/null | xargs sort -u 2>/dev/null |
+	xargs modprobe -a -b -q 2>/dev/null
+
+# --- persistent data partition ----------------------------------------------
+/usr/lib/tinymusic/mount-data
+
+# --- hardware watchdog: reboots the Pi if the kernel ever hangs -------------
+if [ -c /dev/watchdog ]; then
+	watchdog -t 5 -T 15 /dev/watchdog
+fi
+
+# --- storage already plugged in at boot ---------------------------------------
+for d in /sys/class/block/sd* /sys/class/block/mmcblk0p4; do
+	[ -e "$d" ] || continue
+	MDEV=${d##*/} ACTION=add /usr/lib/tinymusic/automount
+done
+
+# --- first boot: turn the unused SD card space into a MUSIC partition -------
+/usr/lib/tinymusic/music-partition >/tmp/log/music-partition.log 2>&1 &
+
+echo "<5>tinymusicos: rcS complete" > /dev/kmsg
+exit 0

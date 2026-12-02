@@ -1,0 +1,224 @@
+# TinyMusicOS for Raspberry Pi 3 Model B
+
+A dedicated, offline music player operating system. Flash it, plug in a USB drive with music,
+connect speakers and a screen, power on, and the Pi boots straight into a fullscreen player.
+There is no desktop, no login and no network stack.
+
+```
+Raspberry Pi firmware ─► Linux kernel (32-bit, custom config) ─► BusyBox init (rcS)
+   ─► ALSA ─► FFmpeg decoders (MP3/FLAC/OGG/Opus/WAV/AAC) ─► TinyMusic (C, DRM/KMS)
+```
+
+![Library view (preview)](docs/preview-library.png)
+
+> The images in `docs/` are **layout previews** drawn with a Python mock-up of `ui.c`, using
+> Windows fonts. Real screenshots of the compiled player are made by CI (`--render-test`) and
+> published as the `ui-screenshots` build artifact.
+
+---
+
+## 1. Quick start (users)
+
+1. Download `TinyMusicOS-RPi3B.img.gz` from the latest GitHub release (or the Actions artifact).
+2. Check it: `sha256sum -c TinyMusicOS-RPi3B.img.gz.sha256`
+3. Flash it to a microSD card (≥ 1 GB):
+   * **Raspberry Pi Imager**: *Choose OS → Use custom* → select the `.img.gz` → *Write*.
+     Skip the "OS customisation" step; it does not apply.
+   * **balenaEtcher**: *Flash from file* → `.img.gz` → select card → *Flash*.
+   * **Linux / macOS**:
+     ```sh
+     gunzip -c TinyMusicOS-RPi3B.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+     ```
+4. Put the card in the Pi. Connect the HDMI display, speakers (3.5 mm jack or HDMI), a USB
+   keyboard and/or mouse, and a USB drive with music. Power on.
+
+On the first boot the free space on the card becomes a FAT32 partition called **MUSIC**.
+Put the card in any PC and you can copy music onto it as well.
+
+### Supported storage and formats
+* File systems: FAT32, exFAT, NTFS, ext4 (HFS+ as a module). All are mounted **read-only**, so
+  unplugging a drive at any moment cannot damage it.
+* Audio: MP3, FLAC (up to 24-bit/192 kHz, resampled to 44.1/48 kHz), Ogg Vorbis, Opus, WAV,
+  AAC/ALAC in `.m4a`, plus `.m3u`/`.m3u8` playlists.
+* Album art: embedded pictures, or `cover.jpg` / `folder.jpg` / `front.png` … in the album folder.
+
+### Keyboard
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| Space | Play / pause | S | Shuffle on/off |
+| → / ← | Next / previous track | R | Repeat: all → one → off |
+| ↑ / ↓ | Volume up / down | Esc | Back to the music library |
+| Shift + → / ← (or `.` `,`) | Seek ±10 s | Enter | Play / open selection |
+| Shift + ↑ / ↓, PgUp/PgDn, Home/End | Move in lists | Backspace | Folder up |
+| 1 – 7, Tab | Switch view | A | Add selection to the queue |
+| X | Stop | Del | Remove from queue / delete playlist |
+| M | Mute | P (Queue view) | Save queue as a playlist |
+| O | Cycle audio output | C (Queue view) | Clear the queue |
+| F5 | Rescan library | +/− , media keys | Volume, play, next, … |
+
+The arrow-key behaviour follows the specification (↑/↓ = volume). *Settings → Arrow keys* can
+switch ↑/↓ to plain list navigation. The mouse works everywhere: click to select, double-click
+to play, drag the progress or volume bar, use the wheel to scroll (or change volume over the
+bottom bar), and right-click to go up a folder. Touch screens behave like a mouse.
+
+### Views
+Now Playing (art, title, artist, album, format, duration, up next) · Library (all tracks) ·
+Folders (browse drives) · Queue · Playlists · Devices (connected storage) · Settings (audio
+output 3.5 mm/HDMI/USB, arrow-key mode, rescan, restart, shut down, system info).
+
+The player remembers volume, shuffle, repeat, output, the queue and the **exact position** in
+the current track. After a power cut or reboot it resumes as soon as the drive is detected.
+
+---
+
+## 2. Building
+
+Requirements: Linux x86-64 (or Docker), about 15 GB of free disk space, and 1–2 hours for the
+first build (most of it is the cross-toolchain and kernel).
+
+```sh
+./build.sh            # native build (needs Buildroot's host packages, see Dockerfile)
+./build.sh docker     # same, inside the reproducible Docker image
+```
+
+Outputs in `output/deploy/`:
+
+| File | Content |
+|---|---|
+| `TinyMusicOS-RPi3B.img` | Bootable microSD image |
+| `TinyMusicOS-RPi3B.img.gz` | Compressed image (flash this) |
+| `TinyMusicOS-Source.zip` | Complete source tree |
+| `SHA256SUMS`, `*.sha256` | Checksums |
+| `tinymusicos_defconfig` | Fully merged Buildroot configuration |
+| `linux.config`, `busybox.config` | Final kernel / BusyBox configurations |
+| `config.txt`, `cmdline.txt` | Raspberry Pi boot configuration |
+| `size-report.txt` | Measured image, rootfs, kernel and module sizes |
+
+Other commands: `./build.sh configure | image | package | menuconfig | linux-menuconfig | clean`.
+Pin a different Buildroot release with `BUILDROOT_VERSION=2024.02.x ./build.sh`.
+
+### GitHub Actions
+`.github/workflows/build.yml` runs on every push, pull request and manual dispatch:
+
+1. **player**: compiles the player on Ubuntu, generates test tracks in every format, runs
+   `--decode-test` (decoding, seeking, tags, cover art) and `--render-test` (every view at 1080p
+   and 720p). The PNG screenshots are uploaded as the `ui-screenshots` artifact.
+2. **image**: builds the full OS inside the Dockerfile image, with download and ccache caching.
+   It writes the size report to the job summary, runs a non-blocking QEMU boot smoke test, and
+   uploads the image, checksums, configs and source zip.
+3. On a `v*` tag, all files are attached to a GitHub release.
+
+### Repository layout
+```
+build.sh, Dockerfile, VERSION
+.github/workflows/build.yml
+br2-external/                    Buildroot external tree
+  configs/tinymusicos.fragment   Buildroot config (applied on top of raspberrypi3_defconfig)
+  board/rpi3b/linux.fragment     kernel config fragment
+  board/rpi3b/busybox.fragment   BusyBox applets
+  board/rpi3b/config.txt, cmdline.txt
+  board/rpi3b/post-build.sh, post-image.sh   rootfs trimming, SD image layout (genimage)
+  board/rpi3b/rootfs-overlay/    inittab, rcS/rcK, fstab, mdev.conf, automount, launcher
+  package/tinymusic/             Buildroot package for the player
+src/player/                      the player (C, about 4,000 lines)
+tests/host-test.sh, qemu-smoke.sh
+```
+
+---
+
+## 3. Design
+
+**Boot path.** The firmware loads `zImage`; drivers needed for booting are built in. Root is a
+read-only **squashfs** (zstd). BusyBox init runs a single `rcS`: mount tmpfs, start mdev, mount
+`/data`, start the watchdog, then start the player. No other daemons run.
+
+**Storage layout.**
+
+| Partition | FS | Size | Purpose |
+|---|---|---|---|
+| p1 | FAT32 | 32 MiB | firmware, kernel, DTB, overlays, `config.txt` |
+| p2 | squashfs | ~image | root file system, never written |
+| p3 | ext4 | 16 MiB | settings, queue, playlists (`/data`) |
+| p4 | FAT32 "MUSIC" | rest of card | created on first boot |
+
+**Reliability.**
+* The root file system is read-only and the boot partition is never mounted, so a power cut
+  cannot corrupt the system.
+* Settings are written atomically (temp file → `fsync` → `rename` → directory `fsync`) on ext4
+  with a journal, and only when something changes (playback position at most once a minute).
+  `/data` is checked at every boot, and re-created if it can't be repaired.
+* The player runs under `respawn` in inittab and comes back about a second after a crash.
+  A kernel panic reboots after 10 s, and the BCM2835 hardware watchdog covers hangs.
+* USB drives are mounted read-only. Unplugging one stops playback cleanly, and it resumes when
+  the drive is plugged back in.
+* Audio runs through its own decoder thread into a 4-second PCM ring buffer, then into an
+  ALSA thread (SCHED_FIFO, 200 ms hardware buffer). This absorbs USB hard-disk spin-up and
+  slow SD reads.
+
+**Player internals (`src/player`).**
+`audio.c` handles the FFmpeg demuxer/decoder, swresample, the ring buffer, and ALSA with
+software volume and pause. `library.c` watches `/proc/self/mounts` (poll), runs a background
+directory scanner and a low-priority tag prober. `gfx.c` drives DRM/KMS through raw ioctls
+(dumb buffer, preferred mode capped at 1920×1080), falls back to fbdev, and draws everything
+into a shadow buffer, copying only changed regions. `font.c` renders text with FreeType
+(DejaVu Sans). `input.c` handles evdev with inotify hotplug and an exclusive grab.
+`ui.c` lays out the screen, and `main.c` holds the logic and the event loop. When idle the
+player sleeps in `poll()`. While playing it redraws only the progress bar, once per second.
+
+**Audio outputs.** The 3.5 mm jack uses the firmware `bcm2835 Headphones` card. HDMI uses the
+`vc4-hdmi` card through alsa-lib's `hdmi:` PCM (IEC958). USB DACs are detected automatically.
+If the selected output is missing, the player falls back to the system default.
+
+---
+
+## 4. Validation status
+
+Nothing below was measured on a physical Raspberry Pi by the author of this repository.
+
+| Check | Status | How |
+|---|---|---|
+| Player compiles | **Simulated**: CI, Ubuntu x86-64 | `player` job |
+| MP3/FLAC/OGG/Opus/WAV/AAC decoding, seeking, tags, cover art | **Simulated**: CI, x86-64 | `tests/host-test.sh` (`--decode-test`) |
+| UI rendering at 1920×1080 and 1280×720 | **Simulated**: off-screen render | `--render-test` screenshots |
+| OS image builds, size report | **CI** | `image` job, `size-report.txt` |
+| Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |
+| Pi 3B boot, HDMI output, USB storage, keyboard/mouse, audio jack/HDMI, volume | **Not yet tested on hardware** | checklist below |
+| Idle RAM, CPU during playback, boot time | **Not yet measured** | checklist below |
+| Power-loss recovery | **By design** (read-only root, journaled data, atomic writes); not yet tested on hardware | pull the plug 20 times during playback |
+
+### Expected sizes (estimates until the size report is produced)
+Compressed image: 25–45 MB. Uncompressed: 80–120 MB. Idle RAM: about 30–45 MB (kernel and CMA
+reservations excluded). Boot to UI: about 6–9 s. The firmware stage alone takes about 2–3 s on a
+Pi 3, so 5 s is ambitious.
+
+### Hardware test checklist (for the first person with a Pi 3B)
+Connect a serial console (GPIO14/15, 115200 baud, root login without a password) and run:
+```sh
+cat /proc/uptime                  # boot time (after the UI appears)
+free -m; grep -E 'MemTotal|MemAvailable' /proc/meminfo
+top -b -n 3 -d 5 | grep tinymusic # CPU while playing FLAC / MP3
+cat /tmp/log/tinymusic.log        # player log (RAM only)
+dmesg | grep tinymusicos          # mount/unmount events
+aplay -l                          # should list Headphones and vc4hdmi
+```
+Then plug and unplug USB drives during playback, switch outputs in Settings, and cut power
+repeatedly while music plays. Each boot should resume at the saved position.
+
+---
+
+## 5. Customising
+* Boot options: edit `config.txt` on the boot partition from any PC (for example
+  `hdmi_group`/`hdmi_mode` are ignored under KMS; use `video=HDMI-A-1:1280x720@60` in
+  `cmdline.txt` instead).
+* I2S DAC HATs: enable the matching `CONFIG_SND_SOC_*` drivers in `linux.fragment`, add the
+  overlay to `post-image.sh` and `config.txt`.
+* Change the player: edit `src/player`, test on a Linux PC with
+  `make -C src/player && src/player/tinymusic --media ~/Music` (run from a text console for
+  DRM, or use `--render-test` anywhere), then rebuild the image.
+
+## License
+Build scripts and player: MIT. The image contains Linux (GPL-2.0), BusyBox (GPL-2.0),
+FFmpeg (LGPL-2.1, built without GPL parts), alsa-lib (LGPL-2.1), FreeType (FTL), DejaVu fonts
+(Bitstream Vera license), and the Raspberry Pi firmware (Broadcom redistributable licence).
+Buildroot's `make legal-info` lists all licences.

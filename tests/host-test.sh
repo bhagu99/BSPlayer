@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Host (x86 Linux) tests for the player. These are SIMULATED tests: they run
+# the real player code, but on a PC instead of the Raspberry Pi.
+#
+#  1. builds src/player natively
+#  2. generates test tracks (MP3, FLAC, OGG, Opus, WAV, AAC/M4A) with tags and cover art
+#  3. --decode-test: decodes every file, checks seeking and tag/art reading
+#  4. --render-test: renders every UI view off-screen at 1920x1080 and 1280x720
+#  5. converts the screenshots to PNG
+#
+# Needs: build-essential pkg-config ffmpeg libasound2-dev libavformat-dev
+#        libavcodec-dev libswresample-dev libswscale-dev libfreetype-dev fonts-dejavu-core
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${1:-$ROOT/output/host-test}"
+MUSIC="$OUT/music"
+rm -rf "$OUT"
+mkdir -p "$MUSIC/Demo Artist/First Album" "$MUSIC/Demo Artist/Second Album" "$MUSIC/Various" "$OUT/data" "$OUT/screens"
+
+echo "==> building player"
+make -C "$ROOT/src/player" clean >/dev/null
+make -C "$ROOT/src/player" -j"$(nproc)" VERSION=host-test
+
+PLAYER="$ROOT/src/player/tinymusic"
+
+echo "==> generating test music"
+ff() { ffmpeg -hide_banner -loglevel error -y "$@"; }
+# cover image
+ff -f lavfi -i "gradients=s=600x600:c0=0x3DDC97:c1=0x1A2B5C:x0=0:y0=0:x1=600:y1=600:d=1" -frames:v 1 \
+	"$MUSIC/Demo Artist/First Album/cover.jpg" 2>/dev/null ||
+	ff -f lavfi -i "color=c=0x2A9D6C:s=600x600:d=1" -frames:v 1 "$MUSIC/Demo Artist/First Album/cover.jpg"
+cp "$MUSIC/Demo Artist/First Album/cover.jpg" "$OUT/cover.jpg"
+
+tone() { # tone FREQ SECONDS
+	echo "sine=frequency=$1:duration=$2:sample_rate=44100"
+}
+A1="$MUSIC/Demo Artist/First Album"
+A2="$MUSIC/Demo Artist/Second Album"
+# gen OUTFILE TITLE ARTIST ALBUM <ffmpeg input/codec args...>
+gen() {
+	local out="$1" t="$2" a="$3" b="$4"
+	shift 4
+	ff "$@" -metadata "title=$t" -metadata "artist=$a" -metadata "album=$b" "$out"
+}
+
+gen "$A1/01 Morning Light.mp3" "Morning Light" "Demo Artist" "First Album" -f lavfi -i "$(tone 440 20)" -ac 2 -c:a libmp3lame -b:a 192k
+gen "$A1/02 Quiet Harbour.flac" "Quiet Harbour" "Demo Artist" "First Album" -f lavfi -i "$(tone 523 18)" -ac 2 -c:a flac
+gen "$A1/03 Northern Road.ogg" "Northern Road" "Demo Artist" "First Album" -f lavfi -i "$(tone 587 16)" -ac 2 -c:a libvorbis -q:a 4
+gen "$A2/01 Paper Boats.m4a" "Paper Boats" "Demo Artist" "Second Album" -f lavfi -i "$(tone 659 15)" -ac 2 -c:a aac -b:a 160k
+gen "$A2/02 Glass City.wav" "Glass City" "Demo Artist" "Second Album" -f lavfi -i "$(tone 698 14)" -ac 2 -c:a pcm_s16le
+gen "$A2/03 Late Signal.opus" "Late Signal" "Demo Artist" "Second Album" -f lavfi -i "sine=frequency=784:duration=12:sample_rate=48000" -ac 2 -c:a libopus -b:a 96k
+# MP3 with embedded cover art
+gen "$MUSIC/Various/Embedded Cover.mp3" "Embedded Cover" "Various Artists" "Compilation" 	-f lavfi -i "$(tone 880 10)" -i "$OUT/cover.jpg" -map 0:a -map 1:v -c:a libmp3lame -b:a 128k -c:v mjpeg 	-id3v2_version 3 -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)"
+# 96 kHz / 24-bit FLAC (exercises the resampler)
+gen "$MUSIC/Various/Hi-Res 96k.flac" "Hi-Res Test" "Various Artists" "Compilation" 	-f lavfi -i "sine=frequency=330:duration=8:sample_rate=96000" -ac 2 -c:a flac -sample_fmt s32
+# mono 22.05 kHz MP3 without tags
+ff -f lavfi -i "sine=frequency=262:duration=6:sample_rate=22050" -ac 1 -c:a libmp3lame "$MUSIC/Various/untagged_mono_22khz.mp3"
+printf '#EXTM3U\n#EXTINF:20,Demo Artist - Morning Light\n../Demo Artist/First Album/01 Morning Light.mp3\nEmbedded Cover.mp3\n' \
+	> "$MUSIC/Various/Mix.m3u"
+
+echo "==> decode test"
+mapfile -d '' FILES < <(find "$MUSIC" -type f \( -name '*.mp3' -o -name '*.flac' -o -name '*.ogg' -o -name '*.m4a' -o -name '*.wav' -o -name '*.opus' \) -print0 | sort -z)
+"$PLAYER" --decode-test "${FILES[@]}" | tee "$OUT/decode-test.txt"
+
+echo "==> render test"
+for size in 1920x1080 1280x720; do
+	"$PLAYER" --data "$OUT/data" --media "$MUSIC" --render-test "$OUT/screens/$size" --size "$size" \
+		2> "$OUT/render-$size.log"
+done
+for f in "$OUT"/screens/*.ppm; do
+	ff -i "$f" "${f%.ppm}.png" && rm -f "$f"
+done
+ls -l "$OUT/screens"
+echo "==> host tests passed"

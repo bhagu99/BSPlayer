@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# TinyMusicOS build script.
+#
+#   ./build.sh               configure (if needed), build, package  (default)
+#   ./build.sh configure     only (re)generate the Buildroot .config
+#   ./build.sh image         build without re-configuring
+#   ./build.sh package       re-create output/deploy from an existing build
+#   ./build.sh source        only create TinyMusicOS-Source.zip
+#   ./build.sh menuconfig | linux-menuconfig | busybox-menuconfig
+#   ./build.sh clean         remove output/
+#   ./build.sh docker [cmd]  run any of the above inside the Docker build image
+#
+# Environment: BUILDROOT_VERSION (default below), JOBS, OUTPUT_DIR
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BR_VERSION="${BUILDROOT_VERSION:-2024.02.10}"
+CACHE="$ROOT/.cache"
+BR_DIR="${BUILDROOT_DIR:-$CACHE/buildroot-$BR_VERSION}"
+OUT="${OUTPUT_DIR:-$ROOT/output/build}"
+DEPLOY="$ROOT/output/deploy"
+EXT="$ROOT/br2-external"
+FRAGMENT="$EXT/configs/tinymusicos.fragment"
+VERSION="$(cat "$ROOT/VERSION" 2>/dev/null || echo dev)"
+NAME="TinyMusicOS-RPi3B"
+
+msg() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
+die() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+
+fetch_buildroot() {
+	[ -f "$BR_DIR/Makefile" ] && return 0
+	mkdir -p "$CACHE"
+	msg "Downloading Buildroot $BR_VERSION"
+	local tmp="$CACHE/buildroot-$BR_VERSION.tar.xz"
+	if curl -fL --retry 3 -o "$tmp" "https://buildroot.org/downloads/buildroot-$BR_VERSION.tar.xz"; then
+		tar -xJf "$tmp" -C "$CACHE"
+		rm -f "$tmp"
+	else
+		msg "Tarball unavailable, cloning from git"
+		git clone --depth 1 --branch "$BR_VERSION" https://gitlab.com/buildroot.org/buildroot.git "$BR_DIR"
+	fi
+	[ -f "$BR_DIR/Makefile" ] || die "Buildroot download failed"
+}
+
+brmake() { make -C "$BR_DIR" O="$OUT" "$@"; }
+
+configure() {
+	fetch_buildroot
+	mkdir -p "$OUT" "$CACHE/dl" "$CACHE/ccache"
+	msg "Configuring: raspberrypi3_defconfig + TinyMusicOS fragment"
+	brmake BR2_EXTERNAL="$EXT" raspberrypi3_defconfig
+	cat "$FRAGMENT" >> "$OUT/.config"
+	brmake olddefconfig 2>&1 | grep -v 'override: reassigning' || true
+
+	# Fail loudly if a symbol we rely on was renamed in this Buildroot release.
+	local required="BR2_PACKAGE_TINYMUSIC BR2_PACKAGE_FFMPEG BR2_PACKAGE_FFMPEG_SWSCALE
+		BR2_PACKAGE_ALSA_LIB BR2_PACKAGE_FREETYPE BR2_PACKAGE_DEJAVU BR2_INIT_BUSYBOX
+		BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV BR2_TARGET_ROOTFS_SQUASHFS
+		BR2_PACKAGE_HOST_GENIMAGE BR2_PACKAGE_HOST_E2FSPROGS BR2_PACKAGE_RPI_FIRMWARE
+		BR2_LINUX_KERNEL BR2_PACKAGE_E2FSPROGS"
+	local optional="BR2_TOOLCHAIN_BUILDROOT_MUSL BR2_TARGET_ROOTFS_SQUASHFS4_ZSTD
+		BR2_PACKAGE_UTIL_LINUX_FDISKS BR2_PACKAGE_UTIL_LINUX_PARTX BR2_PACKAGE_DOSFSTOOLS_MKFS_FAT
+		BR2_PACKAGE_RPI_FIRMWARE_INSTALL_DTB_OVERLAYS"
+	local s missing=0
+	for s in $required; do
+		grep -q "^$s=y" "$OUT/.config" || { echo "  missing required option: $s"; missing=1; }
+	done
+	[ $missing -eq 0 ] || die "configuration incomplete (see above)"
+	for s in $optional; do
+		grep -q "^$s=y" "$OUT/.config" || echo "  warning: optional option not enabled: $s"
+	done
+	brmake savedefconfig BR2_DEFCONFIG="$OUT/tinymusicos_defconfig" >/dev/null
+	msg "Configuration ready: $OUT/.config"
+}
+
+build_image() {
+	[ -f "$OUT/.config" ] || configure
+	msg "Building (this takes 45-120 minutes the first time)"
+	local start=$SECONDS
+	brmake ${JOBS:+BR2_JLEVEL=$JOBS}
+	msg "Build finished in $(( (SECONDS - start) / 60 )) min"
+	check_kernel
+}
+
+check_kernel() {
+	local kc
+	kc=$(ls -d "$OUT"/build/linux-*/.config 2>/dev/null | grep -v headers | head -n1 || true)
+	[ -n "$kc" ] || return 0
+	local s bad=0
+	for s in CONFIG_SQUASHFS CONFIG_SQUASHFS_ZSTD CONFIG_DRM_VC4 CONFIG_SND_BCM2835 \
+		CONFIG_USB_STORAGE CONFIG_VFAT_FS CONFIG_EXFAT_FS CONFIG_NTFS3_FS CONFIG_EXT4_FS \
+		CONFIG_INPUT_EVDEV CONFIG_DEVTMPFS_MOUNT; do
+		grep -q "^$s=y" "$kc" || { echo "  kernel option not built in: $s"; bad=1; }
+	done
+	grep -q '^CONFIG_SQUASHFS=y' "$kc" || die "kernel lacks built-in squashfs: image would not boot"
+	[ $bad -eq 0 ] && msg "Kernel configuration verified" || echo "  (see above; non-fatal)"
+}
+
+package_source() {
+	mkdir -p "$DEPLOY"
+	local zip="$DEPLOY/TinyMusicOS-Source.zip"
+	rm -f "$zip"
+	msg "Creating $zip"
+	if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 &&
+		[ -n "$(git -C "$ROOT" ls-files | head -n1)" ]; then
+		(cd "$ROOT" && git ls-files -z --cached --others --exclude-standard |
+			xargs -0 zip -q -X "$zip")
+	else
+		(cd "$ROOT" && zip -q -X -r "$zip" . -x 'output/*' -x '.cache/*' -x '.git/*')
+	fi
+}
+
+package() {
+	local img="$OUT/images/sdcard.img"
+	[ -f "$img" ] || die "no image at $img - run ./build.sh first"
+	mkdir -p "$DEPLOY"
+	msg "Packaging release files in $DEPLOY"
+	cp "$img" "$DEPLOY/$NAME.img"
+	gzip -9 -n -f -k "$DEPLOY/$NAME.img"
+	cp "$OUT/tinymusicos_defconfig" "$DEPLOY/tinymusicos_defconfig" 2>/dev/null ||
+		brmake savedefconfig BR2_DEFCONFIG="$DEPLOY/tinymusicos_defconfig" >/dev/null
+	local kc
+	kc=$(ls -d "$OUT"/build/linux-*/.config 2>/dev/null | grep -v headers | head -n1 || true)
+	[ -n "$kc" ] && cp "$kc" "$DEPLOY/linux.config"
+	local bc
+	bc=$(ls -d "$OUT"/build/busybox-*/.config 2>/dev/null | head -n1 || true)
+	[ -n "$bc" ] && cp "$bc" "$DEPLOY/busybox.config"
+	cp "$EXT/board/rpi3b/config.txt" "$EXT/board/rpi3b/cmdline.txt" "$DEPLOY/"
+	package_source
+	(cd "$DEPLOY" && sha256sum "$NAME.img" "$NAME.img.gz" TinyMusicOS-Source.zip > SHA256SUMS &&
+		sha256sum "$NAME.img" > "$NAME.img.sha256" &&
+		sha256sum "$NAME.img.gz" > "$NAME.img.gz.sha256")
+	size_report | tee "$DEPLOY/size-report.txt"
+}
+
+size_report() {
+	local i="$OUT/images"
+	local mb='{ printf "%.1f MiB", $1 / 1048576 }'
+	echo "TinyMusicOS $VERSION - size report"
+	echo "  image (uncompressed) : $(stat -c %s "$DEPLOY/$NAME.img" | awk "$mb")"
+	echo "  image (gzip -9)      : $(stat -c %s "$DEPLOY/$NAME.img.gz" | awk "$mb")"
+	echo "  root filesystem      : $(stat -c %s "$i/rootfs.squashfs" | awk "$mb") (squashfs)"
+	echo "  kernel zImage        : $(stat -c %s "$i/zImage" | awk "$mb")"
+	echo "  boot partition files : $(du -sb "$i/tmos-boot" | awk "$mb")"
+	if [ -d "$OUT/target" ]; then
+		echo "  target dir (unpacked): $(du -sb "$OUT/target" | awk "$mb")"
+		echo "  kernel modules       : $(du -sb "$OUT/target/lib/modules" 2>/dev/null | awk "$mb")"
+		echo "  player binary        : $(stat -c %s "$OUT/target/usr/bin/tinymusic" | awk '{ printf "%.0f KiB", $1 / 1024 }')"
+	fi
+}
+
+run_docker() {
+	command -v docker >/dev/null || die "docker not found"
+	docker build -t tinymusicos-builder "$ROOT"
+	docker run --rm -t -u "$(id -u):$(id -g)" -e HOME=/tmp -e JOBS -e BUILDROOT_VERSION \
+		-v "$ROOT:/work" -w /work tinymusicos-builder ./build.sh "$@"
+}
+
+case "${1:-all}" in
+all) configure; build_image; package ;;
+configure) configure ;;
+image) build_image ;;
+package) package ;;
+source) package_source ;;
+menuconfig | linux-menuconfig | busybox-menuconfig | savedefconfig) fetch_buildroot; brmake "$1" ;;
+clean) rm -rf "$ROOT/output" ;;
+docker) shift; run_docker "${@:-all}" ;;
+-h | --help | help) sed -n '2,15p' "$0" ;;
+*) die "unknown command: $1 (try --help)" ;;
+esac

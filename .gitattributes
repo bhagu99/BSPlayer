@@ -1,0 +1,7 @@
+# Scripts and configs run on Linux: always check out with LF line endings.
+* text=auto eol=lf
+*.img binary
+*.gz binary
+*.zip binary
+*.png binary
+*.jpg binary

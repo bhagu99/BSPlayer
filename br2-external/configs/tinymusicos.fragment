@@ -1,0 +1,87 @@
+# TinyMusicOS Buildroot configuration.
+#
+# build.sh applies this on top of Buildroot's own raspberrypi3_defconfig
+# (which pins a tested Raspberry Pi kernel + firmware for the selected
+# Buildroot release). Later assignments override earlier ones.
+# The fully merged result is exported as output/deploy/tinymusicos_defconfig.
+
+# ---------------------------------------------------------------- toolchain
+BR2_TOOLCHAIN_BUILDROOT_MUSL=y
+# BR2_TOOLCHAIN_BUILDROOT_UCLIBC is not set
+# BR2_TOOLCHAIN_BUILDROOT_GLIBC is not set
+# BR2_TOOLCHAIN_BUILDROOT_CXX is not set
+BR2_OPTIMIZE_2=y
+BR2_STRIP_strip=y
+BR2_CCACHE=y
+BR2_CCACHE_DIR="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/../.cache/ccache"
+BR2_DL_DIR="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/../.cache/dl"
+
+# ---------------------------------------------------------------- system
+BR2_TARGET_GENERIC_HOSTNAME="tinymusic"
+BR2_TARGET_GENERIC_ISSUE="TinyMusicOS"
+BR2_INIT_BUSYBOX=y
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
+# BR2_TARGET_GENERIC_GETTY is not set
+# BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW is not set
+BR2_SYSTEM_DHCP=""
+BR2_TARGET_GENERIC_ROOT_PASSWD=""
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/rpi3b/rootfs-overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/rpi3b/post-build.sh"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/rpi3b/post-image.sh"
+BR2_ROOTFS_POST_SCRIPT_ARGS=""
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/rpi3b/busybox.fragment"
+
+# ---------------------------------------------------------------- kernel
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/rpi3b/linux.fragment"
+
+# ---------------------------------------------------------------- firmware
+BR2_PACKAGE_RPI_FIRMWARE=y
+BR2_PACKAGE_RPI_FIRMWARE_INSTALL_DTB_OVERLAYS=y
+
+# ---------------------------------------------------------------- audio / UI stack
+BR2_PACKAGE_ALSA_LIB=y
+BR2_PACKAGE_ZLIB=y
+BR2_PACKAGE_FREETYPE=y
+BR2_PACKAGE_DEJAVU=y
+BR2_PACKAGE_FFMPEG=y
+# BR2_PACKAGE_FFMPEG_GPL is not set
+# BR2_PACKAGE_FFMPEG_NONFREE is not set
+# BR2_PACKAGE_FFMPEG_FFMPEG is not set
+# BR2_PACKAGE_FFMPEG_FFPLAY is not set
+# BR2_PACKAGE_FFMPEG_FFPROBE is not set
+# BR2_PACKAGE_FFMPEG_AVRESAMPLE is not set
+# BR2_PACKAGE_FFMPEG_POSTPROC is not set
+BR2_PACKAGE_FFMPEG_SWSCALE=y
+BR2_PACKAGE_FFMPEG_ENCODERS=""
+BR2_PACKAGE_FFMPEG_DECODERS="mp3 mp3float mp2 flac vorbis opus aac aac_fixed alac pcm_s16le pcm_s16be pcm_s24le pcm_s24be pcm_s32le pcm_f32le pcm_u8 pcm_alaw pcm_mulaw adpcm_ms mjpeg png"
+BR2_PACKAGE_FFMPEG_MUXERS=""
+BR2_PACKAGE_FFMPEG_DEMUXERS="mp3 flac ogg wav mov aac"
+BR2_PACKAGE_FFMPEG_PARSERS="mpegaudio flac vorbis opus aac mjpeg png"
+BR2_PACKAGE_FFMPEG_BSFS=""
+BR2_PACKAGE_FFMPEG_PROTOCOLS="file"
+BR2_PACKAGE_FFMPEG_FILTERS=""
+# BR2_PACKAGE_FFMPEG_INDEVS is not set
+# BR2_PACKAGE_FFMPEG_OUTDEVS is not set
+BR2_PACKAGE_FFMPEG_EXTRACONF="--disable-avdevice --disable-avfilter --disable-network --disable-doc --disable-debug --enable-swresample --disable-hwaccels"
+BR2_PACKAGE_TINYMUSIC=y
+
+# ---------------------------------------------------------------- storage tools
+BR2_PACKAGE_E2FSPROGS=y
+BR2_PACKAGE_E2FSPROGS_E2FSCK=y
+BR2_PACKAGE_DOSFSTOOLS=y
+BR2_PACKAGE_DOSFSTOOLS_MKFS_FAT=y
+# BR2_PACKAGE_DOSFSTOOLS_FSCK_FAT is not set
+BR2_PACKAGE_UTIL_LINUX=y
+BR2_PACKAGE_UTIL_LINUX_LIBBLKID=y
+BR2_PACKAGE_UTIL_LINUX_FDISKS=y
+BR2_PACKAGE_UTIL_LINUX_PARTX=y
+
+# ---------------------------------------------------------------- images
+BR2_TARGET_ROOTFS_SQUASHFS=y
+BR2_TARGET_ROOTFS_SQUASHFS4_ZSTD=y
+# BR2_TARGET_ROOTFS_EXT2 is not set
+# BR2_TARGET_ROOTFS_TAR is not set
+BR2_PACKAGE_HOST_GENIMAGE=y
+BR2_PACKAGE_HOST_DOSFSTOOLS=y
+BR2_PACKAGE_HOST_MTOOLS=y
+BR2_PACKAGE_HOST_E2FSPROGS=y

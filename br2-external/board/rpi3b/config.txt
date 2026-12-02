@@ -1,0 +1,31 @@
+# TinyMusicOS - Raspberry Pi 3 Model B boot configuration
+# https://www.raspberrypi.com/documentation/computers/config_txt.html
+
+# 32-bit kernel built by Buildroot
+arm_64bit=0
+kernel=zImage
+
+# fast, quiet boot
+boot_delay=0
+disable_splash=1
+avoid_warnings=1
+
+# memory: KMS uses CMA on the Linux side, the firmware only needs a little
+gpu_mem=64
+
+# display: full KMS driver (DRM/KMS dumb buffers), up to 1920x1080
+dtoverlay=vc4-kms-v3d,cma-64
+max_framebuffers=1
+disable_overscan=1
+
+# audio: 3.5 mm jack via firmware; HDMI audio via vc4-hdmi
+dtparam=audio=on
+audio_pwm_mode=2
+
+# unused radios off (saves power and boot time); PL011 UART on GPIO14/15
+dtoverlay=disable-bt
+dtoverlay=disable-wifi
+enable_uart=1
+
+# Optional I2S DAC HATs need their overlay and the kernel driver, which this
+# minimal image leaves out; USB audio interfaces work out of the box.

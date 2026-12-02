@@ -1,0 +1,43 @@
+#!/bin/sh
+# First boot only: turns the unused space of the microSD card into a FAT32
+# partition labelled MUSIC (mmcblk0p4). Copy music onto it from any PC.
+# Only a new partition is added; the existing ones are never modified.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+DISK=/dev/mmcblk0
+PART=${DISK}p4
+FLAG=/data/tinymusic/.music-partition-done
+
+log() { echo "<5>tinymusicos: $*" > /dev/kmsg 2>/dev/null; echo "$*"; }
+
+[ -e "$FLAG" ] && exit 0
+grep -q " /data ext4 " /proc/mounts || exit 0     # need persistent storage for the flag
+command -v sfdisk >/dev/null 2>&1 || exit 0
+
+if [ ! -b "$PART" ]; then
+	FREE=$(sfdisk -F "$DISK" 2>/dev/null | sed -n 's/^Unpartitioned space .*, \([0-9]*\) bytes.*/\1/p')
+	if [ -z "$FREE" ] || [ "$FREE" -lt 268435456 ]; then
+		log "no free space for a MUSIC partition"
+		touch "$FLAG"
+		exit 0
+	fi
+	log "creating MUSIC partition ($((FREE / 1048576)) MiB)"
+	echo ',,c' | sfdisk --append --no-reread -q "$DISK" || exit 1
+	partx -a -n 4 "$DISK" 2>/dev/null || partx -u "$DISK" 2>/dev/null
+	i=0
+	while [ ! -b "$PART" ] && [ $i -lt 50 ]; do
+		usleep 100000
+		i=$((i + 1))
+	done
+	[ -b "$PART" ] || { log "partition created, available after reboot"; exit 0; }
+fi
+
+if [ -z "$(blkid -s TYPE -o value "$PART" 2>/dev/null)" ] && ! blkid "$PART" 2>/dev/null | grep -q TYPE=; then
+	log "formatting $PART as FAT32 (MUSIC)"
+	mkfs.vfat -F 32 -n MUSIC "$PART" >/dev/null || exit 1
+fi
+sync
+touch "$FLAG"
+sync
+MDEV=mmcblk0p4 ACTION=add /usr/lib/tinymusic/automount
+exit 0

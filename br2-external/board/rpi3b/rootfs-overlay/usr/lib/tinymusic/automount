@@ -1,0 +1,89 @@
+#!/bin/sh
+# Mounts/unmounts music storage. Called by mdev (MDEV=<name> ACTION=add|remove)
+# and by rcS at boot. Everything is mounted READ-ONLY: the player never writes
+# to a USB drive, so pulling it out at any moment cannot corrupt it.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+DEV=${MDEV:-$1}
+ACTION=${ACTION:-${2:-add}}
+[ -n "$DEV" ] || exit 0
+
+# serialize concurrent hotplug events
+exec 9>/run/tinymusic/automount.lock
+flock 9
+
+log() { echo "<5>tinymusicos: $*" > /dev/kmsg 2>/dev/null; }
+
+mounted_at() {
+	awk -v d="/dev/$DEV" '$1 == d { print $2; exit }' /proc/mounts
+}
+
+tag() { # tag NAME  ->  value of NAME="..." from blkid output
+	echo "$INFO" | sed -n "s/.*[[:space:]]$1=\"\([^\"]*\)\".*/\1/p"
+}
+
+case "$ACTION" in
+add)
+	[ -b "/dev/$DEV" ] || exit 0
+	[ -n "$(mounted_at)" ] && exit 0
+	case "$DEV" in
+	mmcblk0p1|mmcblk0p2|mmcblk0p3) exit 0 ;;          # boot, rootfs, data
+	sd[a-z])                                         # whole disk: only if unpartitioned
+		ls -d /sys/block/$DEV/$DEV[0-9]* >/dev/null 2>&1 && exit 0 ;;
+	esac
+
+	INFO=$(blkid "/dev/$DEV" 2>/dev/null)
+	TYPE=$(tag TYPE)
+	LABEL=$(tag LABEL)
+	UUID=$(tag UUID)
+	case "$DEV" in sd[a-z]) [ -z "$TYPE" ] && exit 0 ;; esac
+
+	if [ "$DEV" = mmcblk0p4 ]; then
+		NAME=SD_Card
+	else
+		NAME=${LABEL:-USB_${UUID:-$DEV}}
+	fi
+	NAME=$(printf '%s' "$NAME" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-40)
+	DIR=/media/$NAME
+	n=2
+	while grep -q " $DIR " /proc/mounts; do
+		DIR=/media/$NAME-$n
+		n=$((n + 1))
+	done
+	mkdir -p "$DIR"
+
+	case "$TYPE" in
+	vfat|msdos)       TRY="vfat" ;;
+	exfat)            TRY="exfat" ;;
+	ntfs|ntfs3)       TRY="ntfs3" ;;
+	ext2|ext3|ext4)   TRY="ext4" ;;
+	hfsplus|hfs)      modprobe -q hfsplus 2>/dev/null; TRY="hfsplus" ;;
+	*)                TRY="vfat exfat ntfs3 ext4" ;;
+	esac
+
+	for t in $TRY; do
+		case "$t" in
+		vfat)  OPTS="ro,noatime,nosuid,nodev,noexec,utf8,shortname=mixed" ;;
+		exfat) OPTS="ro,noatime,nosuid,nodev,noexec,iocharset=utf8" ;;
+		ntfs3) OPTS="ro,noatime,nosuid,nodev,noexec,iocharset=utf8" ;;
+		*)     OPTS="ro,noatime,nosuid,nodev,noexec" ;;
+		esac
+		if mount -t "$t" -o "$OPTS" "/dev/$DEV" "$DIR" 2>/dev/null; then
+			log "mounted /dev/$DEV ($t) at $DIR"
+			exit 0
+		fi
+	done
+	rmdir "$DIR" 2>/dev/null
+	log "could not mount /dev/$DEV (type '${TYPE:-unknown}')"
+	exit 1
+	;;
+remove)
+	M=$(mounted_at)
+	if [ -n "$M" ]; then
+		umount "$M" 2>/dev/null || umount -l "$M"
+		rmdir "$M" 2>/dev/null
+		log "released /dev/$DEV ($M)"
+	fi
+	;;
+esac
+exit 0
