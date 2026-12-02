@@ -68,7 +68,8 @@ jobs:
           df -h /
 
       - name: Restore download + ccache caches
-        uses: actions/cache@v4
+        id: cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             .cache/dl
@@ -85,6 +86,16 @@ jobs:
         run: |
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e BUILDROOT_VERSION \
             -v "$PWD:/work" -w /work tinymusicos-builder bash ./build.sh all
+
+      # Saved even when the build fails, so a retry does not start from zero.
+      - name: Save download + ccache caches
+        if: always() && steps.cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .cache/dl
+            .cache/ccache
+          key: br-${{ env.BUILDROOT_VERSION }}-${{ hashFiles('br2-external/configs/*', 'br2-external/board/rpi3b/*.fragment') }}-${{ github.run_id }}
 
       - name: Size report
         run: |

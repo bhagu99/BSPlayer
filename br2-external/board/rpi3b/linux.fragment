@@ -105,7 +105,11 @@ CONFIG_DVB_CORE=n
 CONFIG_RC_CORE=n
 CONFIG_IIO=n
 CONFIG_W1=n
-CONFIG_SPI=n
+# SPI stays enabled: some downstream Raspberry Pi drivers use SPI symbols
+# without declaring a Kconfig dependency, which breaks the module link
+# (modpost "spi_setup undefined") when CONFIG_SPI=n.
+CONFIG_DRM_PANEL_SITRONIX_ST7701=n
+CONFIG_SND_PISOUND=n
 CONFIG_MD=n
 CONFIG_BLK_DEV_DM=n
 CONFIG_BLK_DEV_LOOP=n
