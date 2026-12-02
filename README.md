@@ -1,12 +1,12 @@
 # TinyMusicOS for Raspberry Pi 3 Model B
 
 A dedicated, offline music player operating system. Flash it, plug in a USB drive with music,
-connect speakers and a screen, power on, and the Pi boots straight into a fullscreen player.
+connect speakers and a screen, power on, and the Pi boots straight into BSPlayer, a fullscreen music player.
 There is no desktop, no login and no network stack.
 
 ```
 Raspberry Pi firmware ─► Linux kernel (32-bit, custom config) ─► BusyBox init (rcS)
-   ─► ALSA ─► FFmpeg decoders (MP3/FLAC/OGG/Opus/WAV/AAC) ─► TinyMusic (C, DRM/KMS)
+   ─► ALSA ─► FFmpeg decoders (MP3/FLAC/OGG/Opus/WAV/AAC) ─► BSPlayer (C, DRM/KMS)
 ```
 
 ![Library view (preview)](docs/preview-library.png)
@@ -51,24 +51,48 @@ Put the card in any PC and you can copy music onto it as well.
 | ↑ / ↓ | Volume up / down | Esc | Back to the music library |
 | Shift + → / ← (or `.` `,`) | Seek ±10 s | Enter | Play / open selection |
 | Shift + ↑ / ↓, PgUp/PgDn, Home/End | Move in lists | Backspace | Folder up |
-| 1 – 7, Tab | Switch view | A | Add selection to the queue |
+| 1 – 9, Tab | Switch view | A | Add selection to the queue |
 | X | Stop | Del | Remove from queue / delete playlist |
 | M | Mute | P (Queue view) | Save queue as a playlist |
 | O | Cycle audio output | C (Queue view) | Clear the queue |
 | F5 | Rescan library | +/− , media keys | Volume, play, next, … |
+| E | Equalizer on/off | T / Shift+T | Next / previous theme |
 
 The arrow-key behaviour follows the specification (↑/↓ = volume). *Settings → Arrow keys* can
 switch ↑/↓ to plain list navigation. The mouse works everywhere: click to select, double-click
 to play, drag the progress or volume bar, use the wheel to scroll (or change volume over the
 bottom bar), and right-click to go up a folder. Touch screens behave like a mouse.
 
+In the **Equalizer** view, ←/→ select a band, ↑/↓ change its gain by 1 dB, Enter (or E
+anywhere) turns the equalizer on/off, P steps through the presets and 0 resets to flat.
+Shift+←/→ still seeks. With the mouse, drag a slider, click a preset, or use the wheel on
+the selected band.
+
+In the **Themes** view, the arrow keys (or a click, or the mouse wheel) move through the theme
+cards and apply each theme instantly.
+
+### Themes
+16 colour themes. Each palette meets WCAG 2.1 contrast levels: body text at least 7:1, secondary
+text 4.5:1, accents and icons 3:1.
+
+![Themes](docs/themes/themes-overview.png)
+
+Emerald Dark (default) · Midnight Blue · AMOLED Amber · Daylight (light) · Synthwave · Vinyl
+Copper · Nord Frost · Dracula · Solarized Dark · Gruvbox · Ocean Teal · Crimson Night · Forest
+Moss · Sakura (light) · Latte (light) · High Contrast.
+The images are layout previews; CI renders real screenshots of every theme
+(`*-theme-NN-<id>-library.png` and `*-now-playing.png` in the `ui-screenshots` artifact).
+
 ### Views
 Now Playing (art, title, artist, album, format, duration, up next) · Library (all tracks) ·
-Folders (browse drives) · Queue · Playlists · Devices (connected storage) · Settings (audio
-output 3.5 mm/HDMI/USB, arrow-key mode, rescan, restart, shut down, system info).
+Folders (browse drives) · Queue · Playlists · Devices (connected storage) · Equalizer
+(10 bands from 31 Hz to 16 kHz, ±12 dB, presets: Flat, Bass boost, Treble, Vocal, Rock, Pop,
+Jazz, Classical, Electronic, Loudness) · Themes · Settings (audio output 3.5 mm/HDMI/USB, arrow-key
+mode, rescan, restart, shut down, system info).
 
 The player remembers volume, shuffle, repeat, output, the queue and the **exact position** in
-the current track. After a power cut or reboot it resumes as soon as the drive is detected.
+the current track, plus the equalizer curve and the theme. After a power cut or reboot it resumes as soon as
+the drive is detected.
 
 ---
 
@@ -121,7 +145,7 @@ br2-external/                    Buildroot external tree
   board/rpi3b/post-build.sh, post-image.sh   rootfs trimming, SD image layout (genimage)
   board/rpi3b/rootfs-overlay/    inittab, rcS/rcK, fstab, mdev.conf, automount, launcher
   package/tinymusic/             Buildroot package for the player
-src/player/                      the player (C, about 4,000 lines)
+src/player/                      the player (C, about 4,300 lines)
 tests/host-test.sh, qemu-smoke.sh
 ```
 
@@ -158,7 +182,9 @@ read-only **squashfs** (zstd). BusyBox init runs a single `rcS`: mount tmpfs, st
 
 **Player internals (`src/player`).**
 `audio.c` handles the FFmpeg demuxer/decoder, swresample, the ring buffer, and ALSA with
-software volume and pause. `library.c` watches `/proc/self/mounts` (poll), runs a background
+software volume and pause. `eq.c` is the equalizer: one peaking biquad per band (RBJ
+cookbook, double precision) in the output thread, with an automatic preamp against clipping.
+It is skipped entirely when off or flat. `library.c` watches `/proc/self/mounts` (poll), runs a background
 directory scanner and a low-priority tag prober. `gfx.c` drives DRM/KMS through raw ioctls
 (dumb buffer, preferred mode capped at 1920×1080), falls back to fbdev, and draws everything
 into a shadow buffer, copying only changed regions. `font.c` renders text with FreeType
@@ -180,6 +206,7 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 |---|---|---|
 | Player compiles | **Simulated**: CI, Ubuntu x86-64 | `player` job |
 | MP3/FLAC/OGG/Opus/WAV/AAC decoding, seeking, tags, cover art | **Simulated**: CI, x86-64 | `tests/host-test.sh` (`--decode-test`) |
+| Equalizer frequency response (every band, 44.1 and 48 kHz) | **Simulated**: CI, x86-64 | `--eq-test` |
 | UI rendering at 1920×1080 and 1280×720 | **Simulated**: off-screen render | `--render-test` screenshots |
 | OS image builds, size report | **CI** | `image` job, `size-report.txt` |
 | Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |

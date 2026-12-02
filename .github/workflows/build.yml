@@ -46,6 +46,7 @@ jobs:
           path: |
             output/host-test/screens/*.png
             output/host-test/decode-test.txt
+            output/host-test/eq-test.txt
             output/host-test/render-*.log
           if-no-files-found: warn
 

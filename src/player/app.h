@@ -9,12 +9,17 @@
 #include "gfx.h"
 #include "library.h"
 #include "settings.h"
+#include "theme.h"
+
+/* Name shown on screen and in --help (binary and data paths keep "tinymusic"). */
+#define TM_PLAYER_NAME "BSPlayer"
 
 #ifndef TM_VERSION
 #define TM_VERSION "dev"
 #endif
 
-enum { V_NOW, V_LIBRARY, V_FOLDERS, V_QUEUE, V_PLAYLISTS, V_DEVICES, V_SETTINGS, V_COUNT };
+enum { V_NOW, V_LIBRARY, V_FOLDERS, V_QUEUE, V_PLAYLISTS, V_DEVICES, V_EQ, V_THEMES, V_SETTINGS,
+       V_COUNT };
 
 enum { FE_DIR, FE_AUDIO, FE_PLAYLIST, FE_VOLUME };
 
@@ -24,6 +29,7 @@ enum { DLG_NONE, DLG_SHUTDOWN, DLG_REBOOT, DLG_DELETE_PLAYLIST, DLG_CLEAR_QUEUE 
 enum {
     A_NONE, A_VIEW, A_LIST, A_PLAY, A_PREV, A_NEXT, A_STOP, A_SHUFFLE, A_REPEAT, A_OUTPUT,
     A_SEEKBAR, A_VOLBAR, A_MUTE, A_DLG_YES, A_DLG_NO,
+    A_EQ_TOGGLE, A_EQ_PRESET, A_EQ_BAND, A_THEME,
 };
 enum { HIT_CONTENT, HIT_BAR, HIT_DIALOG };
 
@@ -105,6 +111,14 @@ typedef struct {
     int resume_pending;
     int fail_count;
     int64_t settings_due, queue_due, last_pos_save;
+
+    /* equalizer view */
+    int eq_band;               /* selected band */
+    int eq_track_y, eq_track_h; /* slider geometry from the last render */
+
+    /* themes */
+    int theme_idx;  /* index into themes[] */
+    int theme_cols; /* cards per row in the Themes view (set by ui.c) */
 
     hit_t hits[256];
     int nhits;

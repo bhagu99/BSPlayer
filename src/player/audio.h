@@ -38,6 +38,8 @@ void audio_stop(void);
 void audio_set_paused(int paused);
 void audio_seek(double pos);
 void audio_set_volume(int volume, int muted);
+/* gains_db: EQ_BANDS values in dB (see eq.h); takes effect within ~25 ms */
+void audio_set_eq(int on, const int *gains_db);
 void audio_set_output(const audio_output_t *o);
 
 void audio_get_status(audio_status_t *st);

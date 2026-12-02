@@ -1,4 +1,4 @@
-/* util.h - small helpers shared by all TinyMusic modules */
+/* util.h - small helpers shared by all BSPlayer modules */
 #ifndef TM_UTIL_H
 #define TM_UTIL_H
 

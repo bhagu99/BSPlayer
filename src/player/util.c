@@ -1,4 +1,4 @@
-/* util.c - small helpers shared by all TinyMusic modules */
+/* util.c - small helpers shared by all BSPlayer modules */
 #include "util.h"
 
 #include <ctype.h>

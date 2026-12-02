@@ -5,6 +5,7 @@
 #  1. builds src/player natively
 #  2. generates test tracks (MP3, FLAC, OGG, Opus, WAV, AAC/M4A) with tags and cover art
 #  3. --decode-test: decodes every file, checks seeking and tag/art reading
+#     --eq-test: measures the equalizer's response at every band
 #  4. --render-test: renders every UI view off-screen at 1920x1080 and 1280x720
 #  5. converts the screenshots to PNG
 #
@@ -62,6 +63,9 @@ printf '#EXTM3U\n#EXTINF:20,Demo Artist - Morning Light\n../Demo Artist/First Al
 echo "==> decode test"
 mapfile -d '' FILES < <(find "$MUSIC" -type f \( -name '*.mp3' -o -name '*.flac' -o -name '*.ogg' -o -name '*.m4a' -o -name '*.wav' -o -name '*.opus' \) -print0 | sort -z)
 "$PLAYER" --decode-test "${FILES[@]}" | tee "$OUT/decode-test.txt"
+
+echo "==> equalizer test"
+"$PLAYER" --eq-test | tee "$OUT/eq-test.txt"
 
 echo "==> render test"
 for size in 1920x1080 1280x720; do

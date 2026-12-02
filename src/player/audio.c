@@ -11,6 +11,7 @@
  * both threads compare generations after every unlocked operation and simply
  * discard work belonging to an old generation. */
 #include "audio.h"
+#include "eq.h"
 #include "media.h"
 #include "util.h"
 
@@ -405,6 +406,10 @@ static struct {
     audio_output_t out;
     int out_changed;
     int gain_q15;
+    float gain_f;
+
+    int eq_on, eq_dirty;
+    int eq_gains[EQ_BANDS];
 
     int evfd;
     unsigned events;
@@ -413,6 +418,7 @@ static struct {
     .cv = PTHREAD_COND_INITIALIZER,
     .evfd = -1,
     .gain_q15 = 32768,
+    .gain_f = 1.0f,
     .rate = 44100,
 };
 
@@ -616,6 +622,9 @@ static void *out_main(void *arg)
     uint32_t seen_gen = 0;
     int64_t retry_at = 0;
     int16_t *buf = xmalloc(CHUNK_FRAMES * 2 * sizeof(int16_t));
+    eq_state_t eq;
+    memset(&eq, 0, sizeof eq);
+    int eq_on = 0;
 
     /* modest real-time priority: keeps audio smooth while the UI redraws */
     struct sched_param sp = { .sched_priority = 10 };
@@ -639,6 +648,7 @@ static void *out_main(void *arg)
                 snd_pcm_prepare(pcm);
             }
             pcm_paused = 0;
+            eq_reset(&eq); /* no ringing from the previous position */
         }
 
         int playing = A.st.state == AS_PLAYING && !A.paused;
@@ -723,9 +733,17 @@ static void *out_main(void *arg)
         pthread_cond_broadcast(&A.cv);
         uint32_t g = A.gen;
         int gain = A.gain_q15;
+        float gain_f = A.gain_f;
+        if (A.eq_dirty || eq.rate != pcm_rate) {
+            A.eq_dirty = 0;
+            eq_on = A.eq_on;
+            eq_design(&eq, A.eq_gains, pcm_rate);
+        }
         pthread_mutex_unlock(&A.lk);
 
-        if (gain < 32768)
+        if (eq_on && eq.any)
+            eq_process(&eq, buf, n, gain_f); /* equalizer + volume in one pass */
+        else if (gain < 32768)
             for (size_t i = 0; i < n * 2; i++)
                 buf[i] = (int16_t)((buf[i] * gain) >> 15);
 
@@ -879,6 +897,16 @@ void audio_set_volume(int volume, int muted)
     int g = muted ? 0 : (int)(v * v * v * 32768.0 + 0.5);
     pthread_mutex_lock(&A.lk);
     A.gain_q15 = g;
+    A.gain_f = g / 32768.0f;
+    pthread_mutex_unlock(&A.lk);
+}
+
+void audio_set_eq(int on, const int *gains_db)
+{
+    pthread_mutex_lock(&A.lk);
+    A.eq_on = on;
+    memcpy(A.eq_gains, gains_db, sizeof A.eq_gains);
+    A.eq_dirty = 1;
     pthread_mutex_unlock(&A.lk);
 }
 

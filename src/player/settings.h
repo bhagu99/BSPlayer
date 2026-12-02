@@ -2,6 +2,8 @@
 #ifndef TM_SETTINGS_H
 #define TM_SETTINGS_H
 
+#include "eq.h"
+
 enum { REPEAT_OFF = 0, REPEAT_ALL = 1, REPEAT_ONE = 2 };
 
 typedef struct {
@@ -15,6 +17,10 @@ typedef struct {
     double resume_pos;
     int resume_playing;
     int queue_index;
+    int eq_on;
+    int eq_preset; /* index into eq_presets, -1 = custom */
+    int eq_gains[EQ_BANDS];
+    char theme[32]; /* theme id, see theme.c */
 } settings_t;
 
 void settings_defaults(settings_t *s);

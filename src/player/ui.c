@@ -13,19 +13,22 @@
 #include <string.h>
 #include <unistd.h>
 
-#define C_BG       0xFF0F1115u
-#define C_SIDEBAR  0xFF14171Du
-#define C_PANEL    0xFF181C23u
-#define C_PANEL2   0xFF1F242Du
-#define C_ROW_SEL  0xFF262E3Au
-#define C_LINE     0xFF242A33u
-#define C_ACCENT   0xFF3DDC97u
-#define C_TEXT     0xFFECEFF3u
-#define C_DIM      0xFFA0A7B1u
-#define C_FAINT    0xFF636B76u
-#define C_DANGER   0xFFE5534Bu
-#define C_BARBG    0xFF2C323Cu
-#define C_DARK     0xFF0F1115u
+/* colours come from the active theme (theme.c); set at the start of every frame */
+static const theme_t *TH = &themes[0];
+#define OPAQUE(c)  (0xFF000000u | (c))
+#define C_BG       OPAQUE(TH->bg)
+#define C_SIDEBAR  OPAQUE(TH->sidebar)
+#define C_PANEL    OPAQUE(TH->panel)
+#define C_PANEL2   OPAQUE(TH->panel2)
+#define C_ROW_SEL  OPAQUE(TH->sel)
+#define C_LINE     OPAQUE(TH->line)
+#define C_ACCENT   OPAQUE(TH->accent)
+#define C_TEXT     OPAQUE(TH->text)
+#define C_DIM      OPAQUE(TH->dim)
+#define C_FAINT    OPAQUE(TH->faint)
+#define C_DANGER   OPAQUE(TH->danger)
+#define C_BARBG    OPAQUE(TH->barbg)
+#define C_DARK     OPAQUE(TH->on_accent) /* glyphs drawn on accent-coloured fills */
 
 #define SIDEBAR_W 232
 #define BAR_H     112
@@ -45,8 +48,9 @@ static font_t *F(int bold, int size)
     return font_get(bold, S((float)size));
 }
 
-static const char *view_names[V_COUNT] = { "Now Playing", "Library", "Folders", "Queue",
-                                            "Playlists",   "Devices", "Settings" };
+static const char *view_names[V_COUNT] = { "Now Playing", "Library",   "Folders", "Queue",
+                                            "Playlists",   "Devices",   "Equalizer", "Themes",
+                                            "Settings" };
 
 /* ---------------- hit regions ---------------- */
 
@@ -241,14 +245,14 @@ static void draw_sidebar(surface_t *s)
     int w = S(SIDEBAR_W), h = H - S(BAR_H);
     draw_rect(s, 0, 0, w, h, C_SIDEBAR);
     draw_circle(s, (float)S(34), (float)S(42), (float)S(9), C_ACCENT);
-    text(s, 1, 24, S(52), S(42) - text_h(1, 24) / 2, C_TEXT, "TinyMusic", w - S(60));
+    text(s, 1, 24, S(52), S(42) - text_h(1, 24) / 2, C_TEXT, TM_PLAYER_NAME, w - S(60));
 
-    int y = S(90), ih = S(46);
+    int y = S(88), ih = S(40); /* 9 entries must fit above the footer at 720p */
     for (int v = 0; v < V_COUNT; v++) {
         int act = v == G.view;
         if (act) {
             draw_rrect(s, S(12), y, w - S(24), ih, S(10), C_ROW_SEL);
-            draw_rrect(s, S(12), y + S(11), S(4), ih - S(22), S(2), C_ACCENT);
+            draw_rrect(s, S(12), y + S(10), S(4), ih - S(20), S(2), C_ACCENT);
         }
         text(s, act, 19, S(32), y + (ih - text_h(act, 19)) / 2, act ? C_TEXT : C_DIM, view_names[v],
              w - S(80));
@@ -541,9 +545,13 @@ static void draw_now(surface_t *s, int x, int y, int w, int h)
     ty += S(28);
     int qi = cur_qi();
     if (qi >= 0 && G.qn > 0) {
-        snprintf(line, sizeof line, "Track %d of %d%s%s", G.opos + 1, G.qn, G.set.shuffle ? " \xC2\xB7 shuffle" : "",
+        char eqs[48] = "";
+        if (G.set.eq_on)
+            snprintf(eqs, sizeof eqs, " \xC2\xB7 EQ %s",
+                     G.set.eq_preset >= 0 ? eq_presets[G.set.eq_preset].name : "custom");
+        snprintf(line, sizeof line, "Track %d of %d%s%s%s", G.opos + 1, G.qn, G.set.shuffle ? " \xC2\xB7 shuffle" : "",
                  G.set.repeat == REPEAT_ONE ? " \xC2\xB7 repeat one"
-                 : G.set.repeat == REPEAT_ALL ? " \xC2\xB7 repeat all" : "");
+                 : G.set.repeat == REPEAT_ALL ? " \xC2\xB7 repeat all" : "", eqs);
         text(s, 0, 17, tx, ty, C_DIM, line, tw);
         ty += S(28);
         if (G.opos + 1 < G.qn) {
@@ -626,6 +634,146 @@ static void draw_info(surface_t *s, int x, int y, int w, int h)
     }
 }
 
+static void draw_eq(surface_t *s, int x, int y, int w, int h)
+{
+    int on = G.set.eq_on;
+    /* on/off switch */
+    int tw = S(176), th = S(42);
+    draw_rrect(s, x, y, tw, th, th / 2, on ? C_ACCENT : C_ROW_SEL);
+    draw_circle(s, (float)(on ? x + tw - th / 2 : x + th / 2), (float)(y + th / 2), (float)(th / 2 - S(5)),
+                on ? C_DARK : C_DIM);
+    text_center(s, 1, 16, on ? x + (tw - th / 2) / 2 + S(2) : x + th / 2 + (tw - th / 2) / 2, y + (th - text_h(1, 16)) / 2,
+                on ? C_DARK : C_DIM, on ? "Equalizer on" : "Equalizer off", 0);
+    hit_add(x, y, tw, th, A_EQ_TOGGLE, 0, HIT_CONTENT);
+
+    /* preset chips (wrap onto further rows when narrow) */
+    int cx = x + tw + S(20), cy = y + (th - S(36)) / 2, chh = S(36);
+    for (int p = 0; p <= eq_npresets; p++) {
+        int custom = p == eq_npresets;
+        if (custom && G.set.eq_preset >= 0)
+            break;
+        const char *name = custom ? "Custom" : eq_presets[p].name;
+        int cw = text_w(0, 15, name) + S(28);
+        if (cx + cw > x + w) {
+            cx = x + tw + S(20);
+            cy += chh + S(8);
+        }
+        int act = custom || p == G.set.eq_preset;
+        draw_rrect(s, cx, cy, cw, chh, chh / 2, act ? C_ROW_SEL : C_PANEL);
+        text_center(s, act, 15, cx + cw / 2, cy + (chh - text_h(act, 15)) / 2, act ? C_ACCENT : C_DIM, name, 0);
+        if (!custom)
+            hit_add(cx, cy, cw, chh, A_EQ_PRESET, p, HIT_CONTENT);
+        cx += cw + S(8);
+    }
+
+    /* sliders */
+    int top = MAX(y + th, cy + chh) + S(22), bottom = y + h - S(34);
+    int t0 = top + S(34), t1 = bottom - S(34);
+    int trh = MAX(t1 - t0, S(40));
+    G.eq_track_y = t0;
+    G.eq_track_h = trh;
+    int colw = w / EQ_BANDS;
+    int maxboost = 0;
+    for (int b = 0; b < EQ_BANDS; b++)
+        maxboost = MAX(maxboost, G.set.eq_gains[b]);
+    for (int b = 0; b < EQ_BANDS; b++) {
+        int g = G.set.eq_gains[b];
+        int colx = x + colw * b, mid = colx + colw / 2;
+        int sel = b == G.eq_band;
+        if (sel)
+            draw_rrect(s, colx + S(4), top, colw - S(8), bottom - top + S(28), S(12), C_PANEL);
+        char v[16];
+        snprintf(v, sizeof v, g > 0 ? "+%d" : "%d", g);
+        text_center(s, sel, 16, mid, top + S(4), g ? C_TEXT : C_DIM, v, 0);
+        draw_rrect(s, mid - S(3), t0, S(6), trh, S(3), C_BARBG);
+        int zy = t0 + trh / 2;
+        for (int k = -2; k <= 2; k++) /* tick marks at -12, -6, 0, +6, +12 dB */
+            draw_rect(s, mid - S(k ? 9 : 15), t0 + trh * (k + 2) / 4, S(k ? 18 : 30), MAX(1, S(1)), C_FAINT);
+        int ky = t0 + (int)((int64_t)trh * (EQ_MAX_DB - g) / (2 * EQ_MAX_DB));
+        uint32_t fc = on ? C_ACCENT : C_FAINT;
+        draw_rect(s, mid - S(3), MIN(ky, zy), S(6), abs(ky - zy), fc);
+        if (sel)
+            draw_circle(s, (float)mid, (float)ky, (float)S(12), on ? C_ACCENT : C_DIM);
+        draw_circle(s, (float)mid, (float)ky, (float)S(sel ? 8 : 9), C_TEXT);
+        text_center(s, sel, 15, mid, bottom + S(2), sel ? C_TEXT : C_DIM, eq_labels[b], 0);
+        hit_add(colx, t0 - S(16), colw, trh + S(32), A_EQ_BAND, b, HIT_CONTENT);
+    }
+    text(s, 0, 13, x, bottom + S(4), C_FAINT, "Hz", 0);
+
+    char foot[200];
+    snprintf(foot, sizeof foot,
+             "Preamp %s%d dB (prevents clipping) \xC2\xB7 \xE2\x86\x90\xE2\x86\x92 band \xC2\xB7 \xE2\x86\x91\xE2\x86\x93 gain \xC2\xB7 "
+             "Enter or E on/off \xC2\xB7 P next preset \xC2\xB7 0 flat",
+             maxboost > 0 ? "\xE2\x88\x92" : "", maxboost);
+    text(s, 0, 14, x, y + h - S(4), C_FAINT, foot, w);
+}
+
+/* miniature of the player drawn in theme t's colours */
+static void theme_thumb(surface_t *s, const theme_t *t, int x, int y, int w, int h)
+{
+    int r = MAX(S(6), h / 14);
+    draw_rrect(s, x, y, w, h, r, OPAQUE(t->bg));
+    gfx_clip(s, x, y, w, h);
+    int sw = w * 24 / 100, bh = h * 22 / 100;
+    draw_rect(s, x, y, sw, h - bh, OPAQUE(t->sidebar));
+    draw_circle(s, (float)(x + sw * 22 / 100), (float)(y + h * 12 / 100), (float)MAX(2, h / 30), OPAQUE(t->accent));
+    draw_rrect(s, x + sw * 38 / 100, y + h * 10 / 100, sw * 50 / 100, MAX(2, h / 28), 2, OPAQUE(t->text));
+    for (int i = 0; i < 4; i++) { /* menu entries, the second one active */
+        int my = y + h * (26 + i * 13) / 100;
+        if (i == 1)
+            draw_rrect(s, x + sw * 8 / 100, my - h * 3 / 100, sw * 84 / 100, h * 10 / 100, 3, OPAQUE(t->sel));
+        draw_rrect(s, x + sw * 20 / 100, my, sw * (i == 1 ? 55 : 45) / 100, MAX(2, h / 36), 2,
+                   OPAQUE(i == 1 ? t->text : t->dim));
+    }
+    int lx = x + sw + w * 5 / 100, lw = w - sw - w * 10 / 100;
+    draw_rrect(s, lx, y + h * 9 / 100, lw * 35 / 100, MAX(3, h / 18), 2, OPAQUE(t->text));
+    for (int i = 0; i < 4; i++) { /* track rows: one playing, one selected */
+        int ry = y + h * (26 + i * 13) / 100;
+        if (i == 2)
+            draw_rrect(s, lx - w * 2 / 100, ry - h * 3 / 100, lw + w * 4 / 100, h * 10 / 100, 3, OPAQUE(t->sel));
+        draw_rrect(s, lx, ry, lw * (i == 1 ? 40 : 32) / 100, MAX(2, h / 36), 2,
+                   OPAQUE(i == 1 ? t->accent : t->text));
+        draw_rrect(s, lx + lw * 46 / 100, ry, lw * 30 / 100, MAX(2, h / 40), 2, OPAQUE(t->dim));
+    }
+    int by = y + h - bh;
+    draw_rect(s, x, by, w, bh, OPAQUE(t->panel));
+    draw_rect(s, x, by, w, 1, OPAQUE(t->line));
+    draw_rrect(s, x + w * 3 / 100, by + bh * 18 / 100, bh * 64 / 100, bh * 64 / 100, 3, OPAQUE(t->panel2));
+    int pcx = x + w / 2, pcy = by + bh * 40 / 100;
+    draw_circle(s, (float)pcx, (float)pcy, (float)(bh * 24 / 100), OPAQUE(t->accent));
+    draw_tri(s, pcx - bh * 0.07f, pcy - bh * 0.11f, pcx - bh * 0.07f, pcy + bh * 0.11f, pcx + bh * 0.12f, (float)pcy,
+             OPAQUE(t->on_accent));
+    int px0 = x + w * 30 / 100, px1 = x + w * 72 / 100, py = by + bh * 80 / 100;
+    draw_rect(s, px0, py, px1 - px0, MAX(2, bh / 14), OPAQUE(t->barbg));
+    draw_rect(s, px0, py, (px1 - px0) * 4 / 10, MAX(2, bh / 14), OPAQUE(t->accent));
+    gfx_unclip(s);
+}
+
+static void draw_themes(surface_t *s, int x, int y, int w, int h)
+{
+    int cols = w >= S(900) ? 4 : 3;
+    int rows = (nthemes + cols - 1) / cols;
+    int gap = S(16), cw = (w - gap * (cols - 1)) / cols;
+    int cap = S(30);
+    int ch = MIN((h - gap * (rows - 1)) / rows, cw * 62 / 100 + cap);
+    G.theme_cols = cols;
+    for (int i = 0; i < nthemes; i++) {
+        const theme_t *t = &themes[i];
+        int cx = x + (i % cols) * (cw + gap), cy = y + (i / cols) * (ch + gap);
+        int act = i == G.theme_idx;
+        if (act)
+            draw_rrect(s, cx - S(4), cy - S(4), cw + S(8), ch + S(8), S(14), C_ACCENT);
+        draw_rrect(s, cx, cy, cw, ch, S(11), C_PANEL);
+        theme_thumb(s, t, cx + S(6), cy + S(6), cw - S(12), ch - cap - S(8));
+        int ty = cy + ch - cap + (cap - text_h(act, 15)) / 2 - S(1);
+        draw_circle(s, (float)(cx + S(16)), (float)(ty + text_h(act, 15) / 2), (float)S(5), OPAQUE(t->accent));
+        text(s, act, 15, cx + S(28), ty, act ? C_TEXT : C_DIM, t->name, cw - S(64));
+        if (act)
+            text_right(s, 1, 15, cx + cw - S(12), ty, C_ACCENT, "\xE2\x9C\x93");
+        hit_add(cx, cy, cw, ch, A_THEME, i, HIT_CONTENT);
+    }
+}
+
 static void draw_view(surface_t *s, int x, int w, int ch)
 {
     char sub[256];
@@ -672,6 +820,15 @@ static void draw_view(surface_t *s, int x, int w, int ch)
         draw_header(s, x, w, "Devices", "USB drives and the SD card MUSIC partition are detected automatically");
         draw_list(s, V_DEVICES, list_count(V_DEVICES), x, ly, w, lh, row_device, "No storage connected",
                   "Supported: FAT32, exFAT, NTFS, ext4 (mounted read-only)");
+        break;
+    case V_EQ:
+        draw_header(s, x, w, "Equalizer", "10 bands \xC2\xB7 \xC2\xB1" "12 dB");
+        draw_eq(s, x, ly, w - S(16), lh - S(20));
+        break;
+    case V_THEMES:
+        snprintf(sub, sizeof sub, "%d themes \xC2\xB7 arrows or click to apply \xC2\xB7 T cycles from anywhere", nthemes);
+        draw_header(s, x, w, "Themes", sub);
+        draw_themes(s, x + S(4), ly + S(6), w - S(24), lh - S(10));
         break;
     case V_SETTINGS: {
         draw_header(s, x, w, "Settings", NULL);
@@ -810,7 +967,8 @@ static void draw_toast(surface_t *s, int x, int w)
     int tw = MIN(text_w(0, 17, G.toast) + S(44), w - S(20));
     int th = S(46);
     int tx = x + (w - tw) / 2, ty = S(14);
-    draw_rrect(s, tx, ty, tw, th, th / 2, 0xF02A3240u);
+    draw_rrect(s, tx - S(1), ty - S(1), tw + S(2), th + S(2), th / 2 + S(1), C_LINE);
+    draw_rrect(s, tx, ty, tw, th, th / 2, 0xF8000000u | TH->sel);
     text_center(s, 0, 17, tx + tw / 2, ty + (th - text_h(0, 17)) / 2, C_TEXT, G.toast, tw - S(30));
 }
 
@@ -877,6 +1035,7 @@ void ui_render(int full)
         return;
     W = s->w;
     H = s->h;
+    TH = &themes[CLAMP(G.theme_idx, 0, nthemes - 1)];
     SC = MIN(H / 720.0f, W / 1000.0f);
     if (SC < 0.45f)
         SC = 0.45f;

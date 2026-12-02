@@ -1,4 +1,4 @@
-# TinyMusic player.
+# BSPlayer - the TinyMusicOS music player (binary: tinymusic).
 #
 # Native (desktop test):   make
 # Buildroot passes CC, CFLAGS, LDFLAGS and PKG_CONFIG on the command line,
@@ -18,7 +18,7 @@ TM_CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-
               $(shell $(PKG_CONFIG) --cflags $(PKGS))
 TM_LDLIBS  := $(shell $(PKG_CONFIG) --libs $(PKGS)) -lpthread -lm
 
-SRCS := main.c ui.c audio.c media.c library.c gfx.c font.c input.c settings.c util.c
+SRCS := main.c ui.c theme.c audio.c eq.c media.c library.c gfx.c font.c input.c settings.c util.c
 OBJS := $(SRCS:.c=.o)
 
 all: tinymusic

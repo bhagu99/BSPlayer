@@ -15,6 +15,8 @@ void settings_defaults(settings_t *s)
     s->volume = 70;
     s->repeat = REPEAT_ALL;
     s->queue_index = -1;
+    s->eq_preset = 0; /* Flat */
+    str_copy(s->theme, sizeof s->theme, "emerald-dark");
     str_copy(s->output, sizeof s->output, "analog");
 }
 
@@ -51,6 +53,23 @@ int settings_load(settings_t *s, const char *file)
             s->resume_playing = atoi(v) != 0;
         else if (!strcmp(k, "queue_index"))
             s->queue_index = atoi(v);
+        else if (!strcmp(k, "theme"))
+            str_copy(s->theme, sizeof s->theme, v);
+        else if (!strcmp(k, "eq_on"))
+            s->eq_on = atoi(v) != 0;
+        else if (!strcmp(k, "eq_preset"))
+            s->eq_preset = CLAMP(atoi(v), -1, eq_npresets - 1);
+        else if (!strcmp(k, "eq_gains")) {
+            const char *p = v;
+            for (int b = 0; b < EQ_BANDS && *p; b++) {
+                char *end;
+                long g = strtol(p, &end, 10);
+                if (end == p)
+                    break;
+                s->eq_gains[b] = (int)CLAMP(g, -EQ_MAX_DB, EQ_MAX_DB);
+                p = *end == ',' ? end + 1 : end;
+            }
+        }
     }
     fclose(f);
     if (s->resume_pos < 0)
@@ -61,12 +80,16 @@ int settings_load(settings_t *s, const char *file)
 int settings_save(const settings_t *s, const char *file)
 {
     strbuf_t sb = { 0 };
-    sb_printf(&sb, "# TinyMusic settings (rewritten automatically)\n");
+    sb_printf(&sb, "# BSPlayer settings (rewritten automatically)\n");
     sb_printf(&sb, "volume=%d\nmuted=%d\nshuffle=%d\nrepeat=%d\narrow_nav=%d\n", s->volume,
               s->muted, s->shuffle, s->repeat, s->arrow_nav);
-    sb_printf(&sb, "output=%s\n", s->output);
+    sb_printf(&sb, "output=%s\ntheme=%s\n", s->output, s->theme);
     sb_printf(&sb, "resume_path=%s\nresume_pos=%.1f\nresume_playing=%d\nqueue_index=%d\n",
               s->resume_path, s->resume_pos, s->resume_playing, s->queue_index);
+    sb_printf(&sb, "eq_on=%d\neq_preset=%d\neq_gains=", s->eq_on, s->eq_preset);
+    for (int b = 0; b < EQ_BANDS; b++)
+        sb_printf(&sb, b ? ",%d" : "%d", s->eq_gains[b]);
+    sb_printf(&sb, "\n");
     int r = write_file_atomic(file, sb.data, sb.len);
     sb_free(&sb);
     return r;

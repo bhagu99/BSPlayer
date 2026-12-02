@@ -1,4 +1,4 @@
-/* main.c - TinyMusic: player logic, persistence and the event loop.
+/* main.c - BSPlayer: player logic, persistence and the event loop.
  *
  * Single-threaded UI/event loop (poll on input devices, the mount table, the
  * audio engine's eventfd and a signalfd). Decoding, output, scanning and
@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/kd.h>
+#include <math.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -341,6 +342,70 @@ static void cycle_repeat(void)
     G.set.repeat = (G.set.repeat + 1) % 3;
     toast("Repeat: %s", G.set.repeat == REPEAT_ALL ? "all tracks" : G.set.repeat == REPEAT_ONE ? "this track" : "off");
     mark_settings();
+}
+
+/* ---------------- equalizer ---------------- */
+
+static void eq_apply(void)
+{
+    audio_set_eq(G.set.eq_on, G.set.eq_gains);
+    mark_settings();
+    G.dirty |= DIRTY_FULL;
+}
+
+static void eq_toggle(void)
+{
+    G.set.eq_on = !G.set.eq_on;
+    eq_apply();
+    toast("Equalizer %s%s%s", G.set.eq_on ? "on" : "off", G.set.eq_on ? ": " : "",
+          G.set.eq_on ? (G.set.eq_preset >= 0 ? eq_presets[G.set.eq_preset].name : "custom") : "");
+}
+
+static void eq_select_preset(int p)
+{
+    if (p < 0 || p >= eq_npresets)
+        return;
+    for (int b = 0; b < EQ_BANDS; b++)
+        G.set.eq_gains[b] = eq_presets[p].g[b];
+    G.set.eq_preset = p;
+    G.set.eq_on = 1;
+    eq_apply();
+}
+
+static void eq_set_band(int b, int db)
+{
+    if (b < 0 || b >= EQ_BANDS)
+        return;
+    db = CLAMP(db, -EQ_MAX_DB, EQ_MAX_DB);
+    if (db == G.set.eq_gains[b] && G.set.eq_on)
+        return;
+    G.set.eq_gains[b] = db;
+    G.set.eq_preset = eq_match_preset(G.set.eq_gains);
+    G.set.eq_on = 1; /* adjusting a band implies wanting to hear it */
+    eq_apply();
+}
+
+/* gain for a pointer position on the slider tracks drawn by ui.c */
+static int eq_gain_at(int y)
+{
+    if (G.eq_track_h <= 0)
+        return 0;
+    double f = (double)(y - G.eq_track_y) / G.eq_track_h;
+    f = CLAMP(f, 0.0, 1.0);
+    return (int)lround(EQ_MAX_DB - f * 2 * EQ_MAX_DB);
+}
+
+/* ---------------- themes ---------------- */
+
+static void theme_set(int idx, int announce)
+{
+    idx = ((idx % nthemes) + nthemes) % nthemes;
+    G.theme_idx = idx;
+    str_copy(G.set.theme, sizeof G.set.theme, themes[idx].id);
+    mark_settings();
+    G.dirty |= DIRTY_FULL;
+    if (announce)
+        toast("Theme: %s", themes[idx].name);
 }
 
 /* ---------------- audio outputs ---------------- */
@@ -1048,7 +1113,56 @@ static void on_key(int code, int val)
         }
         return;
     }
-    int in_list = G.view != V_NOW;
+    /* Equalizer view: the arrows edit the sliders (Shift+arrows still seek) */
+    if (G.view == V_EQ && !G.shift) {
+        switch (code) {
+        case KEY_LEFT:
+            G.eq_band = (G.eq_band + EQ_BANDS - 1) % EQ_BANDS;
+            G.dirty |= DIRTY_FULL;
+            return;
+        case KEY_RIGHT:
+            G.eq_band = (G.eq_band + 1) % EQ_BANDS;
+            G.dirty |= DIRTY_FULL;
+            return;
+        case KEY_UP: eq_set_band(G.eq_band, G.set.eq_gains[G.eq_band] + 1); return;
+        case KEY_DOWN: eq_set_band(G.eq_band, G.set.eq_gains[G.eq_band] - 1); return;
+        case KEY_ENTER: case KEY_KPENTER:
+            if (!rep)
+                eq_toggle();
+            return;
+        case KEY_P:
+            if (!rep)
+                eq_select_preset(G.set.eq_preset < 0 ? 0 : (G.set.eq_preset + 1) % eq_npresets);
+            return;
+        case KEY_0: case KEY_KP0:
+            if (!rep)
+                eq_select_preset(0);
+            return;
+        }
+    }
+
+    /* Themes view: the arrows move through the grid and apply immediately */
+    if (G.view == V_THEMES && !G.shift) {
+        int cols = MAX(G.theme_cols, 1), i = G.theme_idx;
+        switch (code) {
+        case KEY_LEFT: theme_set(i - 1, 0); return;
+        case KEY_RIGHT: theme_set(i + 1, 0); return;
+        case KEY_UP:
+            if (i - cols >= 0)
+                theme_set(i - cols, 0);
+            return;
+        case KEY_DOWN:
+            if (i + cols < nthemes)
+                theme_set(i + cols, 0);
+            return;
+        case KEY_ENTER: case KEY_KPENTER:
+            if (!rep)
+                toast("Theme: %s", themes[i].name);
+            return;
+        }
+    }
+
+    int in_list = G.view != V_NOW && G.view != V_EQ && G.view != V_THEMES;
     int page = MAX(1, G.lists[G.view].visible - 1);
     switch (code) {
     case KEY_SPACE: case KEY_PLAYPAUSE: case KEY_PLAYCD: case KEY_PAUSECD:
@@ -1127,9 +1241,18 @@ static void on_key(int code, int val)
         if (!rep)
             set_view((G.view + (G.shift ? V_COUNT - 1 : 1)) % V_COUNT);
         break;
-    case KEY_1: case KEY_2: case KEY_3: case KEY_4: case KEY_5: case KEY_6: case KEY_7:
+    case KEY_1: case KEY_2: case KEY_3: case KEY_4: case KEY_5: case KEY_6: case KEY_7: case KEY_8:
+    case KEY_9:
         if (!rep)
             set_view(code - KEY_1);
+        break;
+    case KEY_T:
+        if (!rep)
+            theme_set(G.theme_idx + (G.shift ? -1 : 1), 1);
+        break;
+    case KEY_E:
+        if (!rep)
+            eq_toggle();
         break;
     case KEY_A:
         if (!rep)
@@ -1212,6 +1335,16 @@ static void mouse_down(void)
     case A_REPEAT: cycle_repeat(); break;
     case A_OUTPUT: cycle_output(); break;
     case A_MUTE: toggle_mute(); break;
+    case A_THEME: theme_set(h.arg, 0); break;
+    case A_EQ_TOGGLE: eq_toggle(); break;
+    case A_EQ_PRESET: eq_select_preset(h.arg); break;
+    case A_EQ_BAND:
+        G.eq_band = h.arg;
+        G.drag = A_EQ_BAND;
+        G.drag_hit = h;
+        eq_set_band(h.arg, eq_gain_at(G.mouse_y));
+        G.dirty |= DIRTY_FULL;
+        break;
     case A_DLG_YES: dialog_confirm(); break;
     case A_DLG_NO:
         G.dialog = DLG_NONE;
@@ -1235,7 +1368,9 @@ static void pointer_moved(void)
     G.mouse_seen = now_ms();
     G.cursor_vis = 1;
     cursor_dirty = 1;
-    if (G.drag) {
+    if (G.drag == A_EQ_BAND) {
+        eq_set_band(G.drag_hit.arg, eq_gain_at(G.mouse_y));
+    } else if (G.drag) {
         G.drag_frac = hit_frac(&G.drag_hit);
         if (G.drag == A_VOLBAR)
             set_volume((int)(G.drag_frac * 100 + 0.5f));
@@ -1282,6 +1417,10 @@ static void on_input(const in_event_t *e, void *ud)
     case IE_WHEEL:
         if (G.mouse_y >= ui_bar_top())
             set_volume(G.set.volume + e->value * 5);
+        else if (G.view == V_EQ)
+            eq_set_band(G.eq_band, G.set.eq_gains[G.eq_band] + e->value);
+        else if (G.view == V_THEMES)
+            theme_set(G.theme_idx - e->value, 0);
         else
             list_move(-e->value * 3);
         break;
@@ -1395,7 +1534,8 @@ static int run_render_test(const char *prefix)
         int view;
         const char *name;
     } shots[] = { { V_NOW, "now-playing" }, { V_LIBRARY, "library" }, { V_FOLDERS, "folders" },
-                  { V_QUEUE, "queue" },     { V_DEVICES, "devices" }, { V_SETTINGS, "settings" } };
+                  { V_QUEUE, "queue" },     { V_DEVICES, "devices" }, { V_EQ, "equalizer" },
+                  { V_THEMES, "themes" },   { V_SETTINGS, "settings" } };
     int rc = 0;
     char path[1024];
     for (size_t i = 0; i < ARRAY_LEN(shots); i++) {
@@ -1411,6 +1551,21 @@ static int run_render_test(const char *prefix)
             rc = 1;
         printf("wrote %s\n", path);
     }
+    /* the Library and Now Playing views in every theme */
+    for (int t = 0; t < nthemes; t++) {
+        G.theme_idx = t;
+        static const int tv[2] = { V_LIBRARY, V_NOW };
+        for (int k = 0; k < 2; k++) {
+            G.view = tv[k];
+            ui_render(1);
+            snprintf(path, sizeof path, "%s-theme-%02d-%s-%s.ppm", prefix, t + 1, themes[t].id,
+                     k ? "now-playing" : "library");
+            if (gfx_save_ppm(path) < 0)
+                rc = 1;
+        }
+    }
+    printf("wrote %d theme screenshots\n", nthemes * 2);
+    G.theme_idx = 0;
     G.view = V_LIBRARY;
     G.dialog = DLG_SHUTDOWN;
     ui_render(1);
@@ -1429,7 +1584,7 @@ static int run_render_test(const char *prefix)
 
 static void usage(void)
 {
-    printf("TinyMusic %s - fullscreen music player for TinyMusicOS\n\n"
+    printf(TM_PLAYER_NAME " %s - fullscreen music player for TinyMusicOS\n\n"
            "usage: tinymusic [options]\n"
            "  --data DIR          settings/playlists directory (default /data/tinymusic)\n"
            "  --media DIR         treat DIR as connected storage (desktop testing; repeatable)\n"
@@ -1437,6 +1592,7 @@ static void usage(void)
            "  --render-test PFX   render every view off-screen to PFX-<view>.ppm and exit\n"
            "  --size WxH          resolution for --render-test (default 1920x1080)\n"
            "  --decode-test F...  decode files without audio output and report\n"
+           "  --eq-test           measure the equalizer's frequency response and exit\n"
            "  --version\n",
            TM_VERSION);
 }
@@ -1473,8 +1629,10 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--decode-test")) {
             decode_from = i + 1;
             break;
+        } else if (!strcmp(argv[i], "--eq-test")) {
+            return eq_selftest();
         } else if (!strcmp(argv[i], "--version")) {
-            printf("tinymusic %s\n", TM_VERSION);
+            printf(TM_PLAYER_NAME " %s\n", TM_VERSION);
             return 0;
         } else {
             usage();
@@ -1496,7 +1654,7 @@ int main(int argc, char **argv)
     srand((unsigned)time(NULL) ^ (unsigned)getpid());
     G.appliance = getenv("TINYMUSIC_APPLIANCE") != NULL;
     G.opos = -1;
-    LOG("TinyMusic %s starting (appliance=%d)", TM_VERSION, G.appliance);
+    LOG(TM_PLAYER_NAME " %s starting (appliance=%d)", TM_VERSION, G.appliance);
 
     str_copy(G.data_dir, sizeof G.data_dir, data);
     snprintf(G.settings_file, sizeof G.settings_file, "%s/settings.conf", G.data_dir);
@@ -1508,6 +1666,7 @@ int main(int argc, char **argv)
     settings_defaults(&G.set);
     if (!render_prefix)
         settings_load(&G.set, G.settings_file);
+    G.theme_idx = theme_find(G.set.theme);
 
     if (font_init() < 0)
         LOG("main: fonts unavailable, the screen will stay blank");
@@ -1525,6 +1684,11 @@ int main(int argc, char **argv)
     audio_init();
     apply_output();
     audio_set_volume(G.set.volume, G.set.muted);
+    if (render_prefix) { /* show a non-flat curve in the screenshot */
+        eq_select_preset(4);
+        G.settings_due = 0;
+    }
+    audio_set_eq(G.set.eq_on, G.set.eq_gains);
     lib_init();
     if (!render_prefix)
         input_init(G.appliance);
