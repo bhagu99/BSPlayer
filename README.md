@@ -123,15 +123,23 @@ Other commands: `./build.sh configure | image | package | menuconfig | linux-men
 Pin a different Buildroot release with `BUILDROOT_VERSION=2024.02.x ./build.sh`.
 
 ### GitHub Actions
-`.github/workflows/build.yml` runs on every push, pull request and manual dispatch:
+`.github/workflows/build.yml`:
+
+| Trigger | What runs |
+|---|---|
+| Push to `master`/`main`, pull request | **player** job only (about 5 min) |
+| Push a `v*` tag | **player** + **image**, then a GitHub release with all files |
+| *Actions → Build TinyMusicOS → Run workflow* | **player** + **image** (artifacts, no release) |
 
 1. **player**: compiles the player on Ubuntu, generates test tracks in every format, runs
-   `--decode-test` (decoding, seeking, tags, cover art) and `--render-test` (every view at 1080p
-   and 720p). The PNG screenshots are uploaded as the `ui-screenshots` artifact.
+   `--decode-test`, `--eq-test` and `--render-test` (every view and every theme at 1080p and
+   720p). The PNG screenshots are uploaded as the `ui-screenshots` artifact.
 2. **image**: builds the full OS inside the Dockerfile image, with download and ccache caching.
    It writes the size report to the job summary, runs a non-blocking QEMU boot smoke test, and
    uploads the image, checksums, configs and source zip.
-3. On a `v*` tag, all files are attached to a GitHub release.
+
+A newer push to the same branch or tag cancels the older run that is still in progress.
+To release: `git tag v1.2.0 && git push origin master v1.2.0` (one image build, for the tag).
 
 ### Repository layout
 ```
