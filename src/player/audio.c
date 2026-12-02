@@ -30,6 +30,114 @@
 #include <libavutil/channel_layout.h>
 #include <libswresample/swresample.h>
 
+/* ------------------------------------------------------------------ */
+/* FFmpeg API compatibility                                             */
+/*                                                                      */
+/* Buildroot 2024.02 ships FFmpeg 4.4 (channel_layout bitmask API);      */
+/* desktop distributions ship 5.1+ (AVChannelLayout API, added in       */
+/* libavutil 57.24). Everything version-specific is kept in this block. */
+/* ------------------------------------------------------------------ */
+
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 24, 100)
+#define TM_CH_LAYOUT_API 1
+#endif
+
+#if LIBAVFORMAT_VERSION_MAJOR >= 59
+typedef const AVCodec tm_codec_t; /* av_find_best_stream takes const AVCodec ** */
+#else
+typedef AVCodec tm_codec_t;
+#endif
+
+typedef struct {
+#ifdef TM_CH_LAYOUT_API
+    AVChannelLayout l;
+#else
+    uint64_t mask;
+    int nb;
+#endif
+} tm_layout_t;
+
+static void layout_uninit(tm_layout_t *t)
+{
+#ifdef TM_CH_LAYOUT_API
+    av_channel_layout_uninit(&t->l);
+#else
+    t->mask = 0;
+    t->nb = 0;
+#endif
+}
+
+/* channel layout of a decoded frame; unknown layouts get the default for
+ * their channel count (mono, stereo, 5.1, ...) */
+static int layout_from_frame(const AVFrame *f, tm_layout_t *t)
+{
+    memset(t, 0, sizeof *t);
+#ifdef TM_CH_LAYOUT_API
+    if (f->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC || f->ch_layout.nb_channels <= 0) {
+        av_channel_layout_default(&t->l, f->ch_layout.nb_channels > 0 ? f->ch_layout.nb_channels : 2);
+        return 0;
+    }
+    return av_channel_layout_copy(&t->l, &f->ch_layout) < 0 ? -1 : 0;
+#else
+    t->nb = f->channels > 0 ? f->channels : 2;
+    t->mask = f->channel_layout;
+    if (!t->mask || av_get_channel_layout_nb_channels(t->mask) != t->nb)
+        t->mask = (uint64_t)av_get_default_channel_layout(t->nb);
+    return t->mask ? 0 : -1;
+#endif
+}
+
+static int layout_equal(const tm_layout_t *a, const tm_layout_t *b)
+{
+#ifdef TM_CH_LAYOUT_API
+    return av_channel_layout_compare(&a->l, &b->l) == 0;
+#else
+    return a->mask == b->mask && a->nb == b->nb;
+#endif
+}
+
+static void layout_copy(tm_layout_t *dst, const tm_layout_t *src)
+{
+#ifdef TM_CH_LAYOUT_API
+    av_channel_layout_uninit(&dst->l);
+    av_channel_layout_copy(&dst->l, &src->l);
+#else
+    *dst = *src;
+#endif
+}
+
+/* resampler: any input -> interleaved S16 stereo at out_rate */
+static SwrContext *swr_create(const tm_layout_t *in, enum AVSampleFormat fmt, int in_rate,
+                              int out_rate)
+{
+    SwrContext *s = NULL;
+#ifdef TM_CH_LAYOUT_API
+    AVChannelLayout outl = AV_CHANNEL_LAYOUT_STEREO;
+    if (swr_alloc_set_opts2(&s, &outl, AV_SAMPLE_FMT_S16, out_rate, &in->l, fmt, in_rate, 0,
+                            NULL) < 0)
+        return NULL;
+#else
+    s = swr_alloc_set_opts(NULL, (int64_t)AV_CH_LAYOUT_STEREO, AV_SAMPLE_FMT_S16, out_rate,
+                           (int64_t)in->mask, fmt, in_rate, 0, NULL);
+    if (!s)
+        return NULL;
+#endif
+    if (swr_init(s) < 0) {
+        swr_free(&s);
+        return NULL;
+    }
+    return s;
+}
+
+static int codec_channels(const AVCodecContext *cc)
+{
+#ifdef TM_CH_LAYOUT_API
+    return cc->ch_layout.nb_channels;
+#else
+    return cc->channels;
+#endif
+}
+
 #define RING_FRAMES  (48000 * 4) /* stereo S16 frames (~4 s) */
 #define CHUNK_FRAMES 1024
 #define LOW_WATER    8192    /* decoder waits until this much room is free */
@@ -53,7 +161,7 @@ typedef struct {
     int sidx;
     int out_rate;
     int in_rate, in_fmt;
-    AVChannelLayout in_layout;
+    tm_layout_t in_layout;
     int16_t *cvt;
     int cvt_cap; /* frames */
     int nout;    /* frames produced by the last dec_step */
@@ -85,7 +193,7 @@ static void dec_close(dec_t *D)
     swr_free(&D->swr);
     avcodec_free_context(&D->cc);
     avformat_close_input(&D->fmt);
-    av_channel_layout_uninit(&D->in_layout);
+    layout_uninit(&D->in_layout);
     D->in_rate = 0;
     D->in_fmt = -1;
     D->flushing = D->eof = D->errors = 0;
@@ -104,7 +212,7 @@ static int dec_open(dec_t *D, const char *path, open_info_t *oi, char *err, size
     if (avformat_find_stream_info(D->fmt, NULL) < 0)
         LOG("audio: no stream info for %s (continuing)", path);
 
-    const AVCodec *codec = NULL;
+    tm_codec_t *codec = NULL;
     D->sidx = av_find_best_stream(D->fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
     if (D->sidx < 0 || !codec) {
         snprintf(err, errn, "no supported audio stream");
@@ -133,7 +241,7 @@ static int dec_open(dec_t *D, const char *path, open_info_t *oi, char *err, size
     oi->dur = media_duration(D->fmt, D->sidx);
     str_copy(oi->codec, sizeof oi->codec, codec->name);
     oi->rate = D->cc->sample_rate;
-    oi->channels = D->cc->ch_layout.nb_channels;
+    oi->channels = codec_channels(D->cc);
     oi->bitrate = (int)(D->fmt->bit_rate > 0 ? D->fmt->bit_rate : D->cc->bit_rate);
     if (media_load_art(D->fmt, path, ART_MAX_DIM, &oi->art, &oi->art_w, &oi->art_h) < 0)
         oi->art = NULL;
@@ -156,30 +264,23 @@ static void cvt_reserve(dec_t *D, int frames)
 
 static int dec_convert(dec_t *D, AVFrame *f)
 {
-    AVChannelLayout lay;
-    memset(&lay, 0, sizeof lay);
-    if (f->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC || f->ch_layout.nb_channels <= 0)
-        av_channel_layout_default(&lay, f->ch_layout.nb_channels > 0 ? f->ch_layout.nb_channels : 2);
-    else if (av_channel_layout_copy(&lay, &f->ch_layout) < 0)
+    tm_layout_t lay;
+    if (layout_from_frame(f, &lay) < 0)
         return -1;
 
     if (!D->swr || D->in_rate != f->sample_rate || D->in_fmt != f->format ||
-        av_channel_layout_compare(&D->in_layout, &lay) != 0) {
+        !layout_equal(&D->in_layout, &lay)) {
         swr_free(&D->swr);
-        AVChannelLayout outl = AV_CHANNEL_LAYOUT_STEREO;
-        if (swr_alloc_set_opts2(&D->swr, &outl, AV_SAMPLE_FMT_S16, D->out_rate, &lay,
-                                (enum AVSampleFormat)f->format, f->sample_rate, 0, NULL) < 0 ||
-            swr_init(D->swr) < 0) {
-            swr_free(&D->swr);
-            av_channel_layout_uninit(&lay);
+        D->swr = swr_create(&lay, (enum AVSampleFormat)f->format, f->sample_rate, D->out_rate);
+        if (!D->swr) {
+            layout_uninit(&lay);
             return -1;
         }
         D->in_rate = f->sample_rate;
         D->in_fmt = f->format;
-        av_channel_layout_uninit(&D->in_layout);
-        av_channel_layout_copy(&D->in_layout, &lay);
+        layout_copy(&D->in_layout, &lay);
     }
-    av_channel_layout_uninit(&lay);
+    layout_uninit(&lay);
 
     int want = swr_get_out_samples(D->swr, f->nb_samples);
     if (want < 0)
