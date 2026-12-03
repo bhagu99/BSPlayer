@@ -1,0 +1,18 @@
+# Raspberry Pi 3 Model B: applied by build.sh on top of Buildroot's
+# raspberrypi3_defconfig and configs/tinymusicos.fragment.
+
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/common/rootfs-overlay $(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/rpi3b/rootfs-overlay"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/rpi3b/post-image.sh"
+BR2_ROOTFS_POST_SCRIPT_ARGS="rpi3b"
+
+# ---------------------------------------------------------------- kernel
+# Raspberry Pi kernel pinned by raspberrypi3_defconfig, plus our fragment
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/rpi3b/linux.fragment"
+
+# ---------------------------------------------------------------- firmware
+BR2_PACKAGE_RPI_FIRMWARE=y
+BR2_PACKAGE_RPI_FIRMWARE_INSTALL_DTB_OVERLAYS=y
+# on-board BCM43438 Bluetooth controller
+BR2_PACKAGE_BRCMFMAC_SDIO_FIRMWARE_RPI=y
+BR2_PACKAGE_BRCMFMAC_SDIO_FIRMWARE_RPI_BT=y
+# BR2_PACKAGE_BRCMFMAC_SDIO_FIRMWARE_RPI_WIFI is not set

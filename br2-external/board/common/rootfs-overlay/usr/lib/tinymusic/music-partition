@@ -1,11 +1,11 @@
 #!/bin/sh
 # First boot only: turns the unused space of the microSD card into a FAT32
-# partition labelled MUSIC (mmcblk0p4). Copy music onto it from any PC.
+# partition labelled MUSIC (p4 of the boot card). Copy music onto it from any PC.
 # Only a new partition is added; the existing ones are never modified.
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
-DISK=/dev/mmcblk0
-PART=${DISK}p4
+. /usr/lib/tinymusic/disk.sh
+PART=$MUSICPART
 FLAG=/data/tinymusic/.music-partition-done
 
 log() { echo "<5>tinymusicos: $*" > /dev/kmsg 2>/dev/null; echo "$*"; }
@@ -39,5 +39,5 @@ fi
 sync
 touch "$FLAG"
 sync
-MDEV=mmcblk0p4 ACTION=add /usr/lib/tinymusic/automount
+MDEV=${PART##*/} ACTION=add /usr/lib/tinymusic/automount
 exit 0

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Runs after all packages are installed into the target directory and before
-# the root filesystem image is created. $1 = TARGET_DIR
+# the root filesystem image is created. Shared by all boards.
+# $1 = TARGET_DIR, $2 = board (rpi3b, opi5plus: BR2_ROOTFS_POST_SCRIPT_ARGS)
 set -euo pipefail
 
 TARGET="$1"
+BOARD="${2:-rpi3b}"
 VERSION="$(cat "${BR2_EXTERNAL_TINYMUSICOS_PATH}/../VERSION" 2>/dev/null || echo dev)"
 
 # Scripts written on Windows may lose their executable bit: set it explicitly.
@@ -40,17 +42,22 @@ ln -sfn /data/bluetooth "$TARGET/var/lib/bluetooth"
 ln -sfn /tmp/dbus "$TARGET/var/lib/dbus"
 ln -sfn /tmp/bluealsa "$TARGET/var/lib/bluealsa"
 ln -sfn /tmp/dbus/machine-id "$TARGET/etc/machine-id"
-if [ -e "$TARGET/usr/bin/dbus-daemon" ] &&
+if [ "$BOARD" = rpi3b ] && [ -e "$TARGET/usr/bin/dbus-daemon" ] &&
 	! ls "$TARGET"/lib/firmware/brcm/BCM43430A1*.hcd >/dev/null 2>&1; then
 	echo "post-build: WARNING: Bluetooth firmware brcm/BCM43430A1.hcd is missing" >&2
 fi
 
 # Release information.
+case "$BOARD" in
+opi5plus) BOARD_NAME="Orange Pi 5 Plus" ;;
+*)        BOARD_NAME="Raspberry Pi 3 Model B" ;;
+esac
+echo "$BOARD" > "$TARGET/etc/tinymusicos-board"
 cat > "$TARGET/etc/os-release" <<EOF
 NAME="TinyMusicOS"
 ID=tinymusicos
 VERSION_ID="$VERSION"
-PRETTY_NAME="TinyMusicOS $VERSION (Raspberry Pi 3 Model B)"
+PRETTY_NAME="TinyMusicOS $VERSION ($BOARD_NAME)"
 HOME_URL="https://github.com/"
 EOF
-echo "TinyMusicOS $VERSION" > "$TARGET/etc/tinymusicos-release"
+echo "TinyMusicOS $VERSION ($BOARD_NAME)" > "$TARGET/etc/tinymusicos-release"

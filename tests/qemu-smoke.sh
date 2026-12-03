@@ -6,7 +6,7 @@
 # image, mounts the squashfs root, runs our init scripts and starts the player
 # (which then runs headless). Real-hardware testing is still required.
 #
-# usage: tests/qemu-smoke.sh output/deploy/TinyMusicOS-RPi3B.img output/build/images
+# usage: tests/qemu-smoke.sh output/rpi3b/deploy/TinyMusicOS-RPi3B.img output/rpi3b/build/images
 set -uo pipefail
 
 IMG="$1"

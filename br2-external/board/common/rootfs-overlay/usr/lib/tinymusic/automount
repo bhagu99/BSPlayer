@@ -4,6 +4,7 @@
 # to a USB drive, so pulling it out at any moment cannot corrupt it.
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
+. /usr/lib/tinymusic/disk.sh
 DEV=${MDEV:-$1}
 ACTION=${ACTION:-${2:-add}}
 [ -n "$DEV" ] || exit 0
@@ -26,8 +27,12 @@ case "$ACTION" in
 add)
 	[ -b "/dev/$DEV" ] || exit 0
 	[ -n "$(mounted_at)" ] && exit 0
+	case "/dev/$DEV" in
+	"$DISK" | "$BOOTPART" | "$ROOTPART" | "$DATAPART") exit 0 ;;   # the system itself
+	esac
 	case "$DEV" in
-	mmcblk0p1|mmcblk0p2|mmcblk0p3) exit 0 ;;          # boot, rootfs, data
+	mmcblk*|nvme*)              # of the boot card only the MUSIC partition
+		[ "/dev/$DEV" = "$MUSICPART" ] || exit 0 ;;
 	sd[a-z])                                         # whole disk: only if unpartitioned
 		ls -d /sys/block/$DEV/$DEV[0-9]* >/dev/null 2>&1 && exit 0 ;;
 	esac
@@ -38,7 +43,7 @@ add)
 	UUID=$(tag UUID)
 	case "$DEV" in sd[a-z]) [ -z "$TYPE" ] && exit 0 ;; esac
 
-	if [ "$DEV" = mmcblk0p4 ]; then
+	if [ "/dev/$DEV" = "$MUSICPART" ]; then
 		NAME=SD_Card
 	else
 		NAME=${LABEL:-USB_${UUID:-$DEV}}

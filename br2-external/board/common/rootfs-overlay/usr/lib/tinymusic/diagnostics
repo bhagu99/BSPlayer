@@ -5,6 +5,7 @@
 # diagnostics report"); the result line is shown on screen by the player.
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
+. /usr/lib/tinymusic/disk.sh
 OUT=/tmp/bsplayer-report.txt
 MNT=/run/tinymusic/boot
 
@@ -90,7 +91,7 @@ for m in $(awk '$2 ~ "^/media/" && $3 ~ "^(vfat|exfat|ntfs3|ext4)$" { print $2 }
 done
 
 mkdir -p "$MNT"
-if mount -t vfat -o rw,noatime /dev/mmcblk0p1 "$MNT" 2>/dev/null; then
+if mount -t vfat -o rw,noatime "$BOOTPART" "$MNT" 2>/dev/null; then
 	cp "$OUT" "$MNT/bsplayer-report.txt" && SAVED="$SAVED boot-partition"
 	sync
 	umount "$MNT"

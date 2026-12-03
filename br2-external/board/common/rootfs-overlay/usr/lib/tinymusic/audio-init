@@ -1,0 +1,37 @@
+#!/bin/sh
+# Sets up the analog audio codec's mixer at boot. Codecs such as the ES8388
+# on the Orange Pi 5 Plus (ALSA card "Analog") start with their output mixer
+# switched off, which means silence. The player sets the volume in software,
+# so the hardware path is simply switched on at a fixed, safe level.
+# Cards without such controls (Raspberry Pi, HDMI, USB DACs) are left alone.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+command -v amixer >/dev/null 2>&1 || exit 0
+
+# sound drivers may still be probing: wait up to 10 s for a card
+i=0
+while [ ! -e /proc/asound/card0 ] && [ $i -lt 100 ]; do
+	usleep 100000
+	i=$((i + 1))
+done
+usleep 500000
+
+for c in /proc/asound/card[0-9]*; do
+	[ -d "$c" ] || continue
+	n=${c##*card}
+	ctls=$(amixer -c "$n" scontrols 2>/dev/null | sed -n "s/^Simple mixer control '\(.*\)',[0-9]*$/\1/p")
+	# only codecs with an output mixer (ES8388 and similar); the Raspberry
+	# Pi's own cards have none and keep their levels
+	echo "$ctls" | grep -q "Mixer.*Playback" || continue
+	echo "$ctls" |
+		while read -r ctl; do
+			case "$ctl" in
+			*Bypass* | *Capture* | *Mic* | *ALC* | *3D* | *Deemphasis*) ;;
+			*"Mixer"*"Playback"* | *"Mixer"*"PCM"*)
+				amixer -q -c "$n" sset "$ctl" on 2>/dev/null ;;   # DAC -> output mixer
+			"PCM" | "Output 1" | "Output 2" | "Headphone" | "Speaker")
+				amixer -q -c "$n" sset "$ctl" 90% on 2>/dev/null ;;
+			esac
+		done
+done
+exit 0

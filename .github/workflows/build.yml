@@ -2,8 +2,9 @@ name: Build TinyMusicOS
 
 # What runs when:
 #   push to main/master, pull request -> player tests only (~5 min)
-#   push a v* tag                     -> player tests + OS image + GitHub release
-#   "Run workflow" button             -> player tests + OS image (no release)
+#   push a v* tag                     -> player tests + OS images (Raspberry Pi 3B and
+#                                        Orange Pi 5 Plus, in parallel) + GitHub release
+#   "Run workflow" button             -> player tests + OS images (no release)
 # Pushing a commit and its tag together therefore builds the image once (for the tag).
 on:
   push:
@@ -61,14 +62,28 @@ jobs:
           if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
-  # Full OS image with Buildroot (inside the project's Docker build image).
+  # Full OS images with Buildroot (inside the project's Docker build image),
+  # one job per board, running in parallel.
   # ---------------------------------------------------------------------------
   image:
-    name: OS image - Raspberry Pi 3B
+    name: OS image - ${{ matrix.name }}
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     needs: player
-    timeout-minutes: 300
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false        # one board failing must not cancel the other
+      matrix:
+        include:
+          - board: rpi3b
+            name: Raspberry Pi 3B
+            suffix: RPi3B
+          - board: opi5plus
+            name: Orange Pi 5 Plus
+            suffix: OrangePi5Plus
+    env:
+      BOARD: ${{ matrix.board }}
+      DEPLOY: output/${{ matrix.board }}/deploy
     steps:
       - uses: actions/checkout@v4
 
@@ -86,9 +101,10 @@ jobs:
           path: |
             .cache/dl
             .cache/ccache
-          key: br-${{ env.BUILDROOT_VERSION }}-${{ hashFiles('br2-external/configs/*', 'br2-external/board/rpi3b/*.fragment') }}-${{ github.run_id }}
+          key: br-${{ env.BUILDROOT_VERSION }}-${{ matrix.board }}-${{ hashFiles('br2-external/configs/*', format('br2-external/board/{0}/*.fragment', matrix.board)) }}-${{ github.run_id }}
           restore-keys: |
-            br-${{ env.BUILDROOT_VERSION }}-${{ hashFiles('br2-external/configs/*', 'br2-external/board/rpi3b/*.fragment') }}-
+            br-${{ env.BUILDROOT_VERSION }}-${{ matrix.board }}-${{ hashFiles('br2-external/configs/*', format('br2-external/board/{0}/*.fragment', matrix.board)) }}-
+            br-${{ env.BUILDROOT_VERSION }}-${{ matrix.board }}-
             br-${{ env.BUILDROOT_VERSION }}-
 
       - name: Build Docker build environment
@@ -96,7 +112,7 @@ jobs:
 
       - name: Build OS image
         run: |
-          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e BUILDROOT_VERSION \
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e BUILDROOT_VERSION -e BOARD \
             -v "$PWD:/work" -w /work tinymusicos-builder bash ./build.sh all
 
       # Saved even when the build fails, so a retry does not start from zero.
@@ -107,68 +123,100 @@ jobs:
           path: |
             .cache/dl
             .cache/ccache
-          key: br-${{ env.BUILDROOT_VERSION }}-${{ hashFiles('br2-external/configs/*', 'br2-external/board/rpi3b/*.fragment') }}-${{ github.run_id }}
+          key: br-${{ env.BUILDROOT_VERSION }}-${{ matrix.board }}-${{ hashFiles('br2-external/configs/*', format('br2-external/board/{0}/*.fragment', matrix.board)) }}-${{ github.run_id }}
 
       - name: Size report
         run: |
-          cat output/deploy/size-report.txt
+          cat "$DEPLOY/size-report-${{ matrix.suffix }}.txt"
           {
-            echo '### TinyMusicOS image'
+            echo '### TinyMusicOS image - ${{ matrix.name }}'
             echo '```'
-            cat output/deploy/size-report.txt
+            cat "$DEPLOY/size-report-${{ matrix.suffix }}.txt"
             echo
-            cat output/deploy/SHA256SUMS
+            cat "$DEPLOY/SHA256SUMS-${{ matrix.suffix }}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Emulated boot smoke test (QEMU, non-blocking)
+        if: matrix.board == 'rpi3b'
         continue-on-error: true
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-utils
-          bash tests/qemu-smoke.sh output/deploy/TinyMusicOS-RPi3B.img output/build/images output/deploy/qemu-serial.log
+          bash tests/qemu-smoke.sh "$DEPLOY/TinyMusicOS-RPi3B.img" output/rpi3b/build/images "$DEPLOY/qemu-serial.log"
 
       - name: Upload image
         uses: actions/upload-artifact@v4
         with:
-          name: TinyMusicOS-RPi3B
+          name: TinyMusicOS-${{ matrix.suffix }}
           path: |
-            output/deploy/TinyMusicOS-RPi3B.img.gz
-            output/deploy/*.sha256
-            output/deploy/SHA256SUMS
-            output/deploy/size-report.txt
-            output/deploy/qemu-serial.log
+            ${{ env.DEPLOY }}/TinyMusicOS-${{ matrix.suffix }}.img.gz
+            ${{ env.DEPLOY }}/*.sha256
+            ${{ env.DEPLOY }}/SHA256SUMS-${{ matrix.suffix }}
+            ${{ env.DEPLOY }}/size-report-${{ matrix.suffix }}.txt
+            ${{ env.DEPLOY }}/qemu-serial.log
           if-no-files-found: error
 
       - name: Upload configs and source
         uses: actions/upload-artifact@v4
         with:
-          name: TinyMusicOS-configs-and-source
+          name: TinyMusicOS-${{ matrix.suffix }}-configs-and-source
           path: |
-            output/deploy/TinyMusicOS-Source.zip
-            output/deploy/tinymusicos_defconfig
-            output/deploy/linux.config
-            output/deploy/busybox.config
-            output/deploy/config.txt
-            output/deploy/cmdline.txt
+            ${{ env.DEPLOY }}/TinyMusicOS-Source.zip
+            ${{ env.DEPLOY }}/tinymusicos_defconfig
+            ${{ env.DEPLOY }}/linux.config
+            ${{ env.DEPLOY }}/busybox.config
+            ${{ env.DEPLOY }}/config.txt
+            ${{ env.DEPLOY }}/cmdline.txt
+            ${{ env.DEPLOY }}/extlinux.conf
 
       - name: Upload build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: build-logs
+          name: build-logs-${{ matrix.board }}
           path: |
-            output/build/.config
-            output/build/build/*/config.log
+            output/${{ matrix.board }}/build/.config
+            output/${{ matrix.board }}/build/build/*/config.log
           if-no-files-found: ignore
 
-      - name: Publish GitHub release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Collect release files
+        run: |
+          mkdir -p release
+          N="TinyMusicOS-${{ matrix.suffix }}"
+          cp "$DEPLOY/$N.img" "$DEPLOY/$N.img.gz" "$DEPLOY/$N.img.sha256" "$DEPLOY/$N.img.gz.sha256" release/
+          cp "$DEPLOY/SHA256SUMS-${{ matrix.suffix }}" "$DEPLOY/size-report-${{ matrix.suffix }}.txt" release/
+          # the source zip is identical for every board: publish it once
+          if [ "$BOARD" = rpi3b ]; then cp "$DEPLOY/TinyMusicOS-Source.zip" release/; fi
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.board }}
+          path: release/
+          retention-days: 3
+
+  # ---------------------------------------------------------------------------
+  # One job publishes the release after all boards finished, so parallel jobs
+  # never race to create it. A board that failed is simply missing from it.
+  # ---------------------------------------------------------------------------
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
+    runs-on: ubuntu-24.04
+    needs: image
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release
+
+      - name: List files
+        run: ls -l release
+
+      - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            output/deploy/TinyMusicOS-RPi3B.img
-            output/deploy/TinyMusicOS-RPi3B.img.gz
-            output/deploy/TinyMusicOS-Source.zip
-            output/deploy/SHA256SUMS
-            output/deploy/*.sha256
-            output/deploy/size-report.txt
+          files: release/*
+          fail_on_unmatched_files: true

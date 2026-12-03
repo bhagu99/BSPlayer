@@ -1,12 +1,13 @@
 #!/bin/sh
-# Mounts the small ext4 settings partition (mmcblk0p3) on /data.
+# Mounts the small ext4 settings partition (p3 of the boot card) on /data.
 # ext4 journaling + the player's atomic write-and-rename means a power cut can
 # lose at most the last few seconds of changes, never corrupt the file system.
 # If the partition is unusable it is re-created; as a last resort settings
 # live in RAM so the player always starts.
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
-DEV=/dev/mmcblk0p3
+. /usr/lib/tinymusic/disk.sh
+DEV=$DATAPART
 OPTS=noatime,commit=30
 
 log() { echo "<5>tinymusicos: $*" > /dev/kmsg 2>/dev/null; }

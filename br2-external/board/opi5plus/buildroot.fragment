@@ -1,0 +1,65 @@
+# Orange Pi 5 Plus (Rockchip RK3588, 4x Cortex-A76 + 4x Cortex-A55, 64-bit).
+# Buildroot has no defconfig for this board, so this file is complete on its
+# own (together with configs/tinymusicos.fragment).
+#
+# Boot chain: RK3588 boot ROM -> U-Boot (Rockchip DDR init + BL31 blobs from
+# rkbin) at 32 KiB on the card -> extlinux.conf on the FAT boot partition ->
+# mainline Linux with the upstream rk3588-orangepi-5-plus device tree.
+
+# ---------------------------------------------------------------- target
+BR2_aarch64=y
+BR2_cortex_a76_a55=y
+BR2_KERNEL_HEADERS_6_6=y
+
+# ---------------------------------------------------------------- system
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/common/rootfs-overlay $(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/opi5plus/rootfs-overlay"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/opi5plus/post-image.sh"
+BR2_ROOTFS_POST_SCRIPT_ARGS="opi5plus"
+
+# ---------------------------------------------------------------- kernel
+# Mainline long-term kernel: RK3588 HDMI output (both ports), HDMI audio and
+# the board's ES8388 headphone codec are supported upstream in 6.18.
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.18.66"
+BR2_LINUX_KERNEL_USE_ARCH_DEFAULT_CONFIG=y
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/opi5plus/linux.fragment"
+BR2_LINUX_KERNEL_IMAGE=y
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="rockchip/rk3588-orangepi-5-plus"
+BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
+BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y
+
+# ---------------------------------------------------------------- boot loader
+BR2_PACKAGE_ROCKCHIP_RKBIN=y
+BR2_PACKAGE_ROCKCHIP_RKBIN_TPL_FILENAME="bin/rk35/rk3588_ddr_lp4_2112MHz_lp5_2736MHz_v1.12.bin"
+BR2_PACKAGE_ROCKCHIP_RKBIN_BL31_FILENAME="bin/rk35/rk3588_bl31_v1.40.elf"
+BR2_TARGET_UBOOT=y
+BR2_TARGET_UBOOT_BUILD_SYSTEM_KCONFIG=y
+BR2_TARGET_UBOOT_CUSTOM_VERSION=y
+BR2_TARGET_UBOOT_CUSTOM_VERSION_VALUE="2024.10"
+BR2_TARGET_UBOOT_BOARD_DEFCONFIG="orangepi-5-plus-rk3588"
+BR2_TARGET_UBOOT_NEEDS_DTC=y
+BR2_TARGET_UBOOT_NEEDS_PYTHON3=y
+BR2_TARGET_UBOOT_NEEDS_PYLIBFDT=y
+BR2_TARGET_UBOOT_NEEDS_PYELFTOOLS=y
+BR2_TARGET_UBOOT_NEEDS_OPENSSL=y
+BR2_TARGET_UBOOT_NEEDS_GNUTLS=y
+BR2_TARGET_UBOOT_NEEDS_UTIL_LINUX=y
+BR2_TARGET_UBOOT_NEEDS_ROCKCHIP_RKBIN=y
+BR2_PACKAGE_HOST_DTC=y
+
+# ---------------------------------------------------------------- audio
+# amixer switches the ES8388 output mixer on at boot (audio-init)
+BR2_PACKAGE_ALSA_UTILS=y
+BR2_PACKAGE_ALSA_UTILS_AMIXER=y
+# BR2_PACKAGE_ALSA_UTILS_ALSACTL is not set
+# BR2_PACKAGE_ALSA_UTILS_ALSAMIXER is not set
+# BR2_PACKAGE_ALSA_UTILS_APLAY is not set
+
+# ---------------------------------------------------------------- Bluetooth
+# no on-board Bluetooth: firmware for the common Realtek USB dongles
+# (CSR8510 dongles need none)
+BR2_PACKAGE_LINUX_FIRMWARE=y
+BR2_PACKAGE_LINUX_FIRMWARE_RTL_87XX_BT=y
+BR2_PACKAGE_LINUX_FIRMWARE_RTL_88XX_BT=y

@@ -1068,6 +1068,8 @@ static void draw_bar(surface_t *s)
         ol = "JACK";
     else if (!strcmp(G.set.output, "hdmi"))
         ol = "HDMI";
+    else if (!strcmp(G.set.output, "hdmi2"))
+        ol = "HDMI 2";
     else if (str_starts_with(G.set.output, "card:"))
         ol = "USB";
     else if (str_starts_with(G.set.output, "bt:"))

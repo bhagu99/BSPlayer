@@ -1,11 +1,17 @@
-# TinyMusicOS for Raspberry Pi 3 Model B
+# TinyMusicOS for Raspberry Pi 3 Model B and Orange Pi 5 Plus
 
 A dedicated, offline music player operating system. Flash it, plug in a USB drive with music,
-connect speakers and a screen, power on, and the Pi boots straight into BSPlayer, a fullscreen music player.
+connect speakers and a screen, power on, and the board boots straight into BSPlayer, a fullscreen music player.
 There is no desktop, no login and no network stack.
+
+| Board | Image | Status |
+|---|---|---|
+| Raspberry Pi 3 Model B | `TinyMusicOS-RPi3B.img.gz` | tested on hardware by the user |
+| Orange Pi 5 Plus (RK3588) | `TinyMusicOS-OrangePi5Plus.img.gz` | **new in v1.3.0, not yet tested on hardware** |
 
 ```
 Raspberry Pi firmware ─► Linux kernel (32-bit, custom config) ─► BusyBox init (rcS)
+Orange Pi: U-Boot ─────► mainline Linux 6.18 LTS (64-bit)  ─┘
    ─► ALSA ─► FFmpeg decoders (MP3/FLAC/OGG/Opus/WAV/AAC) ─► BSPlayer (C, DRM/KMS)
 ```
 
@@ -34,6 +40,29 @@ Raspberry Pi firmware ─► Linux kernel (32-bit, custom config) ─► BusyBox
 
 On the first boot the free space on the card becomes a FAT32 partition called **MUSIC**.
 Put the card in any PC and you can copy music onto it as well.
+
+### Orange Pi 5 Plus
+1. Download `TinyMusicOS-OrangePi5Plus.img.gz` and flash it to a microSD card exactly as above.
+2. Put the card in the **microSD slot**, connect a screen to **either HDMI output** (HDMI 1 or
+   HDMI 2; not the HDMI *input*), speakers to the 3.5 mm jack or HDMI, and power the board
+   through its **USB-C power port** (5 V / 4 A, or a USB-PD charger).
+3. The player looks and works exactly like on the Raspberry Pi. In *Settings* the outputs are
+   *3.5 mm headphone jack*, *HDMI* and *HDMI 2* (one per HDMI port).
+
+Differences from the Raspberry Pi:
+* **Bluetooth:** the board has no on-board Bluetooth. Plug in a USB Bluetooth dongle: dongles
+  with a Realtek chip (most cheap "Bluetooth 5.x USB adapters"; their firmware is included) or
+  a CSR8510 chip (needs no firmware). The Bluetooth menu then works as described below. A Wi-Fi/
+  Bluetooth card in the M.2 E-key slot is not supported.
+* **Boot order:** the RK3588 tries the SPI flash, then the eMMC, then the SD card. A board with
+  an empty SPI flash and no eMMC module boots this card directly. A bootloader already in the
+  SPI flash normally still finds and starts the card. If an OS on an eMMC module starts
+  instead, remove the module (or erase it) while using TinyMusicOS.
+* **Boot settings** are in `extlinux/extlinux.conf` on the boot partition (instead of
+  `config.txt` / `cmdline.txt`), e.g. to force a display mode.
+* **Serial console:** the 3-pin debug UART header, **1,500,000 baud** (`ttyS2`).
+* Touch screens: USB touch screens and HDMI touch monitors work; DSI and SPI screens are
+  Raspberry Pi only.
 
 ### Supported storage and formats
 * File systems: FAT32, exFAT, NTFS, ext4 (HFS+ as a module). All are mounted **read-only**, so
@@ -155,25 +184,33 @@ Requirements: Linux x86-64 (or Docker), about 15 GB of free disk space, and 1–
 first build (most of it is the cross-toolchain and kernel).
 
 ```sh
-./build.sh            # native build (needs Buildroot's host packages, see Dockerfile)
-./build.sh docker     # same, inside the reproducible Docker image
+./build.sh                       # Raspberry Pi 3B (default board)
+./build.sh --board opi5plus      # Orange Pi 5 Plus
+./build.sh docker                # same, inside the reproducible Docker image
+BOARD=opi5plus ./build.sh docker
+./build.sh boards                # list the supported boards
 ```
 
-Outputs in `output/deploy/`:
+Outputs in `output/<board>/deploy/` (`<IMG>` = `TinyMusicOS-RPi3B` or `TinyMusicOS-OrangePi5Plus`):
 
 | File | Content |
 |---|---|
-| `TinyMusicOS-RPi3B.img` | Bootable microSD image |
-| `TinyMusicOS-RPi3B.img.gz` | Compressed image (flash this) |
+| `<IMG>.img` | Bootable microSD image |
+| `<IMG>.img.gz` | Compressed image (flash this) |
 | `TinyMusicOS-Source.zip` | Complete source tree |
-| `SHA256SUMS`, `*.sha256` | Checksums |
+| `SHA256SUMS-<board>`, `*.sha256` | Checksums |
 | `tinymusicos_defconfig` | Fully merged Buildroot configuration |
 | `linux.config`, `busybox.config` | Final kernel / BusyBox configurations |
-| `config.txt`, `cmdline.txt` | Raspberry Pi boot configuration |
-| `size-report.txt` | Measured image, rootfs, kernel and module sizes |
+| `config.txt`, `cmdline.txt` / `extlinux.conf` | Boot configuration (Raspberry Pi / Orange Pi) |
+| `size-report-<board>.txt` | Measured image, rootfs, kernel and module sizes |
 
-Other commands: `./build.sh configure | image | package | menuconfig | linux-menuconfig | clean`.
+Other commands: `./build.sh [--board B] configure | image | package | menuconfig | linux-menuconfig | clean`.
 Pin a different Buildroot release with `BUILDROOT_VERSION=2024.02.x ./build.sh`.
+
+The Orange Pi 5 Plus build uses Buildroot's 64-bit toolchain, the mainline **Linux 6.18 LTS**
+kernel (`arm64` defconfig trimmed to Rockchip by `board/opi5plus/linux.fragment`, upstream
+`rk3588-orangepi-5-plus` device tree) and **U-Boot 2024.10** with Rockchip's DDR-init and BL31
+binaries (`rockchip-rkbin`), written at 32 KiB on the card.
 
 ### GitHub Actions
 `.github/workflows/build.yml`:
@@ -181,15 +218,17 @@ Pin a different Buildroot release with `BUILDROOT_VERSION=2024.02.x ./build.sh`.
 | Trigger | What runs |
 |---|---|
 | Push to `master`/`main`, pull request | **player** job only (about 5 min) |
-| Push a `v*` tag | **player** + **image**, then a GitHub release with all files |
+| Push a `v*` tag | **player** + **image** (both boards in parallel) + **release** with all files |
 | *Actions → Build TinyMusicOS → Run workflow* | **player** + **image** (artifacts, no release) |
 
 1. **player**: compiles the player on Ubuntu, generates test tracks in every format, runs
    `--decode-test`, `--eq-test` and `--render-test` (every view and every theme at 1080p and
    720p). The PNG screenshots are uploaded as the `ui-screenshots` artifact.
-2. **image**: builds the full OS inside the Dockerfile image, with download and ccache caching.
-   It writes the size report to the job summary, runs a non-blocking QEMU boot smoke test, and
-   uploads the image, checksums, configs and source zip.
+2. **image**: one job per board, in parallel. Builds the full OS inside the Dockerfile image,
+   with download and ccache caching per board. It writes the size report to the job summary,
+   runs a non-blocking QEMU boot smoke test (Raspberry Pi only), and uploads the image,
+   checksums, configs and source zip.
+3. **release** (tags only): publishes the files of every board that built successfully.
 
 A newer push to the same branch or tag cancels the older run that is still in progress.
 To release: `git tag v1.2.0 && git push origin master v1.2.0` (one image build, for the tag).
@@ -199,12 +238,15 @@ To release: `git tag v1.2.0 && git push origin master v1.2.0` (one image build, 
 build.sh, Dockerfile, VERSION
 .github/workflows/build.yml
 br2-external/                    Buildroot external tree
-  configs/tinymusicos.fragment   Buildroot config (applied on top of raspberrypi3_defconfig)
-  board/rpi3b/linux.fragment     kernel config fragment
-  board/rpi3b/busybox.fragment   BusyBox applets
-  board/rpi3b/config.txt, cmdline.txt
-  board/rpi3b/post-build.sh, post-image.sh   rootfs trimming, SD image layout (genimage)
-  board/rpi3b/rootfs-overlay/    inittab, rcS/rcK, fstab, mdev.conf, automount, launcher
+  configs/tinymusicos.fragment   Buildroot config shared by all boards
+  board/common/                  shared by all boards:
+    busybox.fragment             BusyBox applets
+    post-build.sh                rootfs trimming
+    rootfs-overlay/              rcS/rcK, fstab, mdev.conf, automount, Bluetooth, launcher
+  board/rpi3b/                   Raspberry Pi 3B: board.conf, buildroot.fragment,
+                                 linux.fragment, config.txt, cmdline.txt, post-image.sh, inittab
+  board/opi5plus/                Orange Pi 5 Plus: board.conf, buildroot.fragment,
+                                 linux.fragment, extlinux.conf, post-image.sh, inittab
   package/tinymusic/             Buildroot package for the player
 src/player/                      the player (C, about 4,300 lines)
 tests/host-test.sh, qemu-smoke.sh
@@ -222,7 +264,8 @@ read-only **squashfs** (zstd). BusyBox init runs a single `rcS`: mount tmpfs, st
 
 | Partition | FS | Size | Purpose |
 |---|---|---|---|
-| p1 | FAT32 | 48 MiB | firmware, kernel, DTB, all overlays, `config.txt` |
+| (raw) | | 16 MiB | Orange Pi only: U-Boot at 32 KiB, before the first partition |
+| p1 | FAT32 | 48 MiB (Pi) / 64 MiB (Orange Pi) | firmware, kernel, DTB, overlays, `config.txt` / `extlinux.conf` |
 | p2 | squashfs | ~image | root file system, never written |
 | p3 | ext4 | 16 MiB | settings, queue, playlists (`/data`) |
 | p4 | FAT32 "MUSIC" | rest of card | created on first boot |
@@ -253,9 +296,15 @@ into a shadow buffer, copying only changed regions. `font.c` renders text with F
 `ui.c` lays out the screen, and `main.c` holds the logic and the event loop. When idle the
 player sleeps in `poll()`. While playing it redraws only the progress bar, once per second.
 
-**Audio outputs.** The 3.5 mm jack uses the firmware `bcm2835 Headphones` card. HDMI uses the
-`vc4-hdmi` card through alsa-lib's `hdmi:` PCM (IEC958). USB DACs are detected automatically.
-If the selected output is missing, the player falls back to the system default.
+**Audio outputs.** Raspberry Pi: the 3.5 mm jack uses the firmware `bcm2835 Headphones` card,
+HDMI uses the `vc4-hdmi` card through alsa-lib's `hdmi:` PCM (IEC958). Orange Pi 5 Plus: the jack
+is the ES8388 codec (ALSA card `Analog`; its output mixer is switched on at boot by
+`audio-init`), and each HDMI port has its own card (*HDMI*, *HDMI 2*). USB DACs are detected
+automatically. If the selected output is missing, the player falls back to the system default.
+
+**Board differences** are kept out of the shared scripts: `disk.sh` finds the boot card from
+`root=` on the kernel command line (`mmcblk0` on the Pi, `mmcblk1` for the Orange Pi's SD slot),
+so mounting, the MUSIC partition and the diagnostics report work the same on both.
 
 ---
 
@@ -272,6 +321,7 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | OS image builds, size report | **CI** | `image` job, `size-report.txt` |
 | Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |
 | Pi 3B boot, HDMI output, USB storage, keyboard/mouse, audio jack/HDMI, volume | **Tested by the user on a Pi 3B (v1.0)** | checklist below |
+| Orange Pi 5 Plus: boot, HDMI 1/2, jack, HDMI audio, USB, Bluetooth dongle | **Not yet tested on hardware**; the image is built by CI | Orange Pi 5 Plus section |
 | Bluetooth: phone → Pi streaming, Pi → speakers/headphones, pairing | **Works on hardware since v1.2.2** (user report; v1.2.0/v1.2.1 failed because bluetoothd blocked the start script) | Bluetooth menu, diagnostics report |
 | Touch: DSI 7", HDMI/USB touch, Waveshare DSI/HDMI, 3.5" SPI | **Waveshare 7" HDMI still fails in v1.2.2** (cause not found yet: v1.2.3 shows a live tap counter in *Settings* and logs the device details); others untested | Touch screens table, diagnostics report |
 | Idle RAM, CPU during playback, boot time | **Not yet measured** | checklist below |

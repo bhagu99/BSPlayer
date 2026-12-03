@@ -4,6 +4,7 @@
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 export PATH
+. /usr/lib/tinymusic/disk.sh
 
 mkdir -p /dev/pts /dev/shm 2>/dev/null
 mount -a 2>/dev/null
@@ -27,6 +28,9 @@ echo > /dev/mdev.seq
 find /sys/devices -name modalias -type f 2>/dev/null | xargs sort -u 2>/dev/null |
 	xargs modprobe -a -q 2>/dev/null
 
+# --- analog codec mixer (Orange Pi 5 Plus ES8388; no-op on the Raspberry Pi) -
+[ -x /usr/lib/tinymusic/audio-init ] && /usr/lib/tinymusic/audio-init >/dev/null 2>&1 &
+
 # --- persistent data partition ----------------------------------------------
 /usr/lib/tinymusic/mount-data
 
@@ -44,7 +48,7 @@ if [ -c /dev/watchdog ]; then
 fi
 
 # --- storage already plugged in at boot ---------------------------------------
-for d in /sys/class/block/sd* /sys/class/block/mmcblk0p4; do
+for d in /sys/class/block/sd* /sys/class/block/${MUSICPART##*/}; do
 	[ -e "$d" ] || continue
 	MDEV=${d##*/} ACTION=add /usr/lib/tinymusic/automount
 done

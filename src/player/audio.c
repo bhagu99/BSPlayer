@@ -1124,7 +1124,8 @@ int audio_list_outputs(audio_output_t *out, int max)
         const char *name = snd_ctl_card_info_get_name(info);
         audio_output_t *o = &out[n];
         memset(o, 0, sizeof *o);
-        if (strstr(id, "Headphones") || strstr(name, "Headphones")) {
+        /* Raspberry Pi: "Headphones"; Orange Pi 5 Plus (ES8388 codec): "Analog" */
+        if (strstr(id, "Headphones") || strstr(name, "Headphones") || !strcmp(id, "Analog")) {
             str_copy(o->id, sizeof o->id, "analog");
             str_copy(o->label, sizeof o->label, "3.5 mm headphone jack");
             snprintf(o->pcm[0], sizeof o->pcm[0], "plughw:CARD=%s,DEV=0", id);
@@ -1148,12 +1149,17 @@ int audio_list_outputs(audio_output_t *out, int max)
             snprintf(o->pcm[0], sizeof o->pcm[0], "plughw:CARD=%s,DEV=0", id);
             snprintf(o->pcm[1], sizeof o->pcm[1], "default:CARD=%s", id);
         }
-        /* skip duplicates (e.g. two HDMI cards) */
-        int dup = 0;
+        /* a second HDMI port (Orange Pi 5 Plus) gets its own entry */
+        int same = 0;
         for (int i = 0; i < n; i++)
-            if (!strcmp(out[i].id, o->id))
-                dup = 1;
-        if (!dup)
+            if (!strcmp(out[i].id, o->id) || (!strncmp(out[i].id, "hdmi", 4) && !strncmp(o->id, "hdmi", 4)))
+                same++;
+        if (same && !strcmp(o->id, "hdmi")) {
+            snprintf(o->id, sizeof o->id, "hdmi%d", same + 1);
+            snprintf(o->label, sizeof o->label, "HDMI %d", same + 1);
+            same = 0;
+        }
+        if (!same)
             n++;
         snd_ctl_close(ctl);
     }

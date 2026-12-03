@@ -15,17 +15,19 @@ for d in /usr/libexec/bluetooth/bluetoothd /usr/lib/bluetooth/bluetoothd /usr/sb
 done
 [ -n "$BTD" ] || { log "bluetoothd not installed"; exit 0; }
 
-# the controller is attached by the kernel (serdev + hci_uart); the modules
-# are normally loaded by the coldplug in rcS, this makes sure of it
+# Raspberry Pi: the controller is attached by the kernel (serdev + hci_uart);
+# the modules are normally loaded by the coldplug in rcS, this makes sure of it
 modprobe -q hci_uart 2>/dev/null
+modprobe -q btusb 2>/dev/null
 i=0
 while [ ! -e /sys/class/bluetooth/hci0 ] && [ $i -lt 100 ]; do
 	usleep 100000
 	i=$((i + 1))
 done
 if [ ! -e /sys/class/bluetooth/hci0 ]; then
-	log "no Bluetooth controller found (hci0)"
-	exit 0
+	# boards without on-board Bluetooth (Orange Pi 5 Plus): a USB dongle may
+	# be plugged in later; bluetoothd and bluealsa pick it up when it appears
+	log "no Bluetooth controller yet (hci0): starting anyway for USB dongles"
 fi
 
 # bluetoothd (BlueZ 5) never forks: run it in the background and restart it
