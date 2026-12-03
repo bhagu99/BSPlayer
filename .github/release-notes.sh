@@ -1,0 +1,68 @@
+#!/bin/sh
+# Prints the GitHub release description for a version: its section of
+# CHANGELOG.md, then the downloads and flashing steps.
+#   .github/release-notes.sh 1.3.1 [release-dir]
+# release-dir (optional) holds the files being published: only boards whose
+# image is there are listed.
+set -eu
+V=${1#v}
+DIR=${2:-}
+REPO=${GITHUB_REPOSITORY:-bhagu99/TinyMusicOS}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+
+NOTES=$(awk -v v="$V" '
+	/^## / { p = ($2 == v); next }
+	p' "$ROOT/CHANGELOG.md")
+if [ -z "$(echo "$NOTES" | tr -d '[:space:]')" ]; then
+	echo "release-notes: no section '## $V' in CHANGELOG.md" >&2
+	exit 1
+fi
+echo "$NOTES" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'   # drop trailing blank lines
+
+atleast() { [ "$(printf '%s\n' "$1" "$V" | sort -V | head -n 1)" = "$1" ]; }
+# file names carry the version since 1.3.1 (TinyMusicOS-1.3.1-RPi3B.img.gz)
+if atleast 1.3.1; then
+	P="TinyMusicOS-$V-" SRC="TinyMusicOS-$V-Source.zip" SUM="$V-"
+else
+	P="TinyMusicOS-" SRC="TinyMusicOS-Source.zip" SUM=""
+fi
+
+# boards per release: from the files being published, else by version
+# (the Orange Pi 5 Plus image exists since 1.3.0)
+has() {
+	if [ -n "$DIR" ]; then
+		[ -e "$DIR/$P$1.img.gz" ]
+	elif [ "$1" = OrangePi5Plus ]; then
+		atleast 1.3.0
+	fi
+}
+
+cat <<EOF
+
+## Downloads
+
+Each board has its own image. Download the \`.img.gz\` for your board:
+
+| Board | Image |
+|---|---|
+EOF
+has RPi3B && echo "| Raspberry Pi 3 Model B | \`${P}RPi3B.img.gz\` |"
+has OrangePi5Plus && echo "| Orange Pi 5 Plus (RK3588) | \`${P}OrangePi5Plus.img.gz\` |"
+cat <<EOF
+
+The \`.img\` files are the same images uncompressed. \`SHA256SUMS-$SUM<board>\` and the
+\`.sha256\` files are checksums, and \`size-report-$SUM<board>.txt\` lists the image sizes.
+\`$SRC\` is the complete source.
+
+## Installing
+
+1. Flash the \`.img.gz\` to a microSD card (1 GB or more) with
+   [Raspberry Pi Imager](https://www.raspberrypi.com/software/) (*Use custom*) or
+   [balenaEtcher](https://etcher.balena.io/). Both unpack it themselves.
+2. Put the card in the board. Connect a screen and speakers, and plug in a USB drive with music.
+3. Power on: the player starts by itself. On the first boot the free space on the card
+   becomes a **MUSIC** partition you can fill from any PC.
+
+If Windows offers to format the card's other partitions, click **Cancel**.
+Full instructions are in the [README](https://github.com/$REPO/blob/v$V/README.md).
+EOF

@@ -31,6 +31,23 @@ show() { # show FILE...
 	done
 }
 
+# Touch check: record the raw reports of every HID device for 10 s while the
+# user touches the screen (the player asks for it). This works below the
+# touch driver, so it shows whether the screen sends anything at all.
+HIDCAP=/tmp/hidcap
+rm -rf "$HIDCAP"; mkdir -p "$HIDCAP"
+for h in /dev/hidraw*; do
+	[ -c "$h" ] || continue
+	cat "$h" > "$HIDCAP/${h##*/}" 2>/dev/null &
+	echo $! >> "$HIDCAP/pids"
+done
+sleep 10
+for p in $(cat "$HIDCAP/pids" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+
+hexdump_() { # FILE: hex bytes, 16 per line
+	if command -v od >/dev/null 2>&1; then od -An -tx1 -v "$1"; else hexdump -C "$1"; fi
+}
+
 {
 	echo "BSPlayer / TinyMusicOS diagnostics report"
 	cat /etc/tinymusicos-release 2>/dev/null
@@ -50,13 +67,24 @@ show() { # show FILE...
 		echo "usb ${u##*/}: $(cat "$u/idVendor"):$(cat "$u/idProduct") $(cat "$u/manufacturer" 2>/dev/null) $(cat "$u/product" 2>/dev/null)"
 	done
 
+	echo; echo "=================== HID devices (raw, 10 s while touching) ==================="
+	for h in /sys/class/hidraw/hidraw*; do
+		[ -d "$h" ] || continue
+		n=${h##*/}
+		echo
+		echo "### $n: $(grep -h '^HID_NAME=\|^HID_ID=\|^DRIVER=' "$h/device/uevent" 2>/dev/null | tr '\n' ' ')"
+		echo "report descriptor:"
+		hexdump_ "$h/device/report_descriptor" 2>&1
+		echo "captured $(cat "$HIDCAP/$n" 2>/dev/null | wc -c) bytes; first 40 lines:"
+		[ -s "$HIDCAP/$n" ] && hexdump_ "$HIDCAP/$n" | head -n 40
+	done
+	show /sys/module/usbhid/parameters/quirks
+
 	echo; echo "=================== Bluetooth ==================="
 	run ls -l /sys/class/bluetooth
 	run ps
 	run lsmod
 	show /tmp/log/bluetoothd.log /tmp/log/bluealsa.log
-	run bluetoothctl show
-	run bluetoothctl devices
 	run dbus-send --system --print-reply --dest=org.bluez / org.freedesktop.DBus.ObjectManager.GetManagedObjects
 	run dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
 	run ls -la /data/bluetooth
@@ -69,7 +97,8 @@ show() { # show FILE...
 	done
 
 	echo; echo "=================== player log ==================="
-	show /tmp/log/tinymusic.log.1 /tmp/log/tinymusic.log /tmp/log/music-partition.log
+	show /tmp/log/tinymusic.log.1 /tmp/log/tinymusic.log /tmp/log/music-partition.log \
+		/tmp/log/diagnostics.log
 
 	echo; echo "=================== kernel log ==================="
 	run dmesg
@@ -80,28 +109,54 @@ show() { # show FILE...
 # and the FAT boot partition.
 RESULT=/run/tinymusic/diag-result
 SAVED=""
-for m in $(awk '$2 ~ "^/media/" && $3 ~ "^(vfat|exfat|ntfs3|ext4)$" { print $2 }' /proc/mounts); do
-	if mount -o remount,rw "$m" 2>/dev/null; then
-		if cp "$OUT" "$m/bsplayer-report.txt" 2>/dev/null; then
-			SAVED="$SAVED ${m#/media/}"
+FAILED=""
+echo "$(date) report collected ($(wc -c < "$OUT") bytes)"
+for m in $(awk '$2 ~ "^/media/" { print $2 }' /proc/mounts); do
+	name=${m#/media/}
+	# device, type and options as mounted (read-only) by automount
+	set -- $(awk -v m="$m" '$2 == m { print $1, $3, $4; exit }' /proc/mounts)
+	dev=$1 fstype=$2 opts=$(echo "$3" | sed 's/^ro,/rw,/; s/,ro,/,rw,/; s/^ro$/rw/')
+	echo "$m: $dev $fstype $3"
+	if ! mount -o remount,rw "$m" && ! mount -t "$fstype" -o "remount,$opts" "$dev" "$m"; then
+		echo "$m: cannot make it writable; last kernel messages:"
+		dmesg | tail -n 5
+		if dmesg | tail -n 5 | grep -q "journal is not replayed"; then
+			# ntfs3 does not write to an NTFS drive that Windows did not close
+			# cleanly (no "Safely remove", or Windows Fast Startup)
+			FAILED="$FAILED $name (NTFS drive not safely removed in Windows: eject it there first)"
+		else
+			FAILED="$FAILED $name (read-only)"
 		fi
-		sync
-		mount -o remount,ro "$m" 2>/dev/null
+		continue
 	fi
+	if cp "$OUT" "$m/bsplayer-report.txt"; then
+		SAVED="$SAVED $name"
+	else
+		FAILED="$FAILED $name (copy failed)"
+	fi
+	sync
+	mount -o remount,ro "$m" || echo "$m: could not switch back to read-only"
 done
 
 mkdir -p "$MNT"
-if mount -t vfat -o rw,noatime "$BOOTPART" "$MNT" 2>/dev/null; then
+if mount -t vfat -o rw,noatime "$BOOTPART" "$MNT"; then
 	cp "$OUT" "$MNT/bsplayer-report.txt" && SAVED="$SAVED boot-partition"
 	sync
 	umount "$MNT"
+else
+	FAILED="$FAILED boot-partition"
 fi
+echo "$(date) saved:${SAVED:- nothing} failed:${FAILED:- none}"
 
 if [ -n "$SAVED" ]; then
-	echo "Report saved as bsplayer-report.txt on:$SAVED" > "$RESULT"
+	echo "Report saved as bsplayer-report.txt on:$SAVED${FAILED:+ (failed:$FAILED)}" > "$RESULT"
 	echo "<5>tinymusicos: diagnostics written to:$SAVED" > /dev/kmsg
 	exit 0
 fi
-echo "Could not save the report: plug in a USB drive and try again" > "$RESULT"
+if [ -z "$(awk '$2 ~ "^/media/" { print $2 }' /proc/mounts)" ]; then
+	echo "Could not save the report: no USB drive found (is it shown under Devices?)" > "$RESULT"
+else
+	echo "Could not save the report on:$FAILED" > "$RESULT"
+fi
 echo "<4>tinymusicos: diagnostics: nowhere to write (report in $OUT)" > /dev/kmsg
 exit 1

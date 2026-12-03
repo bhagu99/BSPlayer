@@ -766,7 +766,7 @@ static void draw_info(surface_t *s, int x, int y, int w, int h)
 {
     draw_rrect(s, x, y, w, h, S(14), C_PANEL);
     sample_cpu();
-    char l[5][320];
+    char l[6][320];
     long tot = read_meminfo("MemTotal:"), avail = read_meminfo("MemAvailable:");
     char temp[32] = "";
     if (read_small_file("/sys/class/thermal/thermal_zone0/temp", temp, sizeof temp) > 0)
@@ -785,8 +785,9 @@ static void draw_info(surface_t *s, int x, int y, int w, int h)
     char touch[300];
     int ntouch = input_describe(touch, sizeof touch);
     snprintf(l[4], sizeof l[4], "Touch: %s", touch);
+    snprintf(l[5], sizeof l[5], "Report: %s", G.diag_status[0] ? G.diag_status : "not saved yet");
     int ly = y + S(16);
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         uint32_t c = i == 0 ? C_TEXT : (i == 4 && !ntouch) ? C_FAINT : C_DIM;
         text(s, 0, 16, x + S(20), ly, c, l[i], w - S(40));
         ly += S(30);
@@ -996,7 +997,7 @@ static void draw_view(surface_t *s, int x, int w, int ch)
         break;
     case V_SETTINGS: {
         draw_header(s, x, w, "Settings", NULL);
-        int ih = S(180);
+        int ih = S(210);
         draw_list(s, V_SETTINGS, list_count(V_SETTINGS), x, ly, w, lh - ih - S(14), row_settings, NULL, NULL);
         draw_info(s, x, ly + lh - ih, w - S(16), ih);
         break;

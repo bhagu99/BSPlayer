@@ -133,6 +133,7 @@ typedef struct {
     /* themes */
     int theme_idx;  /* index into themes[] */
     int theme_cols; /* cards per row in the Themes view (set by ui.c) */
+    char diag_status[240]; /* last diagnostics report result (Settings info panel) */
 
     hit_t hits[256];
     int nhits;

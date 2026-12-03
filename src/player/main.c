@@ -1047,23 +1047,32 @@ static void power_action(int reboot)
 
 /* troubleshooting report for a PC: USB drives, MUSIC and boot partitions */
 #define DIAG_RESULT "/run/tinymusic/diag-result"
-static int diag_waiting;
+static int64_t diag_waiting; /* when the report was started, 0 = idle */
 
 static void diag_check(void)
 {
     if (!diag_waiting)
         return;
     FILE *f = fopen(DIAG_RESULT, "r");
-    if (!f)
+    if (!f) {
+        if (now_ms() - diag_waiting > 120000) {
+            diag_waiting = 0;
+            str_copy(G.diag_status, sizeof G.diag_status, "no result after 2 minutes (see the player log)");
+            toast("Diagnostics report: no result after 2 minutes");
+            G.dirty |= DIRTY_FULL;
+        }
         return;
+    }
     char line[300] = "";
     if (fgets(line, sizeof line, f))
         line[strcspn(line, "\r\n")] = 0;
     fclose(f);
     unlink(DIAG_RESULT);
     diag_waiting = 0;
-    toast("%s", line[0] ? line : "Diagnostics report finished");
-    G.toast_until = now_ms() + 10000; /* long enough to read */
+    str_copy(G.diag_status, sizeof G.diag_status, line[0] ? line : "finished");
+    toast("%s", G.diag_status);
+    G.toast_until = now_ms() + 20000; /* long enough to read; also stays in Settings */
+    G.dirty |= DIRTY_FULL;
 }
 
 static void save_diagnostics(void)
@@ -1083,12 +1092,20 @@ static void save_diagnostics(void)
         toast("Diagnostics report: only on the appliance");
         return;
     }
+    if (diag_waiting) {
+        toast("The diagnostics report is still being written, please wait");
+        return;
+    }
     unlink(DIAG_RESULT);
-    diag_waiting = 1;
-    if (system("/usr/lib/tinymusic/diagnostics >/dev/null 2>&1 &") != 0)
+    if (system("/usr/lib/tinymusic/diagnostics >>/tmp/log/diagnostics.log 2>&1 &") != 0) {
+        str_copy(G.diag_status, sizeof G.diag_status, "could not start the report script");
         toast("Could not start the diagnostics report");
-    else
-        toast("Collecting the diagnostics report, about 15 s...");
+        return;
+    }
+    diag_waiting = now_ms();
+    str_copy(G.diag_status, sizeof G.diag_status, "recording: tap the touch screen now, then wait");
+    toast("Tap the touch screen several times now (10 s), then wait for the result");
+    G.toast_until = now_ms() + 10000;
 }
 
 static void open_dialog(int d, const char *arg)

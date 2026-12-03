@@ -32,6 +32,7 @@ typedef struct {
      * position (touch drivers send BTN_TOUCH before ABS_X/ABS_Y) */
     int nbtn, btn_code[4], btn_val[4];
     int taps, tap_x, tap_y; /* shown in Settings to check the touch screen */
+    long nev;               /* raw events read (touch check: does the kernel send anything?) */
 } dev_t_;
 
 static dev_t_ devs[MAX_DEV];
@@ -185,7 +186,7 @@ int input_describe(char *buf, size_t n)
             snprintf(buf + l, n - l, "%s%d taps, last at %d%% / %d%% (%s%s)", l ? "; " : "", d->taps,
                      d->tap_x * 100 / 65535, d->tap_y * 100 / 65535, d->label, d->touch ? "" : ", pointer");
         else
-            snprintf(buf + l, n - l, "%sno taps yet (%s%s)", l ? "; " : "", d->label,
+            snprintf(buf + l, n - l, "%sno taps yet, %ld events received (%s%s)", l ? "; " : "", d->nev, d->label,
                      d->touch ? "" : ", pointer");
     }
     if (!touch && !abs_ptr) { /* list what the Pi does see */
@@ -245,6 +246,9 @@ static void read_dev(int i, input_cb cb, void *ud)
         int n = (int)(r / (ssize_t)sizeof ev[0]);
         for (int k = 0; k < n; k++) {
             struct input_event *e = &ev[k];
+            d->nev++;
+            if (d->is_abs && d->nev <= 60) /* first touches, verbatim, for the report */
+                LOG("input: %s ev %ld: type %d code %d value %d", d->name, d->nev, e->type, e->code, e->value);
             in_event_t o;
             memset(&o, 0, sizeof o);
             if (e->type == EV_KEY) {

@@ -10,15 +10,18 @@ FLAG=/data/tinymusic/.music-partition-done
 
 log() { echo "<5>tinymusicos: $*" > /dev/kmsg 2>/dev/null; echo "$*"; }
 
-[ -e "$FLAG" ] && exit 0
-grep -q " /data ext4 " /proc/mounts || exit 0     # need persistent storage for the flag
-command -v sfdisk >/dev/null 2>&1 || exit 0
+# done before and the partition is there: nothing to do (if it is missing,
+# e.g. the flag is from an earlier image, look again)
+[ -e "$FLAG" ] && [ -b "$PART" ] && exit 0
+grep -q " /data ext4 " /proc/mounts || { log "/data not mounted: skipping the MUSIC partition"; exit 0; }
+command -v sfdisk >/dev/null 2>&1 || { log "sfdisk missing: no MUSIC partition"; exit 0; }
+echo "disk $DISK, MUSIC partition $PART"
 
 if [ ! -b "$PART" ]; then
 	FREE=$(sfdisk -F "$DISK" 2>/dev/null | sed -n 's/^Unpartitioned space .*, \([0-9]*\) bytes.*/\1/p')
 	if [ -z "$FREE" ] || [ "$FREE" -lt 268435456 ]; then
-		log "no free space for a MUSIC partition"
-		touch "$FLAG"
+		log "no free space for a MUSIC partition (free: ${FREE:-unknown} bytes)"
+		sfdisk -F "$DISK" 2>&1
 		exit 0
 	fi
 	log "creating MUSIC partition ($((FREE / 1048576)) MiB)"

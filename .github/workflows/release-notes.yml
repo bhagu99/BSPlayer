@@ -1,0 +1,40 @@
+name: Update release descriptions
+
+# Rewrites the title and description of existing GitHub releases from
+# CHANGELOG.md (files are not touched). Run it from Actions -> "Update release
+# descriptions" -> Run workflow, e.g. after fixing a changelog entry.
+on:
+  workflow_dispatch:
+    inputs:
+      tags:
+        description: Releases to update (space-separated tags, or "all")
+        default: all
+
+permissions:
+  contents: write
+
+jobs:
+  notes:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAGS: ${{ github.event.inputs.tags }}
+        run: |
+          if [ "$TAGS" = all ]; then
+            TAGS=$(gh release list --limit 100 --json tagName --jq '.[].tagName')
+          fi
+          for t in $TAGS; do
+            # list only the boards whose image is attached to this release
+            rm -rf assets; mkdir assets
+            for a in $(gh release view "$t" --json assets --jq '.assets[].name'); do : > "assets/$a"; done
+            if ! sh .github/release-notes.sh "$t" assets > notes.md; then
+              echo "::warning::$t: no CHANGELOG.md section, left unchanged"
+              continue
+            fi
+            gh release edit "$t" --title "TinyMusicOS $t" --notes-file notes.md
+            echo "updated $t"
+          done

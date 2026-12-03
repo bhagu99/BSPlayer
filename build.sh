@@ -5,7 +5,7 @@
 #   ./build.sh configure     only (re)generate the Buildroot .config
 #   ./build.sh image         build without re-configuring
 #   ./build.sh package       re-create the deploy folder from an existing build
-#   ./build.sh source        only create TinyMusicOS-Source.zip
+#   ./build.sh source        only create TinyMusicOS-<version>-Source.zip
 #   ./build.sh menuconfig | linux-menuconfig | busybox-menuconfig
 #   ./build.sh clean         remove output/<board>
 #   ./build.sh docker [cmd]  run any of the above inside the Docker build image
@@ -51,7 +51,10 @@ list_boards() {
 # sets BOARD_NAME IMAGE_SUFFIX BASE_DEFCONFIG KERNEL_CHECK REQUIRED_OPTIONS
 #      OPTIONAL_OPTIONS DEPLOY_EXTRA
 . "$BOARD_DIR/board.conf"
-NAME="TinyMusicOS-$IMAGE_SUFFIX"
+# release file names carry the version: TinyMusicOS-1.3.1-RPi3B.img.gz
+REL="$VERSION-$IMAGE_SUFFIX"
+NAME="TinyMusicOS-$REL"
+SRCZIP="TinyMusicOS-$VERSION-Source.zip"
 
 fetch_buildroot() {
 	[ -f "$BR_DIR/Makefile" ] && return 0
@@ -129,7 +132,7 @@ check_kernel() {
 
 package_source() {
 	mkdir -p "$DEPLOY"
-	local zip="$DEPLOY/TinyMusicOS-Source.zip"
+	local zip="$DEPLOY/$SRCZIP"
 	rm -f "$zip"
 	msg "Creating $zip"
 	if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 &&
@@ -146,6 +149,8 @@ package() {
 	[ -f "$img" ] || die "no image at $img - run ./build.sh first"
 	mkdir -p "$DEPLOY"
 	msg "Packaging release files in $DEPLOY"
+	# files of earlier versions would end up in the release too
+	rm -f "$DEPLOY"/TinyMusicOS-*.img "$DEPLOY"/TinyMusicOS-*.img.gz "$DEPLOY"/TinyMusicOS-*.sha256 "$DEPLOY"/TinyMusicOS-*Source.zip "$DEPLOY"/SHA256SUMS-* "$DEPLOY"/size-report-*
 	cp "$img" "$DEPLOY/$NAME.img"
 	gzip -9 -n -f -k "$DEPLOY/$NAME.img"
 	cp "$OUT/tinymusicos_defconfig" "$DEPLOY/tinymusicos_defconfig" 2>/dev/null ||
@@ -159,10 +164,10 @@ package() {
 	local f
 	for f in $DEPLOY_EXTRA; do cp "$BOARD_DIR/$f" "$DEPLOY/"; done
 	package_source
-	(cd "$DEPLOY" && sha256sum "$NAME.img" "$NAME.img.gz" TinyMusicOS-Source.zip > "SHA256SUMS-$IMAGE_SUFFIX" &&
+	(cd "$DEPLOY" && sha256sum "$NAME.img" "$NAME.img.gz" "$SRCZIP" > "SHA256SUMS-$REL" &&
 		sha256sum "$NAME.img" > "$NAME.img.sha256" &&
 		sha256sum "$NAME.img.gz" > "$NAME.img.gz.sha256")
-	size_report | tee "$DEPLOY/size-report-$IMAGE_SUFFIX.txt"
+	size_report | tee "$DEPLOY/size-report-$REL.txt"
 }
 
 size_report() {

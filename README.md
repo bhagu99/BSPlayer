@@ -6,8 +6,8 @@ There is no desktop, no login and no network stack.
 
 | Board | Image | Status |
 |---|---|---|
-| Raspberry Pi 3 Model B | `TinyMusicOS-RPi3B.img.gz` | tested on hardware by the user |
-| Orange Pi 5 Plus (RK3588) | `TinyMusicOS-OrangePi5Plus.img.gz` | **new in v1.3.0, not yet tested on hardware** |
+| Raspberry Pi 3 Model B | `TinyMusicOS-<version>-RPi3B.img.gz` | tested on hardware by the user |
+| Orange Pi 5 Plus (RK3588) | `TinyMusicOS-<version>-OrangePi5Plus.img.gz` | **new in v1.3.0, not yet tested on hardware** |
 
 ```
 Raspberry Pi firmware ─► Linux kernel (32-bit, custom config) ─► BusyBox init (rcS)
@@ -25,15 +25,16 @@ Orange Pi: U-Boot ─────► mainline Linux 6.18 LTS (64-bit)  ─┘
 
 ## 1. Quick start (users)
 
-1. Download `TinyMusicOS-RPi3B.img.gz` from the latest GitHub release (or the Actions artifact).
-2. Check it: `sha256sum -c TinyMusicOS-RPi3B.img.gz.sha256`
+1. Download `TinyMusicOS-<version>-RPi3B.img.gz` (e.g. `TinyMusicOS-1.3.1-RPi3B.img.gz`) from the
+   latest GitHub release (or the Actions artifact). Releases up to 1.3.0 have no version in the name.
+2. Check it: `sha256sum -c TinyMusicOS-1.3.1-RPi3B.img.gz.sha256`
 3. Flash it to a microSD card (≥ 1 GB):
    * **Raspberry Pi Imager**: *Choose OS → Use custom* → select the `.img.gz` → *Write*.
      Skip the "OS customisation" step; it does not apply.
    * **balenaEtcher**: *Flash from file* → `.img.gz` → select card → *Flash*.
    * **Linux / macOS**:
      ```sh
-     gunzip -c TinyMusicOS-RPi3B.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+     gunzip -c TinyMusicOS-1.3.1-RPi3B.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
      ```
 4. Put the card in the Pi. Connect the HDMI display, speakers (3.5 mm jack or HDMI), a USB
    keyboard and/or mouse, and a USB drive with music. Power on.
@@ -42,7 +43,7 @@ On the first boot the free space on the card becomes a FAT32 partition called **
 Put the card in any PC and you can copy music onto it as well.
 
 ### Orange Pi 5 Plus
-1. Download `TinyMusicOS-OrangePi5Plus.img.gz` and flash it to a microSD card exactly as above.
+1. Download `TinyMusicOS-<version>-OrangePi5Plus.img.gz` and flash it to a microSD card exactly as above.
 2. Put the card in the **microSD slot**, connect a screen to **either HDMI output** (HDMI 1 or
    HDMI 2; not the HDMI *input*), speakers to the 3.5 mm jack or HDMI, and power the board
    through its **USB-C power port** (5 V / 4 A, or a USB-PD charger).
@@ -191,18 +192,19 @@ BOARD=opi5plus ./build.sh docker
 ./build.sh boards                # list the supported boards
 ```
 
-Outputs in `output/<board>/deploy/` (`<IMG>` = `TinyMusicOS-RPi3B` or `TinyMusicOS-OrangePi5Plus`):
+Outputs in `output/<board>/deploy/` (`<IMG>` = `TinyMusicOS-<version>-RPi3B` or `TinyMusicOS-<version>-OrangePi5Plus`,
+the version from `VERSION`):
 
 | File | Content |
 |---|---|
 | `<IMG>.img` | Bootable microSD image |
 | `<IMG>.img.gz` | Compressed image (flash this) |
-| `TinyMusicOS-Source.zip` | Complete source tree |
-| `SHA256SUMS-<board>`, `*.sha256` | Checksums |
+| `TinyMusicOS-<version>-Source.zip` | Complete source tree |
+| `SHA256SUMS-<version>-<board>`, `*.sha256` | Checksums |
 | `tinymusicos_defconfig` | Fully merged Buildroot configuration |
 | `linux.config`, `busybox.config` | Final kernel / BusyBox configurations |
 | `config.txt`, `cmdline.txt` / `extlinux.conf` | Boot configuration (Raspberry Pi / Orange Pi) |
-| `size-report-<board>.txt` | Measured image, rootfs, kernel and module sizes |
+| `size-report-<version>-<board>.txt` | Measured image, rootfs, kernel and module sizes |
 
 Other commands: `./build.sh [--board B] configure | image | package | menuconfig | linux-menuconfig | clean`.
 Pin a different Buildroot release with `BUILDROOT_VERSION=2024.02.x ./build.sh`.
@@ -236,7 +238,9 @@ To release: `git tag v1.2.0 && git push origin master v1.2.0` (one image build, 
 ### Repository layout
 ```
 build.sh, Dockerfile, VERSION
-.github/workflows/build.yml
+CHANGELOG.md                     what changed in each version (becomes the release description)
+.github/workflows/build.yml      CI: tests, images, releases
+.github/workflows/release-notes.yml, release-notes.sh   release descriptions from CHANGELOG.md
 br2-external/                    Buildroot external tree
   configs/tinymusicos.fragment   Buildroot config shared by all boards
   board/common/                  shared by all boards:
