@@ -2,7 +2,8 @@
 #
 # No login prompt on the screen: the music player owns the display.
 # A root shell for maintenance is available on the serial console only
-# (GPIO14/15, 115200 8N1).
+# (GPIO14/15, 115200 8N1). It is the mini UART (ttyS0) because the PL011
+# UART drives the on-board Bluetooth chip.
 
 ::sysinit:/etc/init.d/rcS
 
@@ -10,7 +11,7 @@
 ::respawn:/usr/bin/tinymusic-launch
 
 # Serial maintenance console
-ttyAMA0::respawn:/sbin/getty -L 115200 ttyAMA0 vt100
+ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100
 
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/etc/init.d/rcK

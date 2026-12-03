@@ -21,6 +21,7 @@ typedef struct {
     int eq_preset; /* index into eq_presets, -1 = custom */
     int eq_gains[EQ_BANDS];
     char theme[32]; /* theme id, see theme.c */
+    int touch_orient; /* 0..7: rotation / mirroring of touch coordinates */
 } settings_t;
 
 void settings_defaults(settings_t *s);

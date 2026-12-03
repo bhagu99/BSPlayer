@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "audio.h"
+#include "bt.h"
 #include "font.h"
 #include "gfx.h"
 #include "library.h"
@@ -18,18 +19,19 @@
 #define TM_VERSION "dev"
 #endif
 
-enum { V_NOW, V_LIBRARY, V_FOLDERS, V_QUEUE, V_PLAYLISTS, V_DEVICES, V_EQ, V_THEMES, V_SETTINGS,
-       V_COUNT };
+enum { V_NOW, V_LIBRARY, V_FOLDERS, V_QUEUE, V_PLAYLISTS, V_DEVICES, V_BT, V_EQ, V_THEMES,
+       V_SETTINGS, V_COUNT };
 
 enum { FE_DIR, FE_AUDIO, FE_PLAYLIST, FE_VOLUME };
 
-enum { DLG_NONE, DLG_SHUTDOWN, DLG_REBOOT, DLG_DELETE_PLAYLIST, DLG_CLEAR_QUEUE };
+enum { DLG_NONE, DLG_SHUTDOWN, DLG_REBOOT, DLG_DELETE_PLAYLIST, DLG_CLEAR_QUEUE, DLG_BT_FORGET };
 
 /* clickable regions registered while drawing */
 enum {
     A_NONE, A_VIEW, A_LIST, A_PLAY, A_PREV, A_NEXT, A_STOP, A_SHUFFLE, A_REPEAT, A_OUTPUT,
     A_SEEKBAR, A_VOLBAR, A_MUTE, A_DLG_YES, A_DLG_NO,
     A_EQ_TOGGLE, A_EQ_PRESET, A_EQ_BAND, A_THEME,
+    A_BT_POWER, A_BT_VISIBLE, A_BT_SCAN,
 };
 enum { HIT_CONTENT, HIT_BAR, HIT_DIALOG };
 
@@ -49,12 +51,13 @@ typedef struct {
 
 typedef struct {
     int sel, top, visible;
+    int free_scroll; /* scrolled by touch: do not force the selection into view */
 } list_t;
 
 enum { DIRTY_BAR = 1, DIRTY_FULL = 2 };
 
 /* settings list layout: outputs first, then these */
-enum { SET_ARROWS, SET_RESCAN, SET_REBOOT, SET_SHUTDOWN, SET_FIXED_COUNT };
+enum { SET_ARROWS, SET_TOUCH, SET_RESCAN, SET_REBOOT, SET_SHUTDOWN, SET_FIXED_COUNT };
 
 typedef struct {
     settings_t set;
@@ -82,7 +85,7 @@ typedef struct {
     char **pl;
     int pln;
 
-    audio_output_t outs[8];
+    audio_output_t outs[16]; /* ALSA cards + connected Bluetooth speakers */
     int nouts;
 
     audio_status_t as;
@@ -116,6 +119,16 @@ typedef struct {
     int eq_band;               /* selected band */
     int eq_track_y, eq_track_h; /* slider geometry from the last render */
 
+    /* Bluetooth view: device indexes into BT.dev, in display order */
+    int bt_order[BT_MAX_DEV];
+    int bt_n;
+    int bt_ok; /* Bluetooth support available (D-Bus reachable) */
+
+    /* touch gestures */
+    int touch_mode;          /* last pointer input came from a touch screen */
+    int touch_down, touch_scrolling, touch_start_x, touch_start_y, touch_start_top;
+    hit_t touch_hit;
+
     /* themes */
     int theme_idx;  /* index into themes[] */
     int theme_cols; /* cards per row in the Themes view (set by ui.c) */
@@ -138,6 +151,8 @@ int list_count(int view);
 /* ui.c */
 void ui_render(int full);
 int ui_bar_top(void);
+int ui_row_h(void); /* list row height in pixels */
+extern const char *const touch_orient_names[8];
 const hit_t *ui_hit_test(int x, int y);
 void ui_invalidate_art(void);
 

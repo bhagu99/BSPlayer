@@ -65,6 +65,20 @@ BR2_PACKAGE_FFMPEG_FILTERS=""
 BR2_PACKAGE_FFMPEG_EXTRACONF="--disable-avdevice --disable-avfilter --disable-network --disable-doc --disable-debug --enable-swresample --disable-hwaccels"
 BR2_PACKAGE_TINYMUSIC=y
 
+# ---------------------------------------------------------------- Bluetooth
+# BlueZ (stack + bluetoothctl for the serial console) and bluez-alsa (A2DP
+# sink: phone -> Pi, and source: Pi -> speakers/headphones). No PulseAudio.
+BR2_PACKAGE_DBUS=y
+BR2_PACKAGE_BLUEZ5_UTILS=y
+BR2_PACKAGE_BLUEZ5_UTILS_CLIENT=y
+BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_AUDIO=y
+BR2_PACKAGE_BLUEZ_ALSA=y
+BR2_PACKAGE_SBC=y
+# firmware for the on-board BCM43438 Bluetooth controller
+BR2_PACKAGE_BRCMFMAC_SDIO_FIRMWARE_RPI=y
+BR2_PACKAGE_BRCMFMAC_SDIO_FIRMWARE_RPI_BT=y
+# BR2_PACKAGE_BRCMFMAC_SDIO_FIRMWARE_RPI_WIFI is not set
+
 # ---------------------------------------------------------------- storage tools
 BR2_PACKAGE_E2FSPROGS=y
 BR2_PACKAGE_E2FSPROGS_E2FSCK=y

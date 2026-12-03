@@ -12,6 +12,7 @@ typedef struct {
     int value;  /* IE_KEY: 0 release, 1 press, 2 autorepeat; IE_BUTTON: 0/1; IE_WHEEL: steps */
     int dx, dy; /* IE_MOVE */
     int ax, ay; /* IE_ABS: 0..65535 */
+    int touch;  /* event comes from a touch screen (no cursor, tap/drag gestures) */
 } in_event_t;
 
 typedef void (*input_cb)(const in_event_t *ev, void *ud);

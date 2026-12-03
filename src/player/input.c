@@ -20,8 +20,12 @@ typedef struct {
     int fd;
     char name[32];
     int is_abs;
+    int touch;   /* touch screen (vs. graphics tablet/absolute mouse) */
+    int mt;      /* only multi-touch axes: track slot 0 */
+    int has_btn; /* reports BTN_TOUCH/BTN_LEFT itself */
     struct input_absinfo ax, ay;
     int absx, absy, abs_dirty;
+    int slot, mt_down, mt_pending; /* mt_pending: -1 none, 0 up, 1 down */
     int rdx, rdy;
 } dev_t_;
 
@@ -56,8 +60,10 @@ static void dev_open(const char *name)
     ioctl(fd, EVIOCGBIT(EV_ABS, sizeof abs), abs);
     int has_key = TEST_BIT(EV_KEY, ev);
     int has_rel = TEST_BIT(EV_REL, ev);
-    int pointer_abs = TEST_BIT(EV_ABS, ev) && TEST_BIT(ABS_X, abs) && TEST_BIT(ABS_Y, abs) &&
-                      (TEST_BIT(BTN_TOUCH, keys) || TEST_BIT(BTN_LEFT, keys));
+    int has_st = TEST_BIT(ABS_X, abs) && TEST_BIT(ABS_Y, abs);
+    int has_mt = TEST_BIT(ABS_MT_POSITION_X, abs) && TEST_BIT(ABS_MT_POSITION_Y, abs);
+    int has_btn = TEST_BIT(BTN_TOUCH, keys) || TEST_BIT(BTN_LEFT, keys);
+    int pointer_abs = TEST_BIT(EV_ABS, ev) && (has_st || has_mt) && (has_btn || has_mt);
     if (!has_key && !has_rel && !pointer_abs) {
         close(fd);
         return;
@@ -68,14 +74,19 @@ static void dev_open(const char *name)
     str_copy(d->name, sizeof d->name, name);
     if (pointer_abs) {
         d->is_abs = 1;
-        ioctl(fd, EVIOCGABS(ABS_X), &d->ax);
-        ioctl(fd, EVIOCGABS(ABS_Y), &d->ay);
+        d->mt = !has_st;
+        d->has_btn = has_btn;
+        d->touch = TEST_BIT(BTN_TOUCH, keys) || has_mt;
+        d->mt_pending = -1;
+        ioctl(fd, EVIOCGABS(d->mt ? ABS_MT_POSITION_X : ABS_X), &d->ax);
+        ioctl(fd, EVIOCGABS(d->mt ? ABS_MT_POSITION_Y : ABS_Y), &d->ay);
     }
     if (grab_mode && has_key)
         ioctl(fd, EVIOCGRAB, 1);
     char dname[128] = "?";
     ioctl(fd, EVIOCGNAME(sizeof dname), dname);
-    LOG("input: %s '%s'%s", path, dname, d->is_abs ? " (absolute pointer)" : "");
+    LOG("input: %s '%s'%s", path, dname,
+        d->touch ? " (touch screen)" : d->is_abs ? " (absolute pointer)" : "");
 }
 
 static void dev_close(int i)
@@ -159,8 +170,9 @@ static void read_dev(int i, input_cb cb, void *ud)
                     o.type = IE_BUTTON;
                     o.code = e->code == BTN_TOUCH ? BTN_LEFT : e->code;
                     o.value = e->value ? 1 : 0;
+                    o.touch = d->touch;
                     if (d->abs_dirty) { /* deliver the position first */
-                        in_event_t a = { .type = IE_ABS, .ax = d->absx, .ay = d->absy };
+                        in_event_t a = { .type = IE_ABS, .ax = d->absx, .ay = d->absy, .touch = d->touch };
                         cb(&a, ud);
                         d->abs_dirty = 0;
                     }
@@ -181,12 +193,22 @@ static void read_dev(int i, input_cb cb, void *ud)
                     cb(&o, ud);
                 }
             } else if (e->type == EV_ABS && d->is_abs) {
-                if (e->code == ABS_X) {
+                if (!d->mt && e->code == ABS_X) {
                     d->absx = norm(e->value, &d->ax);
                     d->abs_dirty = 1;
-                } else if (e->code == ABS_Y) {
+                } else if (!d->mt && e->code == ABS_Y) {
                     d->absy = norm(e->value, &d->ay);
                     d->abs_dirty = 1;
+                } else if (d->mt && e->code == ABS_MT_SLOT) {
+                    d->slot = e->value;
+                } else if (d->mt && d->slot == 0 && e->code == ABS_MT_POSITION_X) {
+                    d->absx = norm(e->value, &d->ax);
+                    d->abs_dirty = 1;
+                } else if (d->mt && d->slot == 0 && e->code == ABS_MT_POSITION_Y) {
+                    d->absy = norm(e->value, &d->ay);
+                    d->abs_dirty = 1;
+                } else if (d->mt && !d->has_btn && d->slot == 0 && e->code == ABS_MT_TRACKING_ID) {
+                    d->mt_pending = e->value >= 0 ? 1 : 0; /* first finger down / up */
                 }
             } else if (e->type == EV_SYN && e->code == SYN_REPORT) {
                 if (d->rdx || d->rdy) {
@@ -200,9 +222,17 @@ static void read_dev(int i, input_cb cb, void *ud)
                     o.type = IE_ABS;
                     o.ax = d->absx;
                     o.ay = d->absy;
+                    o.touch = d->touch;
                     d->abs_dirty = 0;
                     cb(&o, ud);
                 }
+                if (d->mt_pending >= 0 && d->mt_pending != d->mt_down) {
+                    in_event_t b = { .type = IE_BUTTON, .code = BTN_LEFT, .value = d->mt_pending,
+                                     .touch = 1 };
+                    d->mt_down = d->mt_pending;
+                    cb(&b, ud);
+                }
+                d->mt_pending = -1;
             }
         }
     }

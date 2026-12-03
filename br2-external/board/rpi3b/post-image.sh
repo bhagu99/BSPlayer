@@ -2,7 +2,7 @@
 # Assembles the bootable microSD image. $1 = BINARIES_DIR
 #
 #  sdcard.img (MBR, 4 MiB aligned)
-#   p1  FAT32  TMOSBOOT  32 MiB   firmware, config.txt, cmdline.txt, kernel, DTBs
+#   p1  FAT32  TMOSBOOT  48 MiB   firmware, config.txt, cmdline.txt, kernel, DTBs
 #   p2  squashfs (ro)             root filesystem
 #   p3  ext4   TMOSDATA  16 MiB   settings, queue, playlists
 #   p4  FAT32  MUSIC              created on first boot from the remaining space
@@ -31,21 +31,20 @@ for d in bcm2710-rpi-3-b.dtb bcm2710-rpi-3-b-plus.dtb; do
 done
 [ -f "$STAGE/bcm2710-rpi-3-b.dtb" ] || die "missing bcm2710-rpi-3-b.dtb"
 
-find_overlay() {
-	for dir in "$FW/overlays" "$BIN/overlays" "$BIN"; do
-		[ -f "$dir/$1" ] && { echo "$dir/$1"; return 0; }
-	done
-	return 1
-}
-for o in vc4-kms-v3d.dtbo disable-bt.dtbo disable-wifi.dtbo overlay_map.dtb; do
-	if p=$(find_overlay "$o"); then
-		cp "$p" "$STAGE/overlays/"
-	elif [ "$o" = vc4-kms-v3d.dtbo ]; then
-		die "missing overlay $o (needed for the KMS display driver)"
-	else
-		echo "post-image: note: overlay $o not found, skipping"
-	fi
+# All device-tree overlays go on the card (a few MB): touch screens, DSI/SPI
+# displays and HATs are then enabled with one dtoverlay= line in config.txt.
+OVL=""
+for dir in "$FW/overlays" "$BIN/overlays"; do
+	[ -f "$dir/vc4-kms-v3d.dtbo" ] && { OVL=$dir; break; }
 done
+[ -n "$OVL" ] || die "missing overlay vc4-kms-v3d.dtbo (needed for the KMS display driver)"
+cp "$OVL"/*.dtbo "$STAGE/overlays/"
+[ -f "$OVL/overlay_map.dtb" ] && cp "$OVL/overlay_map.dtb" "$STAGE/overlays/"
+[ -f "$OVL/README" ] && cp "$OVL/README" "$STAGE/overlays/"
+for o in vc4-kms-dsi-7inch vc4-kms-dsi-waveshare-panel piscreen ads7846; do
+	[ -f "$STAGE/overlays/$o.dtbo" ] || echo "post-image: note: overlay $o.dtbo not in this firmware release"
+done
+echo "post-image: $(ls "$STAGE/overlays" | wc -l) overlays, $(du -sh "$STAGE/overlays" | cut -f1)"
 
 cp "$BOARD_DIR/config.txt" "$STAGE/config.txt"
 cp "$BOARD_DIR/cmdline.txt" "$STAGE/cmdline.txt"
@@ -76,7 +75,7 @@ CFG="$BIN/genimage-tinymusicos.cfg"
 	printf "%b" "$files" | sed '$ s/,$//'
 	echo "		}"
 	echo "	}"
-	echo "	size = 32M"
+	echo "	size = 48M"
 	echo "}"
 	echo
 	echo "image data.ext4 {"
@@ -96,7 +95,7 @@ CFG="$BIN/genimage-tinymusicos.cfg"
 	echo "		partition-type = 0xC"
 	echo "		bootable = \"true\""
 	echo "		image = \"boot.vfat\""
-	echo "		size = 32M"
+	echo "		size = 48M"
 	echo "	}"
 	echo "	partition rootfs {"
 	echo "		partition-type = 0x83"

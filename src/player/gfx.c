@@ -284,8 +284,28 @@ int gfx_init(int mem_w, int mem_h)
             snprintf(dev, sizeof dev, "/dev/dri/card%d", i);
             drm_try(dev);
         }
-        if (X.backend == BK_NONE && !getenv("TINYMUSIC_NO_FBDEV"))
-            fb_try("/dev/fb0");
+        if (X.backend == BK_NONE && !getenv("TINYMUSIC_NO_FBDEV")) {
+            /* No connected DRM display: prefer a dedicated panel framebuffer
+             * (e.g. a 3.5" SPI LCD = fb_ili9486) over the HDMI emulation fb. */
+            const char *forced = getenv("TINYMUSIC_FBDEV");
+            if (forced)
+                fb_try(forced);
+            for (int pass = 0; pass < 2 && X.backend == BK_NONE; pass++) {
+                for (int i = 0; i < 4 && X.backend == BK_NONE; i++) {
+                    char sys[64], name[64] = "";
+                    snprintf(sys, sizeof sys, "/sys/class/graphics/fb%d/name", i);
+                    if (read_small_file(sys, name, sizeof name) < 0)
+                        continue;
+                    int emu = strstr(name, "drm") || strstr(name, "vc4") || strstr(name, "BCM2708");
+                    if (emu != pass)
+                        continue;
+                    snprintf(dev, sizeof dev, "/dev/fb%d", i);
+                    fb_try(dev);
+                }
+            }
+            if (X.backend == BK_NONE)
+                fb_try("/dev/fb0");
+        }
         if (X.backend == BK_NONE)
             return -1;
     }

@@ -32,6 +32,19 @@ rm -rf "$TARGET/usr/share/man" "$TARGET/usr/share/doc" "$TARGET/usr/share/info" 
 	"$TARGET/usr/share/ffmpeg" "$TARGET/usr/lib/cmake"
 find "$TARGET" \( -name '*.a' -o -name '*.la' \) -type f -delete
 
+# Bluetooth state must survive reboots on a read-only root:
+#   pairing keys -> /data/bluetooth (persistent), D-Bus machine id -> /tmp
+rm -rf "$TARGET/var/lib/bluetooth" "$TARGET/var/lib/dbus" "$TARGET/var/lib/bluealsa"
+mkdir -p "$TARGET/var/lib"
+ln -sfn /data/bluetooth "$TARGET/var/lib/bluetooth"
+ln -sfn /tmp/dbus "$TARGET/var/lib/dbus"
+ln -sfn /tmp/bluealsa "$TARGET/var/lib/bluealsa"
+ln -sfn /tmp/dbus/machine-id "$TARGET/etc/machine-id"
+if [ -e "$TARGET/usr/bin/dbus-daemon" ] &&
+	! ls "$TARGET"/lib/firmware/brcm/BCM43430A1*.hcd >/dev/null 2>&1; then
+	echo "post-build: WARNING: Bluetooth firmware brcm/BCM43430A1.hcd is missing" >&2
+fi
+
 # Release information.
 cat > "$TARGET/etc/os-release" <<EOF
 NAME="TinyMusicOS"

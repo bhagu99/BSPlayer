@@ -1,5 +1,6 @@
-# TinyMusicOS - Raspberry Pi 3 Model B boot configuration
+# TinyMusicOS / BSPlayer - Raspberry Pi 3 Model B boot configuration
 # https://www.raspberrypi.com/documentation/computers/config_txt.html
+# This file is on the FAT boot partition: you can edit it from any PC.
 
 # 32-bit kernel built by Buildroot
 arm_64bit=0
@@ -15,17 +16,40 @@ gpu_mem=64
 
 # display: full KMS driver (DRM/KMS dumb buffers), up to 1920x1080
 dtoverlay=vc4-kms-v3d,cma-64
-max_framebuffers=1
+max_framebuffers=2
 disable_overscan=1
+# the official Raspberry Pi 7" DSI touch display is detected automatically
+display_auto_detect=1
 
 # audio: 3.5 mm jack via firmware; HDMI audio via vc4-hdmi
 dtparam=audio=on
 audio_pwm_mode=2
 
-# unused radios off (saves power and boot time); PL011 UART on GPIO14/15
-dtoverlay=disable-bt
-dtoverlay=disable-wifi
+# Bluetooth: on-board BCM43438 on the PL011 UART (driven by the kernel).
+# The maintenance serial console moves to the mini UART (ttyS0, GPIO14/15).
+dtparam=krnbt=on
 enable_uart=1
+# Wi-Fi is not used by this offline appliance
+dtoverlay=disable-wifi
 
-# Optional I2S DAC HATs need their overlay and the kernel driver, which this
-# minimal image leaves out; USB audio interfaces work out of the box.
+# ---------------------------------------------------------------------------
+# Touch screens: uncomment the line for your screen (remove the leading #)
+# ---------------------------------------------------------------------------
+# HDMI touch monitors and Waveshare 5" / 7" / 10.1" HDMI LCDs (touch over USB):
+#   nothing to set. If the picture is wrong, add a mode to cmdline.txt, e.g.
+#   video=HDMI-A-1:800x480@60 (5")  video=HDMI-A-1:1024x600@60 (7")
+#   video=HDMI-A-1:1280x800@60 (10.1")
+#
+# Waveshare DSI LCDs (ribbon cable to the DSI port) - pick your size:
+#dtoverlay=vc4-kms-dsi-waveshare-panel,5_0_inch
+#dtoverlay=vc4-kms-dsi-waveshare-panel,7_0_inchC
+#dtoverlay=vc4-kms-dsi-waveshare-panel,10_1_inch
+#
+# 3.5" SPI screens on the GPIO header (ILI9486 + XPT2046/ADS7846 touch,
+# e.g. Waveshare 3.5" (A), PiScreen). Rotate with rotate=0/90/180/270:
+#dtoverlay=piscreen,speed=16000000,rotate=270
+# (Screens from other vendors: copy their .dtbo into the overlays folder and
+#  add their dtoverlay= line here.)
+#
+# If touches land in the wrong place, change "Touch orientation" in the
+# player's Settings menu.

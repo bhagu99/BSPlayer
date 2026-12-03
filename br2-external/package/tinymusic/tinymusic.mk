@@ -4,11 +4,16 @@
 #
 ################################################################################
 
-TINYMUSIC_VERSION = 1.1.0
+TINYMUSIC_VERSION = 1.2.0
 TINYMUSIC_SITE = $(BR2_EXTERNAL_TINYMUSICOS_PATH)/../src/player
 TINYMUSIC_SITE_METHOD = local
 TINYMUSIC_LICENSE = MIT
 TINYMUSIC_DEPENDENCIES = alsa-lib ffmpeg freetype host-pkgconf
+
+# Bluetooth support (D-Bus client for BlueZ) when D-Bus is in the image
+ifeq ($(BR2_PACKAGE_DBUS),y)
+TINYMUSIC_DEPENDENCIES += dbus
+endif
 
 define TINYMUSIC_BUILD_CMDS
 	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D) \

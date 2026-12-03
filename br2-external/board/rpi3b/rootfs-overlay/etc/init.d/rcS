@@ -30,6 +30,14 @@ find /sys/devices -name modalias -type f 2>/dev/null | xargs sort -u 2>/dev/null
 # --- persistent data partition ----------------------------------------------
 /usr/lib/tinymusic/mount-data
 
+# --- D-Bus + Bluetooth (Bluetooth comes up in the background) ---------------
+if [ -x /usr/bin/dbus-daemon ]; then
+	mkdir -p /run/dbus /tmp/dbus
+	dbus-uuidgen --ensure 2>/dev/null
+	dbus-daemon --system
+	/usr/lib/tinymusic/bluetooth-start >/dev/null 2>&1 &
+fi
+
 # --- hardware watchdog: reboots the Pi if the kernel ever hangs -------------
 if [ -c /dev/watchdog ]; then
 	watchdog -t 5 -T 15 /dev/watchdog

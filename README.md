@@ -51,7 +51,7 @@ Put the card in any PC and you can copy music onto it as well.
 | ↑ / ↓ | Volume up / down | Esc | Back to the music library |
 | Shift + → / ← (or `.` `,`) | Seek ±10 s | Enter | Play / open selection |
 | Shift + ↑ / ↓, PgUp/PgDn, Home/End | Move in lists | Backspace | Folder up |
-| 1 – 9, Tab | Switch view | A | Add selection to the queue |
+| 1 – 9, 0, Tab | Switch view (0 = Settings) | A | Add selection to the queue |
 | X | Stop | Del | Remove from queue / delete playlist |
 | M | Mute | P (Queue view) | Save queue as a playlist |
 | O | Cycle audio output | C (Queue view) | Clear the queue |
@@ -70,6 +70,39 @@ the selected band.
 
 In the **Themes** view, the arrow keys (or a click, or the mouse wheel) move through the theme
 cards and apply each theme instantly.
+
+### Bluetooth
+Open **Bluetooth** (key 7) in the menu.
+
+* **Play from your phone (Bluetooth speaker mode):** tap *Make visible to phones*, then pick
+  **BSPlayer** in your phone's Bluetooth settings. It stays visible for 3 minutes. When the phone
+  starts playing, BSPlayer switches to it automatically and shows the track from the phone.
+  Space, ←/→ and the on-screen buttons pause and skip on the phone. Volume, equalizer and the
+  chosen output (3.5 mm/HDMI) apply. Your library resumes from where it was when you press Space
+  after the phone stops.
+* **Play to Bluetooth speakers or headphones:** switch them to pairing mode, tap
+  *Find speakers & headphones*, then select them in the list. BSPlayer pairs, connects and plays
+  through them. Next time they reconnect automatically, and buttons on the headphones control
+  playback. If they disconnect, sound returns to the default output.
+* Enter/tap on a device: pair / connect / disconnect. Del: forget it.
+* Pairing is only accepted while BSPlayer is visible, or for a device you started pairing from
+  the menu. Pairings are stored on the settings partition and survive reboots.
+
+### Touch screens
+Touch works everywhere: tap a song or folder to play/open it, drag a list to scroll, drag the
+progress, volume and equalizer sliders. The layout adapts down to 480×320.
+
+| Screen | What to do |
+|---|---|
+| Official Raspberry Pi 7" touch display (DSI) | Nothing: detected automatically |
+| HDMI touch monitors, Waveshare 5" / 7" / 10.1" **HDMI** LCDs (touch over USB) | Nothing. If the picture is wrong, add e.g. `video=HDMI-A-1:1024x600@60` to `cmdline.txt` |
+| Waveshare 5" / 7" / 10.1" **DSI** LCDs | Uncomment the matching `dtoverlay=vc4-kms-dsi-waveshare-panel,...` line in `config.txt` |
+| 3.5" SPI LCDs on the GPIO header (ILI9486 + XPT2046, e.g. Waveshare 3.5" (A), PiScreen) | Uncomment `dtoverlay=piscreen,...` in `config.txt` |
+
+`config.txt` is on the boot partition: open the SD card on any PC. All Raspberry Pi overlays are on
+the card, so other screens can be enabled the same way (copy a vendor `.dtbo` into `overlays/` if
+needed). If touches land in the wrong place, change **Settings → Touch orientation**
+(normal, rotated 90/180/270°, mirrored or swapped).
 
 ### Themes
 16 colour themes. Each palette meets WCAG 2.1 contrast levels: body text at least 7:1, secondary
@@ -169,7 +202,7 @@ read-only **squashfs** (zstd). BusyBox init runs a single `rcS`: mount tmpfs, st
 
 | Partition | FS | Size | Purpose |
 |---|---|---|---|
-| p1 | FAT32 | 32 MiB | firmware, kernel, DTB, overlays, `config.txt` |
+| p1 | FAT32 | 48 MiB | firmware, kernel, DTB, all overlays, `config.txt` |
 | p2 | squashfs | ~image | root file system, never written |
 | p3 | ext4 | 16 MiB | settings, queue, playlists (`/data`) |
 | p4 | FAT32 "MUSIC" | rest of card | created on first boot |
@@ -218,7 +251,9 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | UI rendering at 1920×1080 and 1280×720 | **Simulated**: off-screen render | `--render-test` screenshots |
 | OS image builds, size report | **CI** | `image` job, `size-report.txt` |
 | Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |
-| Pi 3B boot, HDMI output, USB storage, keyboard/mouse, audio jack/HDMI, volume | **Not yet tested on hardware** | checklist below |
+| Pi 3B boot, HDMI output, USB storage, keyboard/mouse, audio jack/HDMI, volume | **Tested by the user on a Pi 3B (v1.0)** | checklist below |
+| Bluetooth: phone → Pi streaming, Pi → speakers/headphones, pairing | **Not yet tested**: the player's Bluetooth code compiles in CI, BlueZ cannot run there | Bluetooth menu |
+| Touch: DSI 7", HDMI/USB touch, Waveshare DSI/HDMI, 3.5" SPI | **Not yet tested on hardware** | Touch screens table |
 | Idle RAM, CPU during playback, boot time | **Not yet measured** | checklist below |
 | Power-loss recovery | **By design** (read-only root, journaled data, atomic writes); not yet tested on hardware | pull the plug 20 times during playback |
 
@@ -228,7 +263,8 @@ reservations excluded). Boot to UI: about 6–9 s. The firmware stage alone take
 Pi 3, so 5 s is ambitious.
 
 ### Hardware test checklist (for the first person with a Pi 3B)
-Connect a serial console (GPIO14/15, 115200 baud, root login without a password) and run:
+Connect a serial console (GPIO14/15, 115200 baud, root login without a password; since v1.2 this is
+the mini UART `ttyS0`, because the main UART drives Bluetooth) and run:
 ```sh
 cat /proc/uptime                  # boot time (after the UI appears)
 free -m; grep -E 'MemTotal|MemAvailable' /proc/meminfo

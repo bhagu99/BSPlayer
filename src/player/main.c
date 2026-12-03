@@ -95,6 +95,7 @@ int list_count(int v)
         lib_unlock();
         return n;
     }
+    case V_BT: return G.bt_n;
     case V_SETTINGS: return G.nouts + SET_FIXED_COUNT;
     }
     return 0;
@@ -177,10 +178,19 @@ static void reset_art(void)
     ui_invalidate_art();
 }
 
+/* a phone is streaming to us over Bluetooth: transport keys control the phone */
+static int live_now(void)
+{
+    audio_get_status(&G.as);
+    return G.as.live && G.as.state != AS_STOPPED;
+}
+
 static void play_pos(int opos, double start, int paused)
 {
     if (opos < 0 || opos >= G.qn)
         return;
+    if (live_now())
+        bt_player("Pause"); /* the library takes over from the phone */
     G.opos = opos;
     int qi = G.order[opos];
     audio_play(G.q[qi].path, start, paused);
@@ -215,6 +225,10 @@ enum { NEXT_AUTO, NEXT_USER, NEXT_SKIP };
 
 static void next_track(int mode)
 {
+    if (mode == NEXT_USER && live_now()) {
+        bt_player("Next");
+        return;
+    }
     if (!G.qn)
         return;
     if (mode == NEXT_AUTO && G.set.repeat == REPEAT_ONE && G.opos >= 0) {
@@ -244,6 +258,10 @@ static void next_track(int mode)
 
 static void prev_track(void)
 {
+    if (live_now()) {
+        bt_player("Previous");
+        return;
+    }
     if (!G.qn)
         return;
     int n = G.opos - 1;
@@ -264,7 +282,10 @@ static void try_resume(void);
 
 static void toggle_play(void)
 {
-    audio_get_status(&G.as);
+    if (live_now()) {
+        bt_player(strcmp(BT.status, "playing") ? "Play" : "Pause");
+        return;
+    }
     switch (G.as.state) {
     case AS_PLAYING:
     case AS_LOADING:
@@ -296,6 +317,8 @@ static void toggle_play(void)
 
 static void stop_play(void)
 {
+    if (live_now())
+        bt_player("Pause");
     audio_stop();
     G.set.resume_pos = 0;
     G.set.resume_playing = 0;
@@ -410,15 +433,39 @@ static void theme_set(int idx, int announce)
 
 /* ---------------- audio outputs ---------------- */
 
-static void apply_output(void)
+/* ALSA cards plus connected Bluetooth speakers/headphones (via bluez-alsa) */
+static void list_outputs(void)
 {
     G.nouts = audio_list_outputs(G.outs, (int)ARRAY_LEN(G.outs));
-    const audio_output_t *o = NULL;
+    for (int i = 0; i < BT.ndev && G.nouts < (int)ARRAY_LEN(G.outs); i++) {
+        const bt_dev_t *d = &BT.dev[i];
+        if (!d->audio_sink || !d->connected)
+            continue;
+        audio_output_t *o = &G.outs[G.nouts++];
+        memset(o, 0, sizeof *o);
+        snprintf(o->id, sizeof o->id, "bt:%s", d->addr);
+        snprintf(o->label, sizeof o->label, "Bluetooth: %s", d->name[0] ? d->name : d->addr);
+        snprintf(o->pcm[0], sizeof o->pcm[0], "bluealsa:DEV=%s,PROFILE=a2dp", d->addr);
+        snprintf(o->pcm[1], sizeof o->pcm[1], "bluealsa:DEV=%s", d->addr);
+    }
+}
+
+static const audio_output_t *find_output(const char *id)
+{
     for (int i = 0; i < G.nouts; i++)
-        if (!strcmp(G.outs[i].id, G.set.output))
-            o = &G.outs[i];
-    if (!o && G.nouts > 0)
-        o = &G.outs[G.nouts - 1]; /* "System default" */
+        if (!strcmp(G.outs[i].id, id))
+            return &G.outs[i];
+    return NULL;
+}
+
+/* applies the saved output; falls back to the system default while the saved
+ * one (e.g. Bluetooth headphones) is not connected */
+static void apply_output(void)
+{
+    list_outputs();
+    const audio_output_t *o = find_output(G.set.output);
+    if (!o)
+        o = find_output("default");
     audio_set_output(o);
 }
 
@@ -434,7 +481,7 @@ static void select_output(int idx)
 
 static void cycle_output(void)
 {
-    G.nouts = audio_list_outputs(G.outs, (int)ARRAY_LEN(G.outs));
+    list_outputs();
     int cur = -1;
     for (int i = 0; i < G.nouts; i++)
         if (!strcmp(G.outs[i].id, G.set.output))
@@ -709,7 +756,7 @@ static void playlist_save_queue(void)
 static void capture_position(void)
 {
     audio_get_status(&G.as);
-    if (G.as.path[0] && (G.as.state == AS_PLAYING || G.as.state == AS_PAUSED)) {
+    if (G.as.path[0] && !G.as.live && (G.as.state == AS_PLAYING || G.as.state == AS_PAUSED)) {
         str_copy(G.set.resume_path, sizeof G.set.resume_path, G.as.path);
         G.set.resume_pos = G.as.pos;
         G.set.resume_playing = G.as.state == AS_PLAYING;
@@ -774,7 +821,7 @@ static void handle_mounts(int force)
         if (!G.cwd || !path_on_volume(G.cwd))
             folder_open(NULL, NULL);
         audio_get_status(&G.as);
-        if (G.as.path[0] && G.as.state != AS_STOPPED && G.as.state != AS_ERROR &&
+        if (G.as.path[0] && !G.as.live && G.as.state != AS_STOPPED && G.as.state != AS_ERROR &&
             !path_on_volume(G.as.path)) {
             capture_position();
             G.resume_pending = 1; /* resume when the drive comes back */
@@ -819,6 +866,14 @@ static void handle_audio(void)
         }
         G.dirty |= DIRTY_FULL;
     }
+    if (ev & AEV_LIVE_END) {
+        toast("Bluetooth stream ended");
+        G.dirty |= DIRTY_FULL;
+    }
+    if ((ev & AEV_ERROR) && G.as.live) {
+        toast("Could not receive Bluetooth audio (%s)", G.as.error);
+        ev &= ~(unsigned)AEV_ERROR;
+    }
     if (ev & AEV_TRACK_END)
         next_track(NEXT_AUTO);
     if (ev & AEV_ERROR) {
@@ -839,6 +894,129 @@ static void handle_audio(void)
             toast("Audio output unavailable \xE2\x80\x94 check the cable or Settings");
         G.dirty |= DIRTY_FULL;
     }
+}
+
+/* ---------------- Bluetooth ---------------- */
+
+static int bt_listed(const bt_dev_t *d)
+{
+    return d->paired || d->connected || d->audio_sink || d->audio_source || strstr(d->icon, "audio") ||
+           strstr(d->icon, "phone");
+}
+
+static int bt_cmp(const void *a, const void *b)
+{
+    const bt_dev_t *x = &BT.dev[*(const int *)a], *y = &BT.dev[*(const int *)b];
+    if (x->connected != y->connected)
+        return y->connected - x->connected;
+    if (x->paired != y->paired)
+        return y->paired - x->paired;
+    if (x->has_rssi != y->has_rssi)
+        return y->has_rssi - x->has_rssi;
+    if (x->has_rssi && x->rssi != y->rssi)
+        return y->rssi - x->rssi;
+    return natcmp(x->name[0] ? x->name : x->addr, y->name[0] ? y->name : y->addr);
+}
+
+static void bt_rebuild_order(void)
+{
+    char seladdr[18] = "";
+    list_t *l = &G.lists[V_BT];
+    if (l->sel >= 0 && l->sel < G.bt_n && G.bt_order[l->sel] < BT.ndev)
+        str_copy(seladdr, sizeof seladdr, BT.dev[G.bt_order[l->sel]].addr);
+    G.bt_n = 0;
+    for (int i = 0; i < BT.ndev; i++)
+        if (bt_listed(&BT.dev[i]))
+            G.bt_order[G.bt_n++] = i;
+    qsort(G.bt_order, (size_t)G.bt_n, sizeof G.bt_order[0], bt_cmp);
+    for (int i = 0; i < G.bt_n && seladdr[0]; i++)
+        if (!strcmp(BT.dev[G.bt_order[i]].addr, seladdr))
+            l->sel = i;
+}
+
+static const bt_dev_t *bt_selected(void)
+{
+    int i = G.lists[V_BT].sel;
+    return (i >= 0 && i < G.bt_n && G.bt_order[i] < BT.ndev) ? &BT.dev[G.bt_order[i]] : NULL;
+}
+
+static void bt_stream_start(void)
+{
+    if (!live_now()) {
+        capture_position(); /* the library resumes from here later */
+        if (G.set.resume_path[0])
+            G.resume_pending = 1;
+    }
+    char pcm[96];
+    snprintf(pcm, sizeof pcm, "bluealsa:DEV=%s,PROFILE=a2dp", BT.stream_addr);
+    audio_play_capture(pcm, BT.stream_name);
+    reset_art();
+    toast("Playing from %s over Bluetooth", BT.stream_name);
+}
+
+static void bt_stream_stop(void)
+{
+    if (live_now()) {
+        audio_stop();
+        toast("%s stopped streaming \xE2\x80\x94 press Space to resume your music", BT.stream_name[0] ? BT.stream_name : "The phone");
+    }
+}
+
+/* speakers/headphones: switch to them when they connect, back when they go */
+static void bt_sinks_changed(void)
+{
+    static char prev[BT_MAX_DEV][18];
+    static int nprev;
+    char now[BT_MAX_DEV][18];
+    int nnow = 0;
+    for (int i = 0; i < BT.ndev; i++)
+        if (BT.dev[i].audio_sink && BT.dev[i].connected)
+            str_copy(now[nnow++], 18, BT.dev[i].addr);
+    list_outputs();
+    for (int i = 0; i < nnow; i++) {
+        int known = 0;
+        for (int j = 0; j < nprev; j++)
+            if (!strcmp(now[i], prev[j]))
+                known = 1;
+        if (!known) { /* newly connected: play through it */
+            char id[32];
+            snprintf(id, sizeof id, "bt:%s", now[i]);
+            for (int k = 0; k < G.nouts; k++)
+                if (!strcmp(G.outs[k].id, id))
+                    select_output(k);
+        }
+    }
+    if (str_starts_with(G.set.output, "bt:") && !find_output(G.set.output)) {
+        apply_output(); /* falls back to the default output until it reconnects */
+        toast("Bluetooth audio device disconnected \xE2\x80\x94 using the default output");
+    }
+    memcpy(prev, now, sizeof now);
+    nprev = nnow;
+}
+
+static void handle_bt(void)
+{
+    static int reconnect_tried;
+    unsigned ev = bt_take_events();
+    if (!ev)
+        return;
+    if (ev & BTEV_MESSAGE)
+        toast("%s", bt_take_message());
+    if (ev & BTEV_DEVICES) {
+        bt_rebuild_order();
+        /* after boot, reconnect the speaker/headphones used last time */
+        if (!reconnect_tried && BT.available && BT.powered && str_starts_with(G.set.output, "bt:")) {
+            reconnect_tried = 1;
+            bt_connect(G.set.output + 3);
+        }
+    }
+    if (ev & BTEV_SINK_CHANGED)
+        bt_sinks_changed();
+    if (ev & BTEV_STREAM_START)
+        bt_stream_start();
+    if (ev & BTEV_STREAM_STOP)
+        bt_stream_stop();
+    G.dirty |= DIRTY_FULL;
 }
 
 /* ---------------- power ---------------- */
@@ -881,6 +1059,9 @@ static void dialog_confirm(void)
         playlists_reload();
         break;
     }
+    case DLG_BT_FORGET:
+        bt_remove(G.dialog_arg);
+        break;
     case DLG_CLEAR_QUEUE:
         audio_stop();
         queue_clear();
@@ -901,7 +1082,7 @@ static void set_view(int v)
     if (v == V_PLAYLISTS)
         playlists_reload();
     if (v == V_SETTINGS)
-        G.nouts = audio_list_outputs(G.outs, (int)ARRAY_LEN(G.outs));
+        list_outputs();
     if (v == V_FOLDERS && !G.cwd)
         folder_open(NULL, NULL);
     G.dirty |= DIRTY_FULL;
@@ -914,6 +1095,7 @@ static void list_move(int d)
         return;
     list_t *l = &G.lists[G.view];
     l->sel = CLAMP(l->sel + d, 0, n - 1);
+    l->free_scroll = 0; /* keyboard navigation: keep the selection in view again */
     G.dirty |= DIRTY_FULL;
 }
 
@@ -990,6 +1172,12 @@ static void activate(void)
         free(p);
         break;
     }
+    case V_BT: {
+        const bt_dev_t *d = bt_selected();
+        if (d)
+            bt_activate(d->addr);
+        break;
+    }
     case V_DEVICES: {
         volume_t v;
         if (nth_volume(i, &v)) {
@@ -1008,6 +1196,11 @@ static void activate(void)
                 mark_settings();
                 toast(G.set.arrow_nav ? "Up/Down now move the list selection (+/- for volume)"
                                       : "Up/Down now change the volume (Shift+Up/Down move the list)");
+                break;
+            case SET_TOUCH:
+                G.set.touch_orient = (G.set.touch_orient + 1) % 8;
+                mark_settings();
+                toast("Touch orientation: %s", touch_orient_names[G.set.touch_orient]);
                 break;
             case SET_RESCAN: rescan(); break;
             case SET_REBOOT: open_dialog(DLG_REBOOT, NULL); break;
@@ -1084,6 +1277,10 @@ static void delete_selected(void)
         G.dirty |= DIRTY_FULL;
     } else if (G.view == V_PLAYLISTS && i >= 0 && i < G.pln) {
         open_dialog(DLG_DELETE_PLAYLIST, G.pl[i]);
+    } else if (G.view == V_BT) {
+        const bt_dev_t *d = bt_selected();
+        if (d && (d->paired || d->connected))
+            open_dialog(DLG_BT_FORGET, d->addr);
     }
 }
 
@@ -1246,6 +1443,10 @@ static void on_key(int code, int val)
         if (!rep)
             set_view(code - KEY_1);
         break;
+    case KEY_0:
+        if (!rep)
+            set_view(V_SETTINGS);
+        break;
     case KEY_T:
         if (!rep)
             theme_set(G.theme_idx + (G.shift ? -1 : 1), 1);
@@ -1286,6 +1487,11 @@ static void on_key(int code, int val)
 }
 
 /* ---------------- mouse / touch ---------------- */
+
+static void touch_transform(int *x, int *y);
+static void touch_begin(void);
+static void touch_move(void);
+static void touch_end(void);
 
 static float hit_frac(const hit_t *h)
 {
@@ -1336,6 +1542,9 @@ static void mouse_down(void)
     case A_OUTPUT: cycle_output(); break;
     case A_MUTE: toggle_mute(); break;
     case A_THEME: theme_set(h.arg, 0); break;
+    case A_BT_POWER: bt_set_powered(!BT.powered); break;
+    case A_BT_VISIBLE: bt_set_visible(!BT.discoverable); break;
+    case A_BT_SCAN: bt_scan(!BT.discovering); break;
     case A_EQ_TOGGLE: eq_toggle(); break;
     case A_EQ_PRESET: eq_select_preset(h.arg); break;
     case A_EQ_BAND:
@@ -1363,10 +1572,11 @@ static void mouse_up(void)
     G.dirty |= DIRTY_BAR;
 }
 
-static void pointer_moved(void)
+static void pointer_moved(int touch)
 {
     G.mouse_seen = now_ms();
-    G.cursor_vis = 1;
+    G.touch_mode = touch;
+    G.cursor_vis = !touch; /* no arrow cursor on touch screens */
     cursor_dirty = 1;
     if (G.drag == A_EQ_BAND) {
         eq_set_band(G.drag_hit.arg, eq_gain_at(G.mouse_y));
@@ -1395,17 +1605,29 @@ static void on_input(const in_event_t *e, void *ud)
             dy *= 2;
         G.mouse_x = CLAMP(G.mouse_x + dx, 0, sw - 1);
         G.mouse_y = CLAMP(G.mouse_y + dy, 0, sh - 1);
-        pointer_moved();
+        pointer_moved(0);
         break;
     }
-    case IE_ABS:
-        G.mouse_x = (int)((int64_t)e->ax * (sw - 1) / 65535);
-        G.mouse_y = (int)((int64_t)e->ay * (sh - 1) / 65535);
-        pointer_moved();
+    case IE_ABS: {
+        int ax = e->ax, ay = e->ay;
+        if (e->touch)
+            touch_transform(&ax, &ay);
+        G.mouse_x = (int)((int64_t)ax * (sw - 1) / 65535);
+        G.mouse_y = (int)((int64_t)ay * (sh - 1) / 65535);
+        if (e->touch && G.touch_down)
+            touch_move();
+        else
+            pointer_moved(e->touch);
         break;
+    }
     case IE_BUTTON:
         G.mouse_seen = now_ms();
-        if (e->code == BTN_LEFT) {
+        if (e->code == BTN_LEFT && e->touch) {
+            if (e->value && !G.touch_down)
+                touch_begin();
+            else if (!e->value && G.touch_down)
+                touch_end();
+        } else if (e->code == BTN_LEFT) {
             if (e->value)
                 mouse_down();
             else
@@ -1427,6 +1649,74 @@ static void on_input(const in_event_t *e, void *ud)
     }
 }
 
+/* ---------------- touch gestures ----------------
+ * tap on a list row = play/open it (no double tap needed)
+ * drag on a list    = scroll it
+ * sliders, buttons  = same as the mouse (drag works on seek/volume/EQ) */
+
+static void touch_transform(int *x, int *y)
+{
+    const int M = 65535;
+    int ax = *x, ay = *y;
+    switch (G.set.touch_orient) {
+    case 1: *x = M - ay; *y = ax; break;     /* rotated 90 */
+    case 2: *x = M - ax; *y = M - ay; break; /* rotated 180 */
+    case 3: *x = ay; *y = M - ax; break;     /* rotated 270 */
+    case 4: *x = M - ax; break;              /* mirrored left-right */
+    case 5: *y = M - ay; break;              /* mirrored up-down */
+    case 6: *x = ay; *y = ax; break;         /* swapped axes */
+    case 7: *x = M - ay; *y = M - ax; break; /* swapped + mirrored */
+    }
+}
+
+static void touch_begin(void)
+{
+    G.touch_down = 1;
+    G.touch_scrolling = 0;
+    G.touch_start_x = G.mouse_x;
+    G.touch_start_y = G.mouse_y;
+    const hit_t *hp = ui_hit_test(G.mouse_x, G.mouse_y);
+    if (hp && hp->action == A_LIST && !G.dialog) {
+        G.touch_hit = *hp; /* tap or scroll: decided when the finger moves or lifts */
+        G.touch_start_top = G.lists[G.view].top;
+        return;
+    }
+    G.touch_hit.action = A_NONE;
+    mouse_down();
+}
+
+static void touch_move(void)
+{
+    if (G.touch_hit.action != A_LIST) {
+        pointer_moved(1); /* dragging a slider */
+        return;
+    }
+    int dy = G.mouse_y - G.touch_start_y, rh = ui_row_h();
+    if (!G.touch_scrolling && abs(dy) > rh / 3)
+        G.touch_scrolling = 1;
+    if (G.touch_scrolling) {
+        list_t *l = &G.lists[G.view];
+        l->free_scroll = 1;
+        l->top = MAX(0, G.touch_start_top - dy / rh);
+        G.dirty |= DIRTY_FULL;
+    }
+}
+
+static void touch_end(void)
+{
+    G.touch_down = 0;
+    if (G.touch_hit.action == A_LIST) {
+        if (!G.touch_scrolling) {
+            G.lists[G.view].sel = G.touch_hit.arg;
+            activate();
+        }
+    } else {
+        mouse_up();
+    }
+    G.touch_hit.action = A_NONE;
+    G.dirty |= DIRTY_FULL;
+}
+
 /* ---------------- console ---------------- */
 
 static void console_graphics(int on)
@@ -1443,6 +1733,14 @@ static int periodic(void)
 {
     int64_t now = now_ms();
     int busy = lib_busy();
+    static int64_t last_bt_tick;
+    if (G.bt_ok && now - last_bt_tick >= 1000) {
+        last_bt_tick = now;
+        bt_tick();
+        handle_bt();
+        if (live_now()) /* AVRCP position moves every second */
+            G.dirty |= DIRTY_BAR;
+    }
 
     lib_lock();
     unsigned gen = L.gen, mgen = L.meta_gen;
@@ -1514,7 +1812,7 @@ static int run_render_test(const char *prefix)
     libview_rebuild();
     folder_open(NULL, NULL);
     playlists_reload();
-    G.nouts = audio_list_outputs(G.outs, (int)ARRAY_LEN(G.outs));
+    list_outputs();
     if (G.libn > 0) {
         library_play_all(G.libn > 1 ? 1 : 0);
         int64_t t1 = now_ms();
@@ -1535,7 +1833,8 @@ static int run_render_test(const char *prefix)
         const char *name;
     } shots[] = { { V_NOW, "now-playing" }, { V_LIBRARY, "library" }, { V_FOLDERS, "folders" },
                   { V_QUEUE, "queue" },     { V_DEVICES, "devices" }, { V_EQ, "equalizer" },
-                  { V_THEMES, "themes" },   { V_SETTINGS, "settings" } };
+                  { V_THEMES, "themes" },   { V_SETTINGS, "settings" },
+                  { V_BT, "bluetooth" } };
     int rc = 0;
     char path[1024];
     for (size_t i = 0; i < ARRAY_LEN(shots); i++) {
@@ -1690,8 +1989,11 @@ int main(int argc, char **argv)
     }
     audio_set_eq(G.set.eq_on, G.set.eq_gains);
     lib_init();
-    if (!render_prefix)
+    if (!render_prefix) {
         input_init(G.appliance);
+        G.bt_ok = bt_init(TM_PLAYER_NAME) >= 0;
+        handle_bt();
+    }
 
     if (!render_prefix && G.data_ok && m3u_load(G.queue_file, 0) > 0)
         rebuild_order(-1);
@@ -1723,6 +2025,7 @@ int main(int argc, char **argv)
         pfd[n++] = (struct pollfd){ .fd = sfd, .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = audio_event_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = lib_mounts_fd(), .events = POLLPRI };
+        pfd[n++] = (struct pollfd){ .fd = G.bt_ok ? bt_fd() : -1, .events = POLLIN };
         int in0 = n;
         n += input_pollfds(pfd + n, (int)ARRAY_LEN(pfd) - n);
 
@@ -1742,6 +2045,10 @@ int main(int argc, char **argv)
             handle_audio();
         if (pfd[2].revents & (POLLPRI | POLLERR))
             handle_mounts(0);
+        if (pfd[3].revents) {
+            bt_dispatch();
+            handle_bt();
+        }
         input_dispatch(pfd + in0, n - in0, on_input, NULL);
     }
 

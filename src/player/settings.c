@@ -55,6 +55,8 @@ int settings_load(settings_t *s, const char *file)
             s->queue_index = atoi(v);
         else if (!strcmp(k, "theme"))
             str_copy(s->theme, sizeof s->theme, v);
+        else if (!strcmp(k, "touch_orient"))
+            s->touch_orient = CLAMP(atoi(v), 0, 7);
         else if (!strcmp(k, "eq_on"))
             s->eq_on = atoi(v) != 0;
         else if (!strcmp(k, "eq_preset"))
@@ -83,7 +85,7 @@ int settings_save(const settings_t *s, const char *file)
     sb_printf(&sb, "# BSPlayer settings (rewritten automatically)\n");
     sb_printf(&sb, "volume=%d\nmuted=%d\nshuffle=%d\nrepeat=%d\narrow_nav=%d\n", s->volume,
               s->muted, s->shuffle, s->repeat, s->arrow_nav);
-    sb_printf(&sb, "output=%s\ntheme=%s\n", s->output, s->theme);
+    sb_printf(&sb, "output=%s\ntheme=%s\ntouch_orient=%d\n", s->output, s->theme, s->touch_orient);
     sb_printf(&sb, "resume_path=%s\nresume_pos=%.1f\nresume_playing=%d\nqueue_index=%d\n",
               s->resume_path, s->resume_pos, s->resume_playing, s->queue_index);
     sb_printf(&sb, "eq_on=%d\neq_preset=%d\neq_gains=", s->eq_on, s->eq_preset);

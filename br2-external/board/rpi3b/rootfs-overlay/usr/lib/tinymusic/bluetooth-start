@@ -1,0 +1,43 @@
+#!/bin/sh
+# Starts the Bluetooth stack in the background (called from rcS; the player
+# does not wait for it and picks it up over D-Bus when it appears).
+#   bluetoothd  - BlueZ, pairing/connections (player is the pairing agent)
+#   bluealsa    - A2DP audio: sink (phone -> Pi) and source (Pi -> speakers)
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+log() { echo "<5>tinymusicos: $*" > /dev/kmsg 2>/dev/null; }
+
+mkdir -p /data/bluetooth /tmp/bluealsa
+chmod 700 /data/bluetooth
+
+for d in /usr/libexec/bluetooth/bluetoothd /usr/lib/bluetooth/bluetoothd /usr/sbin/bluetoothd; do
+	[ -x "$d" ] && BTD=$d && break
+done
+[ -n "$BTD" ] || { log "bluetoothd not installed"; exit 0; }
+
+# the controller is attached by the kernel (serdev + hci_uart); wait for it
+i=0
+while [ ! -e /sys/class/bluetooth/hci0 ] && [ $i -lt 100 ]; do
+	usleep 100000
+	i=$((i + 1))
+done
+if [ ! -e /sys/class/bluetooth/hci0 ]; then
+	log "no Bluetooth controller found (hci0)"
+	exit 0
+fi
+
+"$BTD"            # daemonizes itself
+i=0
+while ! dbus-send --system --print-reply --dest=org.freedesktop.DBus / \
+	org.freedesktop.DBus.GetNameOwner string:org.bluez >/dev/null 2>&1 && [ $i -lt 50 ]; do
+	usleep 100000
+	i=$((i + 1))
+done
+
+for b in /usr/bin/bluealsad /usr/bin/bluealsa; do
+	if [ -x "$b" ]; then
+		"$b" -p a2dp-source -p a2dp-sink >/tmp/log/bluealsa.log 2>&1 &
+		break
+	fi
+done
+log "Bluetooth started"

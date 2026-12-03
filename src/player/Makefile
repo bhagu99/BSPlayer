@@ -13,12 +13,20 @@ LDFLAGS    ?=
 
 PKGS := alsa libavformat libavcodec libavutil libswresample libswscale freetype2
 
+# Bluetooth control (bt.c) needs libdbus; without it the player builds with
+# Bluetooth stubbed out.
+HAVE_DBUS := $(shell $(PKG_CONFIG) --exists dbus-1 && echo 1)
+ifeq ($(HAVE_DBUS),1)
+PKGS += dbus-1
+TM_DEFS := -DTM_BLUETOOTH
+endif
+
 TM_CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
-              -D_GNU_SOURCE -DTM_VERSION='"$(VERSION)"' \
+              -D_GNU_SOURCE -DTM_VERSION='"$(VERSION)"' $(TM_DEFS) \
               $(shell $(PKG_CONFIG) --cflags $(PKGS))
 TM_LDLIBS  := $(shell $(PKG_CONFIG) --libs $(PKGS)) -lpthread -lm
 
-SRCS := main.c ui.c theme.c audio.c eq.c media.c library.c gfx.c font.c input.c settings.c util.c
+SRCS := main.c ui.c theme.c audio.c eq.c bt.c media.c library.c gfx.c font.c input.c settings.c util.c
 OBJS := $(SRCS:.c=.o)
 
 all: tinymusic

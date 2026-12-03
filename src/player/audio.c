@@ -147,7 +147,33 @@ static int codec_channels(const AVCodecContext *cc)
 #define DEC_EOF (-1)
 #define DEC_ERR (-2)
 
-enum { CMD_NONE, CMD_PLAY, CMD_STOP, CMD_SEEK };
+enum { CMD_NONE, CMD_PLAY, CMD_STOP, CMD_SEEK, CMD_CAPTURE };
+
+#define LIVE_MAX_SEC 0.25 /* latency budget for live (Bluetooth) streams */
+
+/* Opens an ALSA capture PCM (e.g. a bluez-alsa A2DP sink) as S16 stereo.
+ * Non-blocking, so a stalled sender can never freeze the decoder thread. */
+static snd_pcm_t *capture_open(const char *name, int *rate, char *err, size_t errn)
+{
+    static const int rates[] = { 44100, 48000 };
+    for (int i = 0; i < 2; i++) {
+        snd_pcm_t *c = NULL;
+        int r = snd_pcm_open(&c, name, SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK);
+        if (r < 0) {
+            snprintf(err, errn, "%s", snd_strerror(r));
+            return NULL;
+        }
+        if (snd_pcm_set_params(c, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2,
+                               (unsigned)rates[i], 1, 100000) == 0) {
+            *rate = rates[i];
+            snd_pcm_start(c);
+            return c;
+        }
+        snd_pcm_close(c);
+    }
+    snprintf(err, errn, "unsupported stream format");
+    return NULL;
+}
 
 /* ------------------------------------------------------------------ */
 /* decoder (owned by the decoder thread, or by audio_decode_test)       */
@@ -486,6 +512,8 @@ static void *dec_main(void *arg)
     D.pkt = av_packet_alloc();
     D.frm = av_frame_alloc();
     char err[128];
+    snd_pcm_t *cap = NULL; /* live capture source (Bluetooth from a phone) */
+    int16_t *capbuf = xmalloc(CHUNK_FRAMES * 2 * sizeof(int16_t));
 
     pthread_mutex_lock(&A.lk);
     while (!A.quit) {
@@ -497,7 +525,36 @@ static void *dec_main(void *arg)
             A.cmd_path = NULL;
             pthread_mutex_unlock(&A.lk);
 
-            if (cmd == CMD_PLAY) {
+            if (cap && cmd != CMD_SEEK) {
+                snd_pcm_close(cap);
+                cap = NULL;
+            }
+            if (cmd == CMD_CAPTURE) {
+                dec_close(&D);
+                int rate = 0;
+                err[0] = 0;
+                snd_pcm_t *c = capture_open(path, &rate, err, sizeof err);
+                pthread_mutex_lock(&A.lk);
+                if (A.cmd == CMD_PLAY || A.cmd == CMD_STOP || A.cmd == CMD_CAPTURE) {
+                    if (c)
+                        snd_pcm_close(c);
+                } else if (!c) {
+                    LOG("audio: cannot capture from %s: %s", path, err);
+                    A.st.state = AS_ERROR;
+                    str_copy(A.st.error, sizeof A.st.error, err);
+                    notify(AEV_ERROR);
+                } else {
+                    cap = c;
+                    A.rate = rate;
+                    A.st.rate = A.st.out_rate = rate;
+                    A.st.channels = 2;
+                    A.st.state = A.paused ? AS_PAUSED : AS_PLAYING;
+                    A.base_pos = 0;
+                    A.frames_out = 0;
+                    LOG("audio: live capture from %s at %d Hz", path, rate);
+                    notify(AEV_META);
+                }
+            } else if (cmd == CMD_PLAY) {
                 dec_close(&D);
                 open_info_t oi;
                 err[0] = 0;
@@ -505,7 +562,7 @@ static void *dec_main(void *arg)
                 if (r == 0 && pos > 0.25)
                     dec_seek(&D, pos);
                 pthread_mutex_lock(&A.lk);
-                if (A.cmd == CMD_PLAY || A.cmd == CMD_STOP) { /* superseded meanwhile */
+                if (A.cmd == CMD_PLAY || A.cmd == CMD_STOP || A.cmd == CMD_CAPTURE) { /* superseded */
                     free(oi.art);
                     dec_close(&D);
                 } else if (r < 0) {
@@ -539,13 +596,47 @@ static void *dec_main(void *arg)
                 dec_close(&D);
                 pthread_mutex_lock(&A.lk);
             } else if (cmd == CMD_SEEK) {
-                dec_seek(&D, pos);
+                if (D.fmt)
+                    dec_seek(&D, pos);
                 pthread_mutex_lock(&A.lk);
             } else {
                 pthread_mutex_lock(&A.lk);
             }
             free(path);
             pthread_cond_broadcast(&A.cv);
+            continue;
+        }
+
+        if (cap && (A.st.state == AS_PLAYING || A.st.state == AS_PAUSED)) {
+            uint32_t g = A.gen;
+            pthread_mutex_unlock(&A.lk);
+            snd_pcm_sframes_t n = 0;
+            int w = snd_pcm_wait(cap, 100);
+            if (w > 0)
+                n = snd_pcm_readi(cap, capbuf, CHUNK_FRAMES);
+            else if (w < 0)
+                n = w;
+            if (n == -EPIPE || n == -ESTRPIPE || n == -EINTR) {
+                snd_pcm_recover(cap, (int)n, 1);
+                snd_pcm_start(cap);
+                n = 0;
+            } else if (n == -EAGAIN) {
+                n = 0;
+            }
+            pthread_mutex_lock(&A.lk);
+            if (A.gen != g || A.cmd != CMD_NONE)
+                continue;
+            if (n < 0) { /* sender went away */
+                LOG("audio: live stream ended (%s)", snd_strerror((int)n));
+                snd_pcm_close(cap);
+                cap = NULL;
+                A.st.state = AS_STOPPED;
+                notify(AEV_LIVE_END);
+                continue;
+            }
+            /* keep latency low: drop audio when the sender's clock runs ahead */
+            if (n > 0 && A.fill + (size_t)n <= (size_t)(A.rate * LIVE_MAX_SEC))
+                ring_push(capbuf, (int)n, g);
             continue;
         }
 
@@ -580,6 +671,9 @@ static void *dec_main(void *arg)
         pthread_cond_wait(&A.cv, &A.lk);
     }
     pthread_mutex_unlock(&A.lk);
+    if (cap)
+        snd_pcm_close(cap);
+    free(capbuf);
     dec_close(&D);
     av_packet_free(&D.pkt);
     av_frame_free(&D.frm);
@@ -588,7 +682,7 @@ static void *dec_main(void *arg)
 }
 
 /* ------------------------------------------------------------------ */
-/* output thread                                                        */
+/* output thread                                                      */
 /* ------------------------------------------------------------------ */
 
 static snd_pcm_t *pcm_open_output(const audio_output_t *o, int rate, char *used, size_t usedn)
@@ -838,7 +932,33 @@ void audio_play(const char *path, double start, int paused)
     A.st.title[0] = A.st.artist[0] = A.st.album[0] = A.st.codec[0] = A.st.error[0] = 0;
     A.st.dur = 0;
     A.st.rate = A.st.channels = A.st.bitrate = 0;
+    A.st.live = 0;
     A.base_pos = A.cmd_pos;
+    pthread_cond_broadcast(&A.cv);
+    pthread_mutex_unlock(&A.lk);
+}
+
+void audio_play_capture(const char *pcm, const char *label)
+{
+    pthread_mutex_lock(&A.lk);
+    free(A.cmd_path);
+    A.cmd_path = xstrdup(pcm);
+    A.cmd = CMD_CAPTURE;
+    A.cmd_pos = 0;
+    A.paused = 0;
+    ring_flush();
+    A.st.serial++;
+    A.st.state = AS_LOADING;
+    A.st.live = 1;
+    str_copy(A.st.path, sizeof A.st.path, pcm);
+    str_copy(A.st.title, sizeof A.st.title, label);
+    A.st.artist[0] = A.st.album[0] = A.st.error[0] = 0;
+    str_copy(A.st.codec, sizeof A.st.codec, "Bluetooth SBC");
+    A.st.dur = 0;
+    A.st.rate = A.st.channels = A.st.bitrate = 0;
+    A.base_pos = 0;
+    free(A.art);
+    A.art = NULL;
     pthread_cond_broadcast(&A.cv);
     pthread_mutex_unlock(&A.lk);
 }
@@ -851,6 +971,7 @@ void audio_stop(void)
     A.cmd = CMD_STOP;
     ring_flush();
     A.st.state = AS_STOPPED;
+    A.st.live = 0;
     A.paused = 0;
     A.base_pos = 0;
     pthread_cond_broadcast(&A.cv);
@@ -872,6 +993,10 @@ void audio_set_paused(int paused)
 void audio_seek(double pos)
 {
     pthread_mutex_lock(&A.lk);
+    if (A.st.live) { /* a live stream cannot be seeked */
+        pthread_mutex_unlock(&A.lk);
+        return;
+    }
     if (A.st.dur > 0 && pos > A.st.dur - 1)
         pos = A.st.dur - 1;
     if (pos < 0)

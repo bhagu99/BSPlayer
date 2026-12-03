@@ -43,7 +43,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config ffmpeg \
             libasound2-dev libavformat-dev libavcodec-dev libswresample-dev libswscale-dev \
-            libfreetype-dev fonts-dejavu-core
+            libfreetype-dev fonts-dejavu-core libdbus-1-dev
 
       - name: Run host tests
         run: bash tests/host-test.sh output/host-test

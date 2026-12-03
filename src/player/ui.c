@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 /* colours come from the active theme (theme.c); set at the start of every frame */
@@ -48,9 +49,9 @@ static font_t *F(int bold, int size)
     return font_get(bold, S((float)size));
 }
 
-static const char *view_names[V_COUNT] = { "Now Playing", "Library",   "Folders", "Queue",
-                                            "Playlists",   "Devices",   "Equalizer", "Themes",
-                                            "Settings" };
+static const char *view_names[V_COUNT] = { "Now Playing", "Library",   "Folders",   "Queue",
+                                            "Playlists",   "Devices",   "Bluetooth", "Equalizer",
+                                            "Themes",      "Settings" };
 
 /* ---------------- hit regions ---------------- */
 
@@ -211,8 +212,15 @@ static void draw_art(surface_t *s, int x, int y, int sz, int big)
 
 /* ---------------- current track info ---------------- */
 
+static int live_bt(void)
+{
+    return G.as.live && G.as.state != AS_STOPPED;
+}
+
 static const char *now_title(void)
 {
+    if (live_bt())
+        return BT.title[0] ? BT.title : BT.stream_name[0] ? BT.stream_name : "Bluetooth audio";
     if (G.as.title[0])
         return G.as.title;
     int qi = cur_qi();
@@ -225,6 +233,8 @@ static const char *now_title(void)
 
 static const char *now_artist(void)
 {
+    if (live_bt())
+        return BT.artist[0] ? BT.artist : "";
     if (G.as.artist[0])
         return G.as.artist;
     int qi = cur_qi();
@@ -247,7 +257,9 @@ static void draw_sidebar(surface_t *s)
     draw_circle(s, (float)S(34), (float)S(42), (float)S(9), C_ACCENT);
     text(s, 1, 24, S(52), S(42) - text_h(1, 24) / 2, C_TEXT, TM_PLAYER_NAME, w - S(60));
 
-    int y = S(88), ih = S(40); /* 9 entries must fit above the footer at 720p */
+    /* entry height adapts so all views fit, from 1080p down to 480x320 */
+    int footer = (h - S(88) - S(108)) / V_COUNT - S(4) >= S(30) ? S(108) : 0;
+    int y = S(88), ih = MIN(S(40), (h - y - footer) / V_COUNT - S(4));
     for (int v = 0; v < V_COUNT; v++) {
         int act = v == G.view;
         if (act) {
@@ -257,7 +269,7 @@ static void draw_sidebar(surface_t *s)
         text(s, act, 19, S(32), y + (ih - text_h(act, 19)) / 2, act ? C_TEXT : C_DIM, view_names[v],
              w - S(80));
         char k[4];
-        snprintf(k, sizeof k, "%d", v + 1);
+        snprintf(k, sizeof k, "%d", (v + 1) % 10); /* keys 1-9, then 0 */
         text_right(s, 0, 14, w - S(28), y + (ih - text_h(0, 14)) / 2, C_FAINT, k);
         hit_add(0, y, w, ih, A_VIEW, v, HIT_CONTENT);
         y += ih + S(4);
@@ -273,6 +285,8 @@ static void draw_sidebar(surface_t *s)
                 scanning = 1;
         }
     lib_unlock();
+    if (!footer)
+        return;
     char line[96];
     int fy = h - S(96);
     draw_rect(s, S(20), fy - S(12), w - S(40), MAX(1, S(1)), C_LINE);
@@ -305,10 +319,12 @@ static void draw_list(surface_t *s, int view, int n, int x, int y, int w, int h,
         return;
     }
     l->sel = CLAMP(l->sel, 0, n - 1);
-    if (l->sel < l->top)
-        l->top = l->sel;
-    if (l->sel >= l->top + vis)
-        l->top = l->sel - vis + 1;
+    if (!l->free_scroll) { /* keyboard: keep the selection visible */
+        if (l->sel < l->top)
+            l->top = l->sel;
+        if (l->sel >= l->top + vis)
+            l->top = l->sel - vis + 1;
+    }
     l->top = CLAMP(l->top, 0, MAX(0, n - vis));
 
     gfx_clip(s, x, y, w, h);
@@ -468,6 +484,10 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
         row_text(s, x, y, w, h, "Arrow keys \xE2\x86\x91 \xE2\x86\x93", NULL,
                  G.set.arrow_nav ? "move list selection" : "volume (default)", 0, sel, C_TEXT);
         break;
+    case SET_TOUCH:
+        row_text(s, x, y, w, h, "Touch orientation", NULL,
+                 touch_orient_names[CLAMP(G.set.touch_orient, 0, 7)], 0, sel, C_TEXT);
+        break;
     case SET_RESCAN:
         row_text(s, x, y, w, h, "Rescan music library", NULL, "F5", 0, sel, C_TEXT);
         break;
@@ -478,6 +498,81 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
         row_text(s, x, y, w, h, "Shut down", NULL, "safe to unplug afterwards", 0, sel, C_DANGER);
         break;
     }
+}
+
+const char *const touch_orient_names[8] = {
+    "normal",        "rotated 90\xC2\xB0",   "rotated 180\xC2\xB0", "rotated 270\xC2\xB0",
+    "mirrored left-right", "mirrored up-down", "swapped axes", "swapped + mirrored",
+};
+
+/* ---------------- Bluetooth ---------------- */
+
+static const char *bt_kind(const bt_dev_t *d)
+{
+    if (strstr(d->icon, "phone"))
+        return "Phone";
+    if (strstr(d->icon, "computer"))
+        return "Computer";
+    if (strstr(d->icon, "headset") || strstr(d->icon, "headphone"))
+        return "Headphones";
+    if (d->audio_sink)
+        return "Speaker";
+    if (d->audio_source)
+        return "Audio source";
+    return "Device";
+}
+
+static void row_bt(surface_t *s, int i, int x, int y, int w, int h, int sel)
+{
+    if (i < 0 || i >= G.bt_n)
+        return;
+    const bt_dev_t *d = &BT.dev[G.bt_order[i]];
+    char sub[160], right[48];
+    snprintf(sub, sizeof sub, "%s \xC2\xB7 %s%s", bt_kind(d),
+             d->connected ? "connected" : d->paired ? "paired" : "not paired",
+             BT.streaming && !strcasecmp(BT.stream_addr, d->addr) ? " \xC2\xB7 streaming" : "");
+    if (d->busy)
+        snprintf(right, sizeof right, "working\xE2\x80\xA6");
+    else
+        snprintf(right, sizeof right, "%s", d->connected ? "Disconnect" : d->paired ? "Connect" : "Pair");
+    row_text(s, x, y, w, h, d->name[0] ? d->name : d->addr, sub, right, d->connected, sel, C_TEXT);
+}
+
+static int pill(surface_t *s, int x, int y, const char *label, int on, int action)
+{
+    int w = text_w(1, 15, label) + S(32), h = S(40);
+    draw_rrect(s, x, y, w, h, h / 2, on ? C_ACCENT : C_ROW_SEL);
+    text_center(s, 1, 15, x + w / 2, y + (h - text_h(1, 15)) / 2, on ? C_DARK : C_TEXT, label, 0);
+    hit_add(x, y, w, h, action, 0, HIT_CONTENT);
+    return w;
+}
+
+static void draw_bt(surface_t *s, int x, int y, int w, int h)
+{
+    if (!G.bt_ok || !BT.available) {
+        text_center(s, 1, 22, x + w / 2, y + h / 3, C_DIM,
+                    G.bt_ok ? "Bluetooth is starting\xE2\x80\xA6" : "Bluetooth is not available", w - S(40));
+        text_center(s, 0, 17, x + w / 2, y + h / 3 + S(40), C_FAINT,
+                    G.bt_ok ? "The Bluetooth controller appears a few seconds after boot"
+                            : "This build or device has no Bluetooth support",
+                    w - S(40));
+        return;
+    }
+    int px = x, py = y + S(2);
+    px += pill(s, px, py, BT.powered ? "Bluetooth on" : "Bluetooth off", BT.powered, A_BT_POWER) + S(12);
+    px += pill(s, px, py, BT.discoverable ? "Visible to phones" : "Make visible to phones", BT.discoverable,
+               A_BT_VISIBLE) + S(12);
+    pill(s, px, py, BT.discovering ? "Searching\xE2\x80\xA6" : "Find speakers & headphones", BT.discovering,
+         A_BT_SCAN);
+    const char *help = BT.discoverable
+                           ? "On your phone, open Bluetooth settings and pick " TM_PLAYER_NAME ". Visible for 3 minutes."
+                           : "Phones: tap \xE2\x80\x9CMake visible\xE2\x80\x9D, then pair from the phone.  "
+                             "Speakers/headphones: switch them to pairing mode, then tap \xE2\x80\x9C" "Find\xE2\x80\x9D.";
+    text(s, 0, 15, x, py + S(52), BT.discoverable ? C_ACCENT : C_FAINT, help, w);
+    int ly = py + S(84);
+    draw_list(s, V_BT, G.bt_n, x, ly, w, y + h - ly, row_bt,
+              BT.discovering ? "Searching for devices\xE2\x80\xA6" : "No Bluetooth devices yet",
+              "Enter or tap: pair / connect / disconnect \xC2\xB7 Del: forget a device");
 }
 
 /* ---------------- views ---------------- */
@@ -506,7 +601,10 @@ static void draw_now(surface_t *s, int x, int y, int w, int h)
 
     int tx = ax + art + S(44), tw = x + w - tx - S(16);
     int ty = ay + S(8);
-    const char *label = G.as.state == AS_PAUSED    ? "PAUSED"
+    char btlabel[140];
+    snprintf(btlabel, sizeof btlabel, "BLUETOOTH \xC2\xB7 %s", BT.stream_name[0] ? BT.stream_name : "phone");
+    const char *label = live_bt()                  ? btlabel
+                        : G.as.state == AS_PAUSED  ? "PAUSED"
                         : G.as.state == AS_LOADING ? "LOADING"
                         : G.as.state == AS_ERROR   ? "ERROR"
                         : G.as.state == AS_STOPPED ? "STOPPED"
@@ -543,6 +641,10 @@ static void draw_now(surface_t *s, int x, int y, int w, int h)
     snprintf(line, sizeof line, "Duration %s", dur);
     text(s, 0, 17, tx, ty, C_DIM, line, tw);
     ty += S(28);
+    if (live_bt()) {
+        text(s, 0, 17, tx, ty, C_FAINT, "Play/pause and next/previous control the phone", tw);
+        return;
+    }
     int qi = cur_qi();
     if (qi >= 0 && G.qn > 0) {
         char eqs[48] = "";
@@ -825,6 +927,11 @@ static void draw_view(surface_t *s, int x, int w, int ch)
         draw_header(s, x, w, "Equalizer", "10 bands \xC2\xB7 \xC2\xB1" "12 dB");
         draw_eq(s, x, ly, w - S(16), lh - S(20));
         break;
+    case V_BT:
+        snprintf(sub, sizeof sub, "%s", BT.streaming ? "Streaming from a phone" : "Phones \xC2\xB7 speakers \xC2\xB7 headphones");
+        draw_header(s, x, w, "Bluetooth", sub);
+        draw_bt(s, x, ly, w, lh);
+        break;
     case V_THEMES:
         snprintf(sub, sizeof sub, "%d themes \xC2\xB7 arrows or click to apply \xC2\xB7 T cycles from anywhere", nthemes);
         draw_header(s, x, w, "Themes", sub);
@@ -864,20 +971,22 @@ static void draw_bar(surface_t *s)
 
     int cl = S(left_w + 10), cr = W - S(300);
     int cx = (cl + cr) / 2, cy = y0 + S(40);
-    int bs = S(48);
+    /* button spacing shrinks on narrow screens (480x320 SPI, 800x480 DSI) */
+    int st = MIN(S(66), (cr - cl - S(40)) / 6);
+    int bs = MIN(S(48), st);
 
     /* shuffle */
     uint32_t c = G.set.shuffle ? C_ACCENT : C_FAINT;
-    text_center(s, 0, 26, cx - S(198), cy - text_h(0, 26) / 2, c, "\xE2\x87\x84", 0);
+    text_center(s, 0, 26, cx - 3 * st, cy - text_h(0, 26) / 2, c, "\xE2\x87\x84", 0);
     if (G.set.shuffle)
-        draw_circle(s, (float)(cx - S(198)), (float)(cy + S(19)), (float)S(2.5f), C_ACCENT);
-    hit_add(cx - S(198) - bs / 2, cy - bs / 2, bs, bs, A_SHUFFLE, 0, HIT_BAR);
+        draw_circle(s, (float)(cx - 3 * st), (float)(cy + S(19)), (float)S(2.5f), C_ACCENT);
+    hit_add(cx - 3 * st - bs / 2, cy - bs / 2, bs, bs, A_SHUFFLE, 0, HIT_BAR);
     /* stop */
-    icon_stop(s, (float)(cx - S(132)), (float)cy, (float)S(18), C_DIM);
-    hit_add(cx - S(132) - bs / 2, cy - bs / 2, bs, bs, A_STOP, 0, HIT_BAR);
+    icon_stop(s, (float)(cx - 2 * st), (float)cy, (float)S(18), C_DIM);
+    hit_add(cx - 2 * st - bs / 2, cy - bs / 2, bs, bs, A_STOP, 0, HIT_BAR);
     /* previous */
-    icon_skip(s, (float)(cx - S(66)), (float)cy, (float)S(20), -1, C_TEXT);
-    hit_add(cx - S(66) - bs / 2, cy - bs / 2, bs, bs, A_PREV, 0, HIT_BAR);
+    icon_skip(s, (float)(cx - st), (float)cy, (float)S(20), -1, C_TEXT);
+    hit_add(cx - st - bs / 2, cy - bs / 2, bs, bs, A_PREV, 0, HIT_BAR);
     /* play / pause */
     draw_circle(s, (float)cx, (float)cy, (float)S(25), C_ACCENT);
     if (G.as.state == AS_PLAYING || G.as.state == AS_LOADING)
@@ -886,16 +995,16 @@ static void draw_bar(surface_t *s)
         icon_play(s, (float)cx + S(1), (float)cy, (float)S(20), C_DARK);
     hit_add(cx - S(28), cy - S(28), S(56), S(56), A_PLAY, 0, HIT_BAR);
     /* next */
-    icon_skip(s, (float)(cx + S(66)), (float)cy, (float)S(20), 1, C_TEXT);
-    hit_add(cx + S(66) - bs / 2, cy - bs / 2, bs, bs, A_NEXT, 0, HIT_BAR);
+    icon_skip(s, (float)(cx + st), (float)cy, (float)S(20), 1, C_TEXT);
+    hit_add(cx + st - bs / 2, cy - bs / 2, bs, bs, A_NEXT, 0, HIT_BAR);
     /* repeat */
     c = G.set.repeat != REPEAT_OFF ? C_ACCENT : C_FAINT;
-    text_center(s, 0, 26, cx + S(132), cy - text_h(0, 26) / 2, c, "\xE2\x86\xBB", 0);
+    text_center(s, 0, 26, cx + 2 * st, cy - text_h(0, 26) / 2, c, "\xE2\x86\xBB", 0);
     if (G.set.repeat == REPEAT_ONE)
-        text(s, 1, 12, cx + S(141), cy + S(2), C_ACCENT, "1", 0);
+        text(s, 1, 12, cx + 2 * st + S(9), cy + S(2), C_ACCENT, "1", 0);
     if (G.set.repeat != REPEAT_OFF)
-        draw_circle(s, (float)(cx + S(132)), (float)(cy + S(19)), (float)S(2.5f), C_ACCENT);
-    hit_add(cx + S(132) - bs / 2, cy - bs / 2, bs, bs, A_REPEAT, 0, HIT_BAR);
+        draw_circle(s, (float)(cx + 2 * st), (float)(cy + S(19)), (float)S(2.5f), C_ACCENT);
+    hit_add(cx + 2 * st - bs / 2, cy - bs / 2, bs, bs, A_REPEAT, 0, HIT_BAR);
     /* output selector */
     const char *ol = "AUTO";
     if (!strcmp(G.set.output, "analog"))
@@ -904,10 +1013,12 @@ static void draw_bar(surface_t *s)
         ol = "HDMI";
     else if (str_starts_with(G.set.output, "card:"))
         ol = "USB";
+    else if (str_starts_with(G.set.output, "bt:"))
+        ol = "BT";
     int ow = text_w(1, 13, ol) + S(18), oh = S(26);
-    draw_rrect(s, cx + S(198) - ow / 2, cy - oh / 2, ow, oh, oh / 2, C_ROW_SEL);
-    text_center(s, 1, 13, cx + S(198), cy - text_h(1, 13) / 2, C_DIM, ol, 0);
-    hit_add(cx + S(198) - bs / 2, cy - bs / 2, bs, bs, A_OUTPUT, 0, HIT_BAR);
+    draw_rrect(s, cx + 3 * st - ow / 2, cy - oh / 2, ow, oh, oh / 2, C_ROW_SEL);
+    text_center(s, 1, 13, cx + 3 * st, cy - text_h(1, 13) / 2, C_DIM, ol, 0);
+    hit_add(cx + 3 * st - bs / 2, cy - bs / 2, bs, bs, A_OUTPUT, 0, HIT_BAR);
 
     /* progress */
     int px0 = cl + S(58), px1 = cr - S(58), py = y0 + S(88);
@@ -927,7 +1038,8 @@ static void draw_bar(surface_t *s)
         draw_rrect(s, px0, py - S(3), MAX(fw, S(6)), S(6), S(3), C_ACCENT);
         draw_circle(s, (float)(px0 + fw), (float)py, (float)S(7), C_TEXT);
     }
-    hit_add(px0 - S(8), py - S(14), bw + S(16), S(28), A_SEEKBAR, 0, HIT_BAR);
+    if (!live_bt()) /* a live Bluetooth stream cannot be seeked */
+        hit_add(px0 - S(8), py - S(14), bw + S(16), S(28), A_SEEKBAR, 0, HIT_BAR);
 
     /* output label + volume */
     int rx = W - S(286);
@@ -1000,6 +1112,16 @@ static void draw_dialog(surface_t *s)
         yes = "Delete";
         danger = 1;
         break;
+    case DLG_BT_FORGET: {
+        const bt_dev_t *d = bt_find(G.dialog_arg);
+        title = "Forget this Bluetooth device?";
+        snprintf(m, sizeof m, "%s will have to be paired again to connect.",
+                 d && d->name[0] ? d->name : G.dialog_arg);
+        msg = m;
+        yes = "Forget";
+        danger = 1;
+        break;
+    }
     case DLG_CLEAR_QUEUE:
         title = "Clear the queue?";
         msg = "Playback stops and all tracks are removed from the queue.";
@@ -1028,6 +1150,11 @@ int ui_bar_top(void)
     return H - S(BAR_H);
 }
 
+int ui_row_h(void)
+{
+    return MAX(1, S(ROW_H));
+}
+
 void ui_render(int full)
 {
     surface_t *s = gfx_surface();
@@ -1037,8 +1164,13 @@ void ui_render(int full)
     H = s->h;
     TH = &themes[CLAMP(G.theme_idx, 0, nthemes - 1)];
     SC = MIN(H / 720.0f, W / 1000.0f);
-    if (SC < 0.45f)
-        SC = 0.45f;
+    if (SC < 0.6f) /* small panels (480x320): keep text and touch targets usable */
+        SC = 0.6f;
+    if (live_bt()) { /* show the phone's track info (AVRCP) */
+        str_copy(G.as.album, sizeof G.as.album, BT.album);
+        G.as.dur = BT.duration_ms / 1000.0;
+        G.as.pos = bt_position_ms() / 1000.0;
+    }
     if (G.dialog)
         full = 1;
     gfx_unclip(s);
