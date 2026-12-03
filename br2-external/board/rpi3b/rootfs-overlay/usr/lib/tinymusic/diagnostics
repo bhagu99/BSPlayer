@@ -1,0 +1,87 @@
+#!/bin/sh
+# Writes a troubleshooting report to the FAT boot partition of the microSD
+# card, so it can be read on any PC: <boot partition>/bsplayer-report.txt
+# Started from the player (Settings -> "Save diagnostics report").
+# The boot partition is mounted read-write only while the file is written.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+OUT=/tmp/bsplayer-report.txt
+MNT=/run/tinymusic/boot
+
+# run a command, but give up after 5 s (there is no timeout(1) here; -9 because
+# the player starts this script with SIGTERM blocked)
+run() {
+	echo
+	echo "### $*"
+	"$@" 2>&1 &
+	p=$!
+	(sleep 5; kill -9 "$p" 2>/dev/null) &
+	k=$!
+	wait "$p" 2>/dev/null
+	kill -9 "$k" 2>/dev/null
+}
+
+show() { # show FILE...
+	for f in "$@"; do
+		[ -e "$f" ] || continue
+		echo
+		echo "### $f"
+		cat "$f" 2>&1
+	done
+}
+
+{
+	echo "BSPlayer / TinyMusicOS diagnostics report"
+	cat /etc/tinymusicos-release 2>/dev/null
+	date
+	run uname -a
+	run uptime
+	show /proc/cmdline
+	run free
+	run df
+	show /proc/mounts
+
+	echo; echo "=================== input / touch ==================="
+	show /proc/bus/input/devices
+	run ls -l /dev/input
+	for u in /sys/bus/usb/devices/*; do
+		[ -f "$u/idVendor" ] || continue
+		echo "usb ${u##*/}: $(cat "$u/idVendor"):$(cat "$u/idProduct") $(cat "$u/manufacturer" 2>/dev/null) $(cat "$u/product" 2>/dev/null)"
+	done
+
+	echo; echo "=================== Bluetooth ==================="
+	run ls -l /sys/class/bluetooth
+	run ps
+	run lsmod
+	show /tmp/log/bluetoothd.log /tmp/log/bluealsa.log
+	run bluetoothctl show
+	run bluetoothctl devices
+	run dbus-send --system --print-reply --dest=org.bluez / org.freedesktop.DBus.ObjectManager.GetManagedObjects
+	run dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
+	run ls -la /data/bluetooth
+
+	echo; echo "=================== display / audio ==================="
+	run ls -l /dev/dri /dev/snd
+	show /proc/asound/cards /sys/class/graphics/fb0/name /sys/class/graphics/fb1/name
+	for c in /sys/class/drm/card*-*; do
+		[ -f "$c/status" ] && echo "${c##*/}: $(cat "$c/status")"
+	done
+
+	echo; echo "=================== player log ==================="
+	show /tmp/log/tinymusic.log.1 /tmp/log/tinymusic.log /tmp/log/music-partition.log
+
+	echo; echo "=================== kernel log ==================="
+	run dmesg
+} > "$OUT" 2>&1
+
+# copy it to the boot partition (FAT)
+mkdir -p "$MNT"
+if mount -t vfat -o rw,noatime,sync /dev/mmcblk0p1 "$MNT" 2>/dev/null; then
+	cp "$OUT" "$MNT/bsplayer-report.txt"
+	sync
+	umount "$MNT"
+	echo "<5>tinymusicos: diagnostics written to the boot partition" > /dev/kmsg
+	exit 0
+fi
+echo "<4>tinymusicos: diagnostics: boot partition not writable (report in $OUT)" > /dev/kmsg
+exit 1

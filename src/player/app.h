@@ -58,7 +58,7 @@ typedef struct {
 enum { DIRTY_BAR = 1, DIRTY_FULL = 2 };
 
 /* settings list layout: outputs first, then these */
-enum { SET_ARROWS, SET_TOUCH, SET_RESCAN, SET_REBOOT, SET_SHUTDOWN, SET_FIXED_COUNT };
+enum { SET_ARROWS, SET_TOUCH, SET_RESCAN, SET_DIAG, SET_REBOOT, SET_SHUTDOWN, SET_FIXED_COUNT };
 
 typedef struct {
     settings_t set;

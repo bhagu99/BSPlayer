@@ -494,6 +494,10 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
     case SET_RESCAN:
         row_text(s, x, y, w, h, "Rescan music library", NULL, "F5", 0, sel, C_TEXT);
         break;
+    case SET_DIAG:
+        row_text(s, x, y, w, h, "Save diagnostics report", NULL, "bsplayer-report.txt on the SD card", 0, sel,
+                 C_TEXT);
+        break;
     case SET_REBOOT:
         row_text(s, x, y, w, h, "Restart", NULL, NULL, 0, sel, C_TEXT);
         break;

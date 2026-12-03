@@ -12,6 +12,9 @@ if pidof tinymusic >/dev/null 2>&1; then
 	done
 fi
 
+# Bluetooth keeps its pairing keys on /data: stop it before /data is released
+killall -TERM bluealsa bluetoothd 2>/dev/null
+
 sync
 for m in $(awk '$2 ~ "^/media/" { print $2 }' /proc/mounts); do
 	umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null

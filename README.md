@@ -94,8 +94,14 @@ Open **Bluetooth** (key 7) in the menu.
 * Pairing is only accepted while BSPlayer is visible, or for a device you started pairing from
   the menu. Pairings are stored on the settings partition and survive reboots.
 * The Bluetooth menu shows whether the **pairing agent** and the **audio receiver** are ready. If
-  either says "not ready", pairing or phone audio will fail: restart the Pi and check
-  `/tmp/log/tinymusic.log` and `/tmp/log/bluealsa.log` on the serial console.
+  either says "not ready", pairing or phone audio will fail: see *Troubleshooting* below.
+
+### Troubleshooting: diagnostics report
+*Settings* -> **Save diagnostics report** writes `bsplayer-report.txt` to the SD card's boot
+partition (the one Windows/macOS shows when you put the card in a PC). Wait about 15 seconds,
+shut down from *Settings*, then open the file on a PC. It contains the detected input and touch
+devices, the USB devices, the Bluetooth state and logs (`bluetoothd`, `bluealsa`), the player
+log and the kernel log; no serial cable needed.
 
 ### Touch screens
 Touch works everywhere: tap a song or folder to play/open it, drag a list to scroll, drag the
@@ -264,8 +270,8 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | OS image builds, size report | **CI** | `image` job, `size-report.txt` |
 | Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |
 | Pi 3B boot, HDMI output, USB storage, keyboard/mouse, audio jack/HDMI, volume | **Tested by the user on a Pi 3B (v1.0)** | checklist below |
-| Bluetooth: phone → Pi streaming, Pi → speakers/headphones, pairing | **Not yet tested**: the player's Bluetooth code compiles in CI, BlueZ cannot run there | Bluetooth menu |
-| Touch: DSI 7", HDMI/USB touch, Waveshare DSI/HDMI, 3.5" SPI | **Not yet tested on hardware** | Touch screens table |
+| Bluetooth: phone → Pi streaming, Pi → speakers/headphones, pairing | **Failed on hardware in v1.2.0/v1.2.1** (bluetoothd blocked the start script, so bluealsa never ran); fixed in v1.2.2, **not yet re-tested** | Bluetooth menu, diagnostics report |
+| Touch: DSI 7", HDMI/USB touch, Waveshare DSI/HDMI, 3.5" SPI | **Waveshare 7" HDMI failed in v1.2.1** (taps used the previous tap's position); fixed in v1.2.2, **not yet re-tested**; others untested | Touch screens table, diagnostics report |
 | Idle RAM, CPU during playback, boot time | **Not yet measured** | checklist below |
 | Power-loss recovery | **By design** (read-only root, journaled data, atomic writes); not yet tested on hardware | pull the plug 20 times during playback |
 

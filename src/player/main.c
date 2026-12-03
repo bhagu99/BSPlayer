@@ -1045,6 +1045,30 @@ static void power_action(int reboot)
     kill(1, reboot ? SIGTERM : SIGUSR2);
 }
 
+/* troubleshooting report on the boot partition (readable on any PC) */
+static void save_diagnostics(void)
+{
+    char touch[400];
+    int nt = input_describe(touch, sizeof touch);
+    LOG("diag: %d input devices, %d touch: %s", input_device_count(), nt, touch);
+    LOG("diag: bluetooth enabled=%d available=%d powered=%d visible=%d pairable=%d agent=%d receiver=%d "
+        "devices=%d streaming=%d",
+        bt_enabled(), BT.available, BT.powered, BT.discoverable, BT.pairable, BT.agent_ok, BT.receiver_ok, BT.ndev,
+        BT.streaming);
+    for (int i = 0; i < BT.ndev; i++)
+        LOG("diag: bt %s '%s' icon=%s paired=%d trusted=%d connected=%d sink=%d source=%d", BT.dev[i].addr,
+            BT.dev[i].name, BT.dev[i].icon, BT.dev[i].paired, BT.dev[i].trusted, BT.dev[i].connected,
+            BT.dev[i].audio_sink, BT.dev[i].audio_source);
+    if (!G.appliance) {
+        toast("Diagnostics report: only on the appliance");
+        return;
+    }
+    if (system("/usr/lib/tinymusic/diagnostics >/dev/null 2>&1 &") != 0)
+        toast("Could not start the diagnostics report");
+    else
+        toast("Writing bsplayer-report.txt to the SD card (boot partition), wait 15 s");
+}
+
 static void open_dialog(int d, const char *arg)
 {
     G.dialog = d;
@@ -1226,6 +1250,7 @@ static void activate(void)
                 toast("Touch orientation: %s", touch_orient_names[G.set.touch_orient]);
                 break;
             case SET_RESCAN: rescan(); break;
+            case SET_DIAG: save_diagnostics(); break;
             case SET_REBOOT: open_dialog(DLG_REBOOT, NULL); break;
             case SET_SHUTDOWN: open_dialog(DLG_SHUTDOWN, NULL); break;
             }
@@ -1761,6 +1786,7 @@ static int periodic(void)
     int64_t now = now_ms();
     int busy = lib_busy();
     static int64_t last_bt_tick;
+    input_tick();
     if (G.bt_ok && now - last_bt_tick >= 1000) {
         last_bt_tick = now;
         bt_tick();

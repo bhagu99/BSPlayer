@@ -15,7 +15,9 @@ for d in /usr/libexec/bluetooth/bluetoothd /usr/lib/bluetooth/bluetoothd /usr/sb
 done
 [ -n "$BTD" ] || { log "bluetoothd not installed"; exit 0; }
 
-# the controller is attached by the kernel (serdev + hci_uart); wait for it
+# the controller is attached by the kernel (serdev + hci_uart); the modules
+# are normally loaded by the coldplug in rcS, this makes sure of it
+modprobe -q hci_uart 2>/dev/null
 i=0
 while [ ! -e /sys/class/bluetooth/hci0 ] && [ $i -lt 100 ]; do
 	usleep 100000
@@ -26,7 +28,16 @@ if [ ! -e /sys/class/bluetooth/hci0 ]; then
 	exit 0
 fi
 
-"$BTD"            # daemonizes itself
+# bluetoothd (BlueZ 5) never forks: run it in the background and restart it
+# if it ever exits. -n -d: debug messages also go to the log file (RAM).
+(
+	while true; do
+		echo "$(date) starting $BTD" >> /tmp/log/bluetoothd.log
+		"$BTD" -n -d >> /tmp/log/bluetoothd.log 2>&1
+		log "bluetoothd exited ($?), restarting"
+		sleep 2
+	done
+) &
 i=0
 while ! dbus-send --system --print-reply --dest=org.freedesktop.DBus / \
 	org.freedesktop.DBus.GetNameOwner string:org.bluez >/dev/null 2>&1 && [ $i -lt 50 ]; do

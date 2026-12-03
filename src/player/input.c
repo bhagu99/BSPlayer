@@ -28,12 +28,17 @@ typedef struct {
     int absx, absy, abs_dirty;
     int slot, mt_down, mt_pending; /* mt_pending: -1 none, 0 up, 1 down */
     int rdx, rdy;
+    /* button changes of the current frame: delivered at SYN_REPORT, after the
+     * position (touch drivers send BTN_TOUCH before ABS_X/ABS_Y) */
+    int nbtn, btn_code[4], btn_val[4];
 } dev_t_;
 
 static dev_t_ devs[MAX_DEV];
 static int ndev;
 static int ino_fd = -1;
+static int input_wd = -1; /* watch on /dev/input (it may appear later) */
 static int grab_mode;
+static int64_t rescan_at;
 
 static void dev_open(const char *name)
 {
@@ -98,14 +103,8 @@ static void dev_close(int i)
     devs[i] = devs[--ndev];
 }
 
-int input_init(int grab)
+static void scan_dir(void)
 {
-    grab_mode = grab;
-    ino_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-    if (ino_fd >= 0 && inotify_add_watch(ino_fd, "/dev/input", IN_CREATE | IN_ATTRIB) < 0) {
-        close(ino_fd);
-        ino_fd = -1;
-    }
     DIR *d = opendir("/dev/input");
     if (d) {
         struct dirent *de;
@@ -113,7 +112,39 @@ int input_init(int grab)
             dev_open(de->d_name);
         closedir(d);
     }
+}
+
+/* /dev/input only exists once the first input device is there (a USB touch
+ * screen may enumerate after the player started): watch /dev until then */
+static void watch_input_dir(void)
+{
+    if (ino_fd < 0 || input_wd >= 0)
+        return;
+    input_wd = inotify_add_watch(ino_fd, "/dev/input", IN_CREATE | IN_ATTRIB);
+    if (input_wd >= 0)
+        scan_dir();
+}
+
+int input_init(int grab)
+{
+    grab_mode = grab;
+    ino_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (ino_fd >= 0)
+        inotify_add_watch(ino_fd, "/dev", IN_CREATE);
+    watch_input_dir();
+    scan_dir();
     return 0;
+}
+
+void input_tick(void)
+{
+    /* safety net for missed hotplug events */
+    int64_t now = now_ms();
+    if (now < rescan_at)
+        return;
+    rescan_at = now + 3000;
+    watch_input_dir();
+    scan_dir();
 }
 
 int input_device_count(void)
@@ -193,11 +224,12 @@ static void read_dev(int i, input_cb cb, void *ud)
                     o.code = e->code == BTN_TOUCH ? BTN_LEFT : e->code;
                     o.value = e->value ? 1 : 0;
                     o.touch = d->touch;
-                    if (d->abs_dirty) { /* deliver the position first */
-                        in_event_t a = { .type = IE_ABS, .ax = d->absx, .ay = d->absy, .touch = d->touch };
-                        cb(&a, ud);
-                        d->abs_dirty = 0;
+                    if (d->nbtn < 4) { /* delivered with the frame, see SYN_REPORT */
+                        d->btn_code[d->nbtn] = o.code;
+                        d->btn_val[d->nbtn] = o.value;
+                        d->nbtn++;
                     }
+                    continue;
                 } else {
                     o.type = IE_KEY;
                     o.code = e->code;
@@ -248,6 +280,12 @@ static void read_dev(int i, input_cb cb, void *ud)
                     d->abs_dirty = 0;
                     cb(&o, ud);
                 }
+                for (int b = 0; b < d->nbtn; b++) {
+                    in_event_t be = { .type = IE_BUTTON, .code = d->btn_code[b], .value = d->btn_val[b],
+                                      .touch = d->touch };
+                    cb(&be, ud);
+                }
+                d->nbtn = 0;
                 if (d->mt_pending >= 0 && d->mt_pending != d->mt_down) {
                     in_event_t b = { .type = IE_BUTTON, .code = BTN_LEFT, .value = d->mt_pending,
                                      .touch = 1 };
@@ -271,8 +309,10 @@ void input_dispatch(const struct pollfd *pfd, int n, input_cb cb, void *ud)
             while ((r = read(ino_fd, buf, sizeof buf)) > 0) {
                 for (char *p = buf; p < buf + r;) {
                     struct inotify_event *ie = (struct inotify_event *)p;
-                    if (ie->len)
+                    if (ie->wd == input_wd && ie->len)
                         dev_open(ie->name);
+                    else if (ie->len && !strcmp(ie->name, "input"))
+                        watch_input_dir();
                     p += sizeof *ie + ie->len;
                 }
             }
