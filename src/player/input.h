@@ -3,6 +3,7 @@
 #define TM_INPUT_H
 
 #include <poll.h>
+#include <stddef.h>
 
 enum { IE_KEY, IE_MOVE, IE_BUTTON, IE_WHEEL, IE_ABS };
 
@@ -22,5 +23,7 @@ int input_init(int grab);
 int input_pollfds(struct pollfd *pfd, int max);
 void input_dispatch(const struct pollfd *pfd, int n, input_cb cb, void *ud);
 int input_device_count(void);
+/* describes the detected touch screens (for the Settings screen); returns how many */
+int input_describe(char *buf, size_t n);
 
 #endif

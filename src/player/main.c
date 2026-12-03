@@ -1016,6 +1016,15 @@ static void handle_bt(void)
         bt_stream_start();
     if (ev & BTEV_STREAM_STOP)
         bt_stream_stop();
+    if (ev & BTEV_PROMPT) { /* pairing code / confirmation on screen */
+        if (BT.prompt.kind != BT_PROMPT_NONE) {
+            G.dialog = DLG_BT_PAIR;
+            if (gfx_ready() == 0)
+                LOG("main: Bluetooth pairing request but no display: code %s", BT.prompt.code);
+        } else if (G.dialog == DLG_BT_PAIR) {
+            G.dialog = DLG_NONE;
+        }
+    }
     G.dirty |= DIRTY_FULL;
 }
 
@@ -1043,6 +1052,14 @@ static void open_dialog(int d, const char *arg)
     G.dirty |= DIRTY_FULL;
 }
 
+static void dialog_cancel(void)
+{
+    if (G.dialog == DLG_BT_PAIR)
+        bt_prompt_answer(BT.prompt.kind == BT_PROMPT_SHOW); /* Hide keeps a shown code valid */
+    G.dialog = DLG_NONE;
+    G.dirty |= DIRTY_FULL;
+}
+
 static void dialog_confirm(void)
 {
     int d = G.dialog;
@@ -1061,6 +1078,12 @@ static void dialog_confirm(void)
     }
     case DLG_BT_FORGET:
         bt_remove(G.dialog_arg);
+        break;
+    case DLG_BT_RESET:
+        bt_forget_all();
+        break;
+    case DLG_BT_PAIR:
+        bt_prompt_answer(1);
         break;
     case DLG_CLEAR_QUEUE:
         audio_stop();
@@ -1304,10 +1327,8 @@ static void on_key(int code, int val)
             return;
         if (code == KEY_ENTER || code == KEY_KPENTER || code == KEY_Y)
             dialog_confirm();
-        else if (code == KEY_ESC || code == KEY_N || code == KEY_BACKSPACE) {
-            G.dialog = DLG_NONE;
-            G.dirty |= DIRTY_FULL;
-        }
+        else if (code == KEY_ESC || code == KEY_N || code == KEY_BACKSPACE)
+            dialog_cancel();
         return;
     }
     /* Equalizer view: the arrows edit the sliders (Shift+arrows still seek) */
@@ -1545,6 +1566,13 @@ static void mouse_down(void)
     case A_BT_POWER: bt_set_powered(!BT.powered); break;
     case A_BT_VISIBLE: bt_set_visible(!BT.discoverable); break;
     case A_BT_SCAN: bt_scan(!BT.discovering); break;
+    case A_BT_FORGET:
+        if (h.arg >= 0 && h.arg < G.bt_n) {
+            G.lists[V_BT].sel = h.arg;
+            open_dialog(DLG_BT_FORGET, BT.dev[G.bt_order[h.arg]].addr);
+        }
+        break;
+    case A_BT_RESET: open_dialog(DLG_BT_RESET, NULL); break;
     case A_EQ_TOGGLE: eq_toggle(); break;
     case A_EQ_PRESET: eq_select_preset(h.arg); break;
     case A_EQ_BAND:
@@ -1556,8 +1584,7 @@ static void mouse_down(void)
         break;
     case A_DLG_YES: dialog_confirm(); break;
     case A_DLG_NO:
-        G.dialog = DLG_NONE;
-        G.dirty |= DIRTY_FULL;
+        dialog_cancel();
         break;
     }
 }

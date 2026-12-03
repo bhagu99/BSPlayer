@@ -19,6 +19,7 @@
 typedef struct {
     int fd;
     char name[32];
+    char label[64]; /* device name reported by the driver */
     int is_abs;
     int touch;   /* touch screen (vs. graphics tablet/absolute mouse) */
     int mt;      /* only multi-touch axes: track slot 0 */
@@ -85,6 +86,7 @@ static void dev_open(const char *name)
         ioctl(fd, EVIOCGRAB, 1);
     char dname[128] = "?";
     ioctl(fd, EVIOCGNAME(sizeof dname), dname);
+    str_copy(d->label, sizeof d->label, dname);
     LOG("input: %s '%s'%s", path, dname,
         d->touch ? " (touch screen)" : d->is_abs ? " (absolute pointer)" : "");
 }
@@ -117,6 +119,26 @@ int input_init(int grab)
 int input_device_count(void)
 {
     return ndev;
+}
+
+int input_describe(char *buf, size_t n)
+{
+    int touch = 0, abs_ptr = 0;
+    buf[0] = 0;
+    for (int i = 0; i < ndev; i++) {
+        if (!devs[i].is_abs)
+            continue;
+        if (devs[i].touch)
+            touch++;
+        else
+            abs_ptr++;
+        size_t l = strlen(buf);
+        snprintf(buf + l, n - l, "%s%s%s", l ? ", " : "", devs[i].label,
+                 devs[i].touch ? "" : " (absolute pointer)");
+    }
+    if (!touch && !abs_ptr)
+        snprintf(buf, n, "no touch screen detected");
+    return touch;
 }
 
 int input_pollfds(struct pollfd *pfd, int max)

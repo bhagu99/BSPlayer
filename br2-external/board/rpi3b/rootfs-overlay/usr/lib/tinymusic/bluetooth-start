@@ -34,10 +34,21 @@ while ! dbus-send --system --print-reply --dest=org.freedesktop.DBus / \
 	i=$((i + 1))
 done
 
+# bluealsa provides the A2DP endpoints: without it phones do not see a
+# speaker. Keep it running (restart if it ever exits).
 for b in /usr/bin/bluealsad /usr/bin/bluealsa; do
-	if [ -x "$b" ]; then
-		"$b" -p a2dp-source -p a2dp-sink >/tmp/log/bluealsa.log 2>&1 &
-		break
-	fi
+	[ -x "$b" ] && BA=$b && break
 done
+if [ -n "$BA" ]; then
+	(
+		while true; do
+			echo "$(date) starting $BA" >> /tmp/log/bluealsa.log
+			"$BA" -p a2dp-source -p a2dp-sink >> /tmp/log/bluealsa.log 2>&1
+			log "bluealsa exited ($?), restarting"
+			sleep 2
+		done
+	) &
+else
+	log "bluealsa not installed: Bluetooth audio unavailable"
+fi
 log "Bluetooth started"

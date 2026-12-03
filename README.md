@@ -75,7 +75,9 @@ cards and apply each theme instantly.
 Open **Bluetooth** (key 7) in the menu.
 
 * **Play from your phone (Bluetooth speaker mode):** tap *Make visible to phones*, then pick
-  **BSPlayer** in your phone's Bluetooth settings. It stays visible for 3 minutes. When the phone
+  **BSPlayer** in your phone's Bluetooth settings. It stays visible for 3 minutes. BSPlayer shows a
+  6-digit pairing code: check that the phone shows the same code and confirm on both (Enter or
+  *Pair* on BSPlayer). When the phone
   starts playing, BSPlayer switches to it automatically and shows the track from the phone.
   Space, ←/→ and the on-screen buttons pause and skip on the phone. Volume, equalizer and the
   chosen output (3.5 mm/HDMI) apply. Your library resumes from where it was when you press Space
@@ -84,9 +86,16 @@ Open **Bluetooth** (key 7) in the menu.
   *Find speakers & headphones*, then select them in the list. BSPlayer pairs, connects and plays
   through them. Next time they reconnect automatically, and buttons on the headphones control
   playback. If they disconnect, sound returns to the default output.
-* Enter/tap on a device: pair / connect / disconnect. Del: forget it.
+* Enter/tap on a device: pair / connect / disconnect.
+* **Forget a device** (reset its pairing): tap the red *Forget* button on its row, or select it
+  and press Del. **Forget all devices** (top of the Bluetooth menu) removes every pairing at once.
+  Then also remove BSPlayer from the phone's own Bluetooth list before pairing again: a phone that
+  still remembers the old pairing usually fails with "authentication error".
 * Pairing is only accepted while BSPlayer is visible, or for a device you started pairing from
   the menu. Pairings are stored on the settings partition and survive reboots.
+* The Bluetooth menu shows whether the **pairing agent** and the **audio receiver** are ready. If
+  either says "not ready", pairing or phone audio will fail: restart the Pi and check
+  `/tmp/log/tinymusic.log` and `/tmp/log/bluealsa.log` on the serial console.
 
 ### Touch screens
 Touch works everywhere: tap a song or folder to play/open it, drag a list to scroll, drag the
@@ -95,13 +104,16 @@ progress, volume and equalizer sliders. The layout adapts down to 480×320.
 | Screen | What to do |
 |---|---|
 | Official Raspberry Pi 7" touch display (DSI) | Nothing: detected automatically |
-| HDMI touch monitors, Waveshare 5" / 7" / 10.1" **HDMI** LCDs (touch over USB) | Nothing. If the picture is wrong, add e.g. `video=HDMI-A-1:1024x600@60` to `cmdline.txt` |
-| Waveshare 5" / 7" / 10.1" **DSI** LCDs | Uncomment the matching `dtoverlay=vc4-kms-dsi-waveshare-panel,...` line in `config.txt` |
+| HDMI touch monitors, Waveshare 5" / 7" / 10.1" **HDMI** LCDs | Connect the screen's **Touch** micro-USB port to a Pi USB port (touch does not go over HDMI). If the picture is wrong, add e.g. `video=HDMI-A-1:1024x600@60` to `cmdline.txt` |
+| Waveshare 7" DSI LCD **(C)** 1024×600 / 10.1" DSI LCD (C) | Uncomment `dtoverlay=vc4-kms-dsi-waveshare-panel,7_0_inchC` (or `10_1_inch`) in `config.txt` |
+| Waveshare 5" / 7" DSI LCD 800×480 (no "C") | Works like the official display; if not detected, uncomment `dtoverlay=vc4-kms-dsi-7inch` |
 | 3.5" SPI LCDs on the GPIO header (ILI9486 + XPT2046, e.g. Waveshare 3.5" (A), PiScreen) | Uncomment `dtoverlay=piscreen,...` in `config.txt` |
 
 `config.txt` is on the boot partition: open the SD card on any PC. All Raspberry Pi overlays are on
 the card, so other screens can be enabled the same way (copy a vendor `.dtbo` into `overlays/` if
-needed). If touches land in the wrong place, change **Settings → Touch orientation**
+needed). *Settings* shows which touch device was found ("Touch: …"); "no touch screen detected" means
+the touch cable/overlay is missing, not a calibration problem.
+If touches land in the wrong place, change **Settings → Touch orientation**
 (normal, rotated 90/180/270°, mirrored or swapped).
 
 ### Themes

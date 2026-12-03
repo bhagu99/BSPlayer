@@ -35,15 +35,23 @@ dtoverlay=disable-wifi
 # ---------------------------------------------------------------------------
 # Touch screens: uncomment the line for your screen (remove the leading #)
 # ---------------------------------------------------------------------------
-# HDMI touch monitors and Waveshare 5" / 7" / 10.1" HDMI LCDs (touch over USB):
-#   nothing to set. If the picture is wrong, add a mode to cmdline.txt, e.g.
+# HDMI touch monitors and Waveshare 5" / 7" / 10.1" HDMI LCDs:
+#   nothing to set, BUT the touch needs its own USB cable: connect the
+#   screen's "Touch" micro-USB port to one of the Pi's USB ports.
+#   If the picture is wrong, add a mode to cmdline.txt, e.g.
 #   video=HDMI-A-1:800x480@60 (5")  video=HDMI-A-1:1024x600@60 (7")
 #   video=HDMI-A-1:1280x800@60 (10.1")
 #
-# Waveshare DSI LCDs (ribbon cable to the DSI port) - pick your size:
-#dtoverlay=vc4-kms-dsi-waveshare-panel,5_0_inch
+# Waveshare DSI LCDs (ribbon cable to the DSI port) - pick YOUR model:
+#   7" DSI LCD (C), 1024x600:
 #dtoverlay=vc4-kms-dsi-waveshare-panel,7_0_inchC
+#   10.1" DSI LCD (C), 1280x800:
 #dtoverlay=vc4-kms-dsi-waveshare-panel,10_1_inch
+#   5" DSI LCD and 7" DSI LCD (800x480, no "(C)"): compatible with the
+#   official display; if not detected automatically, use:
+#dtoverlay=vc4-kms-dsi-7inch
+#   Touch on a DSI panel inverted/swapped? add ,invx / ,invy / ,swapxy
+#   after the size, e.g. dtoverlay=vc4-kms-dsi-waveshare-panel,7_0_inchC,invx
 #
 # 3.5" SPI screens on the GPIO header (ILI9486 + XPT2046/ADS7846 touch,
 # e.g. Waveshare 3.5" (A), PiScreen). Rotate with rotate=0/90/180/270:

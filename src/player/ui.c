@@ -5,6 +5,7 @@
  * hit rectangle while it is drawn, so mouse handling always matches what is
  * on screen. */
 #include "app.h"
+#include "input.h"
 #include "util.h"
 
 #include <math.h>
@@ -333,9 +334,11 @@ static void draw_list(surface_t *s, int view, int n, int x, int y, int w, int h,
         int sel = i == l->sel;
         if (sel)
             draw_rrect(s, x, ry + S(2), w - S(16), rh - S(4), S(10), C_ROW_SEL);
-        fn(s, i, x + S(14), ry, w - S(44), rh, sel);
+        /* row area first: buttons drawn inside a row (e.g. Forget) register later
+         * and therefore win the hit test */
         int hh = MIN(rh, y + h - ry);
         hit_add(x, ry, w - S(16), hh, A_LIST, i, HIT_CONTENT);
+        fn(s, i, x + S(14), ry, w - S(44), rh, sel);
     }
     gfx_unclip(s);
     if (n > vis) {
@@ -535,14 +538,36 @@ static void row_bt(surface_t *s, int i, int x, int y, int w, int h, int sel)
         snprintf(right, sizeof right, "working\xE2\x80\xA6");
     else
         snprintf(right, sizeof right, "%s", d->connected ? "Disconnect" : d->paired ? "Connect" : "Pair");
-    row_text(s, x, y, w, h, d->name[0] ? d->name : d->addr, sub, right, d->connected, sel, C_TEXT);
+    int fw = 0;
+    if (d->paired || d->connected) { /* "Forget" button at the end of the row */
+        const char *fl = "Forget";
+        fw = text_w(1, 14, fl) + S(28);
+        int fh = MIN(S(34), h - S(10)), fx = x + w - fw + S(24), fy = y + (h - fh) / 2;
+        draw_rrect(s, fx - 1, fy - 1, fw + 2, fh + 2, fh / 2 + 1, C_DANGER);
+        draw_rrect(s, fx, fy, fw, fh, fh / 2, sel ? C_ROW_SEL : C_BG);
+        text_center(s, 1, 14, fx + fw / 2, fy + (fh - text_h(1, 14)) / 2, C_DANGER, fl, 0);
+        hit_add(fx, fy, fw, fh, A_BT_FORGET, i, HIT_CONTENT);
+        fw += S(12);
+    }
+    row_text(s, x, y, w - fw + S(24) - (fw ? S(12) : 0), h, d->name[0] ? d->name : d->addr, sub, right,
+             d->connected, sel, C_TEXT);
 }
 
-static int pill(surface_t *s, int x, int y, const char *label, int on, int action)
+enum { PILL_NORMAL, PILL_ON, PILL_DANGER };
+
+static int pill_w(const char *label)
 {
-    int w = text_w(1, 15, label) + S(32), h = S(40);
-    draw_rrect(s, x, y, w, h, h / 2, on ? C_ACCENT : C_ROW_SEL);
-    text_center(s, 1, 15, x + w / 2, y + (h - text_h(1, 15)) / 2, on ? C_DARK : C_TEXT, label, 0);
+    return text_w(1, 15, label) + S(32);
+}
+
+static int pill(surface_t *s, int x, int y, const char *label, int style, int action)
+{
+    int w = pill_w(label), h = S(40);
+    uint32_t fg = style == PILL_ON ? C_DARK : style == PILL_DANGER ? C_DANGER : C_TEXT;
+    if (style == PILL_DANGER)
+        draw_rrect(s, x - 1, y - 1, w + 2, h + 2, h / 2 + 1, C_DANGER);
+    draw_rrect(s, x, y, w, h, h / 2, style == PILL_ON ? C_ACCENT : style == PILL_DANGER ? C_BG : C_ROW_SEL);
+    text_center(s, 1, 15, x + w / 2, y + (h - text_h(1, 15)) / 2, fg, label, 0);
     hit_add(x, y, w, h, action, 0, HIT_CONTENT);
     return w;
 }
@@ -558,21 +583,45 @@ static void draw_bt(surface_t *s, int x, int y, int w, int h)
                     w - S(40));
         return;
     }
+    /* toolbar; wraps onto a second row on narrow screens */
+    int paired = 0;
+    for (int i = 0; i < BT.ndev; i++)
+        paired += BT.dev[i].paired || BT.dev[i].trusted;
+    struct {
+        const char *label;
+        int style, action;
+    } btns[4] = {
+        { BT.powered ? "Bluetooth on" : "Bluetooth off", BT.powered ? PILL_ON : PILL_NORMAL, A_BT_POWER },
+        { BT.discoverable ? "Visible to phones" : "Make visible to phones",
+          BT.discoverable ? PILL_ON : PILL_NORMAL, A_BT_VISIBLE },
+        { BT.discovering ? "Searching\xE2\x80\xA6" : "Find speakers & headphones",
+          BT.discovering ? PILL_ON : PILL_NORMAL, A_BT_SCAN },
+        { "Forget all devices", PILL_DANGER, A_BT_RESET },
+    };
+    int nb = paired ? 4 : 3;
     int px = x, py = y + S(2);
-    px += pill(s, px, py, BT.powered ? "Bluetooth on" : "Bluetooth off", BT.powered, A_BT_POWER) + S(12);
-    px += pill(s, px, py, BT.discoverable ? "Visible to phones" : "Make visible to phones", BT.discoverable,
-               A_BT_VISIBLE) + S(12);
-    pill(s, px, py, BT.discovering ? "Searching\xE2\x80\xA6" : "Find speakers & headphones", BT.discovering,
-         A_BT_SCAN);
+    for (int b = 0; b < nb; b++) {
+        int bw = pill_w(btns[b].label);
+        if (px > x && px + bw > x + w) {
+            px = x;
+            py += S(50);
+        }
+        px += pill(s, px, py, btns[b].label, btns[b].style, btns[b].action) + S(12);
+    }
     const char *help = BT.discoverable
                            ? "On your phone, open Bluetooth settings and pick " TM_PLAYER_NAME ". Visible for 3 minutes."
                            : "Phones: tap \xE2\x80\x9CMake visible\xE2\x80\x9D, then pair from the phone.  "
                              "Speakers/headphones: switch them to pairing mode, then tap \xE2\x80\x9C" "Find\xE2\x80\x9D.";
     text(s, 0, 15, x, py + S(52), BT.discoverable ? C_ACCENT : C_FAINT, help, w);
-    int ly = py + S(84);
+    char status[200];
+    snprintf(status, sizeof status, "Pairing agent: %s \xC2\xB7 Audio receiver: %s",
+             BT.agent_ok ? "ready" : "not ready (pairing will fail)",
+             BT.receiver_ok ? "ready" : "not running (phones will not see a speaker)");
+    text(s, 0, 14, x, py + S(76), BT.agent_ok && BT.receiver_ok ? C_FAINT : C_DANGER, status, w);
+    int ly = py + S(104);
     draw_list(s, V_BT, G.bt_n, x, ly, w, y + h - ly, row_bt,
               BT.discovering ? "Searching for devices\xE2\x80\xA6" : "No Bluetooth devices yet",
-              "Enter or tap: pair / connect / disconnect \xC2\xB7 Del: forget a device");
+              "Enter or tap: pair / connect / disconnect \xC2\xB7 Forget button or Del: remove a device");
 }
 
 /* ---------------- views ---------------- */
@@ -713,7 +762,7 @@ static void draw_info(surface_t *s, int x, int y, int w, int h)
 {
     draw_rrect(s, x, y, w, h, S(14), C_PANEL);
     sample_cpu();
-    char l[4][200];
+    char l[5][200];
     long tot = read_meminfo("MemTotal:"), avail = read_meminfo("MemAvailable:");
     char temp[32] = "";
     if (read_small_file("/sys/class/thermal/thermal_zone0/temp", temp, sizeof temp) > 0)
@@ -729,9 +778,13 @@ static void draw_info(surface_t *s, int x, int y, int w, int h)
              (long)up / 3600, ((long)up / 60) % 60);
     snprintf(l[3], sizeof l[3], "Settings storage: %s \xC2\xB7 keys: S shuffle, R repeat, O output, M mute",
              G.data_ok ? "OK" : "unavailable (not saved)");
+    char touch[160];
+    int ntouch = input_describe(touch, sizeof touch);
+    snprintf(l[4], sizeof l[4], "Touch: %s", touch);
     int ly = y + S(16);
-    for (int i = 0; i < 4; i++) {
-        text(s, 0, 16, x + S(20), ly, i == 0 ? C_TEXT : C_DIM, l[i], w - S(40));
+    for (int i = 0; i < 5; i++) {
+        uint32_t c = i == 0 ? C_TEXT : (i == 4 && !ntouch) ? C_FAINT : C_DIM;
+        text(s, 0, 16, x + S(20), ly, c, l[i], w - S(40));
         ly += S(30);
     }
 }
@@ -939,7 +992,7 @@ static void draw_view(surface_t *s, int x, int w, int ch)
         break;
     case V_SETTINGS: {
         draw_header(s, x, w, "Settings", NULL);
-        int ih = S(150);
+        int ih = S(180);
         draw_list(s, V_SETTINGS, list_count(V_SETTINGS), x, ly, w, lh - ih - S(14), row_settings, NULL, NULL);
         draw_info(s, x, ly + lh - ih, w - S(16), ih);
         break;
@@ -1087,13 +1140,33 @@ static void draw_toast(surface_t *s, int x, int w)
 static void draw_dialog(surface_t *s)
 {
     draw_rect(s, 0, 0, W, H, 0xB0000000u);
-    int bw = S(580), bh = S(236);
+    const char *code = G.dialog == DLG_BT_PAIR ? BT.prompt.code : "";
+    int bw = S(580), bh = code[0] ? S(320) : S(236);
     int bx = (W - bw) / 2, by = (H - bh) / 2;
     draw_rrect(s, bx, by, bw, bh, S(18), C_PANEL2);
-    const char *title = "", *msg = "", *yes = "OK";
+    const char *title = "", *msg = "", *yes = "OK", *no = "Cancel  (Esc)";
     int danger = 0;
     char m[700];
     switch (G.dialog) {
+    case DLG_BT_PAIR:
+        if (BT.prompt.kind == BT_PROMPT_CONFIRM) {
+            title = "Bluetooth pairing";
+            snprintf(m, sizeof m, "Does %s show this code? Confirm on both devices.", BT.prompt.name);
+            yes = "Pair";
+            no = "Reject";
+        } else if (BT.prompt.kind == BT_PROMPT_AUTHORIZE) {
+            title = "Bluetooth pairing";
+            snprintf(m, sizeof m, "%s wants to pair with " TM_PLAYER_NAME ". Allow it?", BT.prompt.name);
+            yes = "Allow";
+            no = "Reject";
+        } else {
+            title = "Bluetooth pairing code";
+            snprintf(m, sizeof m, "Type this code on %s:", BT.prompt.name);
+            yes = "OK";
+            no = "Hide";
+        }
+        msg = m;
+        break;
     case DLG_SHUTDOWN:
         title = "Shut down?";
         msg = "Playback position is saved. Unplug power when the green LED stops blinking.";
@@ -1115,13 +1188,20 @@ static void draw_dialog(surface_t *s)
     case DLG_BT_FORGET: {
         const bt_dev_t *d = bt_find(G.dialog_arg);
         title = "Forget this Bluetooth device?";
-        snprintf(m, sizeof m, "%s will have to be paired again to connect.",
-                 d && d->name[0] ? d->name : G.dialog_arg);
+        snprintf(m, sizeof m, "%s is unpaired. To pair again, also remove " TM_PLAYER_NAME
+                 " from its Bluetooth list.", d && d->name[0] ? d->name : G.dialog_arg);
         msg = m;
         yes = "Forget";
         danger = 1;
         break;
     }
+    case DLG_BT_RESET:
+        title = "Forget all Bluetooth devices?";
+        msg = "Every paired phone, speaker and headphone is removed. Also remove " TM_PLAYER_NAME
+              " from your phone's Bluetooth list before pairing again.";
+        yes = "Forget all";
+        danger = 1;
+        break;
     case DLG_CLEAR_QUEUE:
         title = "Clear the queue?";
         msg = "Playback stops and all tracks are removed from the queue.";
@@ -1131,10 +1211,19 @@ static void draw_dialog(surface_t *s)
     }
     text(s, 1, 28, bx + S(32), by + S(28), C_TEXT, title, bw - S(64));
     text(s, 0, 17, bx + S(32), by + S(82), C_DIM, msg, bw - S(64));
+    if (code[0]) { /* the pairing code, large: compare it with the phone */
+        char spaced[32];
+        size_t n = strlen(code);
+        if (n == 6)
+            snprintf(spaced, sizeof spaced, "%.3s %.3s", code, code + 3);
+        else
+            str_copy(spaced, sizeof spaced, code);
+        text_center(s, 1, 56, bx + bw / 2, by + S(118), C_ACCENT, spaced, bw - S(40));
+    }
     int btw = S(200), bth = S(54), bty = by + bh - bth - S(28);
     int nx = bx + bw - S(32) - btw * 2 - S(16), yx = bx + bw - S(32) - btw;
     draw_rrect(s, nx, bty, btw, bth, S(12), C_ROW_SEL);
-    text_center(s, 0, 19, nx + btw / 2, bty + (bth - text_h(0, 19)) / 2, C_TEXT, "Cancel  (Esc)", btw);
+    text_center(s, 0, 19, nx + btw / 2, bty + (bth - text_h(0, 19)) / 2, C_TEXT, no, btw);
     draw_rrect(s, yx, bty, btw, bth, S(12), danger ? C_DANGER : C_ACCENT);
     text_center(s, 1, 19, yx + btw / 2, bty + (bth - text_h(1, 19)) / 2, C_DARK, yes, btw);
     /* hit testing walks the list backwards: the catcher must come first */

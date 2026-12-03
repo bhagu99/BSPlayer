@@ -26,8 +26,26 @@ typedef struct {
     int busy;         /* pairing / connecting in progress */
 } bt_dev_t;
 
+/* a pairing request that needs the user (shown as a dialog) */
+enum {
+    BT_PROMPT_NONE,
+    BT_PROMPT_CONFIRM,   /* "does this 6-digit code match the phone?" Yes/No */
+    BT_PROMPT_AUTHORIZE, /* "allow <device> to pair?" Yes/No */
+    BT_PROMPT_SHOW,      /* "type <code> on <device>" (information only) */
+};
+
+typedef struct {
+    int kind;
+    char addr[18];
+    char name[96];
+    char code[16];
+} bt_prompt_t;
+
 typedef struct {
     int available; /* bluetoothd running with an adapter */
+    int agent_ok;    /* our pairing agent is registered with BlueZ */
+    int receiver_ok; /* bluez-alsa (A2DP sink/source) is running */
+    bt_prompt_t prompt;
     char adapter[64];
     int powered, discoverable, discovering, pairable;
     bt_dev_t dev[BT_MAX_DEV];
@@ -53,7 +71,11 @@ enum {
     BTEV_TRACK = 8,        /* AVRCP track info changed */
     BTEV_SINK_CHANGED = 16, /* a speaker/headphone connected or disconnected */
     BTEV_MESSAGE = 32,     /* bt_take_message() has text for the user */
+    BTEV_PROMPT = 64,      /* BT.prompt appeared or went away */
 };
+
+/* answers the current BT_PROMPT_CONFIRM/AUTHORIZE (or dismisses a SHOW) */
+void bt_prompt_answer(int accept);
 
 int bt_init(const char *alias);
 int bt_fd(void);
@@ -68,6 +90,7 @@ void bt_scan(int on);        /* look for speakers/headphones for ~25 s */
 void bt_activate(const char *addr); /* pair+connect / connect / disconnect */
 void bt_connect(const char *addr);
 void bt_remove(const char *addr);   /* forget (unpair) */
+int bt_forget_all(void);            /* forget every paired device; returns how many */
 void bt_player(const char *method); /* AVRCP: Play, Pause, Next, Previous, Stop */
 int bt_position_ms(void);           /* extrapolated playback position */
 const bt_dev_t *bt_find(const char *addr);

@@ -24,7 +24,9 @@ void bt_scan(int on) { (void)on; }
 void bt_activate(const char *addr) { (void)addr; }
 void bt_connect(const char *addr) { (void)addr; }
 void bt_remove(const char *addr) { (void)addr; }
+int bt_forget_all(void) { return 0; }
 void bt_player(const char *method) { (void)method; }
+void bt_prompt_answer(int accept) { (void)accept; }
 int bt_position_ms(void) { return 0; }
 const bt_dev_t *bt_find(const char *addr) { (void)addr; return NULL; }
 int bt_enabled(void) { return 0; }
@@ -58,6 +60,12 @@ static char alias_name[64] = "BSPlayer";
 static transport_t tr[8];
 static int ntr;
 static int64_t scan_until, stream_stop_at, allow_pair_until;
+static int bluez_up, alias_set;
+static int64_t agent_retry_at, receiver_check_at;
+static DBusMessage *prompt_msg; /* agent request waiting for the user's answer */
+
+static void set_alias(void);
+static void prompt_clear(void);
 
 static void msg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void msg(const char *fmt, ...)
@@ -250,6 +258,9 @@ static void device_prop(void *ctx, const char *k, DBusMessageIter *v)
     }
     if (d->audio_sink && d->connected != was_connected)
         events |= BTEV_SINK_CHANGED;
+    if (d->paired && !was_paired && BT.prompt.kind != BT_PROMPT_NONE &&
+        !strcasecmp(BT.prompt.addr, d->addr))
+        prompt_clear(); /* pairing completed */
     if (d->paired && !was_paired && !d->trusted) {
         /* trust newly paired devices so they can reconnect on their own */
         DBusMessage *m = dbus_message_new_method_call(BLUEZ, d->path, IF_PROPS, "Set");
@@ -361,6 +372,10 @@ static void object_ifaces(const char *path, DBusMessageIter *ifaces)
             if (!strcmp(BT.adapter, path)) {
                 BT.available = 1;
                 each_prop(&e, adapter_prop, NULL);
+                if (!alias_set) {
+                    alias_set = 1;
+                    set_alias();
+                }
             }
         } else if (!strcmp(ifn, IF_DEVICE)) {
             bt_dev_t *d = dev_by_path(path, 1);
@@ -590,6 +605,29 @@ void bt_remove(const char *addr)
     call(m, 10000, NULL, NULL);
 }
 
+int bt_forget_all(void)
+{
+    if (!C || !BT.adapter[0])
+        return 0;
+    int n = 0;
+    for (int i = 0; i < BT.ndev; i++) {
+        bt_dev_t *d = &BT.dev[i];
+        if (!d->paired && !d->trusted)
+            continue;
+        DBusMessage *m = dbus_message_new_method_call(BLUEZ, BT.adapter, IF_ADAPTER, "RemoveDevice");
+        const char *p = d->path;
+        dbus_message_append_args(m, DBUS_TYPE_OBJECT_PATH, &p, DBUS_TYPE_INVALID);
+        call(m, 10000, NULL, NULL);
+        n++;
+    }
+    if (n)
+        msg("Forgot %d Bluetooth device%s \xE2\x80\x94 also remove " "BSPlayer from your phone's list", n,
+            n == 1 ? "" : "s");
+    else
+        msg("No paired Bluetooth devices");
+    return n;
+}
+
 void bt_set_powered(int on)
 {
     set_bool(BT.adapter, IF_ADAPTER, "Powered", on);
@@ -630,11 +668,58 @@ int bt_position_ms(void)
     return p < 0 ? 0 : p;
 }
 
-/* ---------------- agent (pairing requests) ---------------- */
+/* ---------------- agent (pairing requests) ----------------
+ * Capability "DisplayYesNo": phones show a 6-digit code and so does the
+ * player; the user confirms on both. Requests are only considered while
+ * BSPlayer is visible or for a pairing the user started from the menu. */
 
 static int pairing_allowed(void)
 {
-    return BT.discoverable || now_ms() < allow_pair_until;
+    return BT.discoverable || BT.pairable || now_ms() < allow_pair_until;
+}
+
+static void prompt_clear(void)
+{
+    if (prompt_msg) {
+        dbus_message_unref(prompt_msg);
+        prompt_msg = NULL;
+    }
+    if (BT.prompt.kind != BT_PROMPT_NONE) {
+        memset(&BT.prompt, 0, sizeof BT.prompt);
+        events |= BTEV_PROMPT;
+    }
+}
+
+static void prompt_set(int kind, const char *dpath, const char *code, DBusMessage *wait)
+{
+    prompt_clear();
+    bt_dev_t *d = dpath ? dev_by_path(dpath, 0) : NULL;
+    BT.prompt.kind = kind;
+    if (d)
+        str_copy(BT.prompt.addr, sizeof BT.prompt.addr, d->addr);
+    else if (dpath)
+        addr_from_path(dpath, BT.prompt.addr);
+    str_copy(BT.prompt.name, sizeof BT.prompt.name, d && d->name[0] ? d->name : BT.prompt.addr);
+    str_copy(BT.prompt.code, sizeof BT.prompt.code, code ? code : "");
+    if (wait)
+        prompt_msg = dbus_message_ref(wait);
+    events |= BTEV_PROMPT;
+    LOG("bt: pairing prompt %d for %s code '%s'", kind, BT.prompt.name, BT.prompt.code);
+}
+
+void bt_prompt_answer(int accept)
+{
+    if (prompt_msg) {
+        DBusMessage *r = accept ? dbus_message_new_method_return(prompt_msg)
+                                : dbus_message_new_error(prompt_msg, "org.bluez.Error.Rejected",
+                                                         "Rejected on BSPlayer");
+        dbus_connection_send(C, r, NULL);
+        dbus_message_unref(r);
+        dbus_connection_flush(C);
+        if (accept)
+            allow_pair_until = now_ms() + 30000; /* let the follow-up service requests through */
+    }
+    prompt_clear();
 }
 
 static DBusHandlerResult agent_msg(DBusConnection *c, DBusMessage *m, void *ud)
@@ -644,35 +729,75 @@ static DBusHandlerResult agent_msg(DBusConnection *c, DBusMessage *m, void *ud)
         !dbus_message_has_interface(m, "org.bluez.Agent1"))
         return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
     const char *mem = dbus_message_get_member(m);
+    const char *dpath = NULL;
     DBusMessage *r = NULL;
     int allow = pairing_allowed();
-    if (!strcmp(mem, "RequestPinCode")) {
+    char code[16];
+
+    if (!strcmp(mem, "RequestConfirmation")) {
+        dbus_uint32_t pk = 0;
+        dbus_message_get_args(m, NULL, DBUS_TYPE_OBJECT_PATH, &dpath, DBUS_TYPE_UINT32, &pk, DBUS_TYPE_INVALID);
         if (allow) {
-            const char *pin = "0000";
+            snprintf(code, sizeof code, "%06u", (unsigned)pk);
+            prompt_set(BT_PROMPT_CONFIRM, dpath, code, m); /* answered by bt_prompt_answer() */
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+    } else if (!strcmp(mem, "RequestAuthorization")) {
+        dbus_message_get_args(m, NULL, DBUS_TYPE_OBJECT_PATH, &dpath, DBUS_TYPE_INVALID);
+        if (allow) {
+            prompt_set(BT_PROMPT_AUTHORIZE, dpath, NULL, m);
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+    } else if (!strcmp(mem, "RequestPinCode")) {
+        /* legacy pairing: headsets use 0000; anything else gets a PIN to type */
+        dbus_message_get_args(m, NULL, DBUS_TYPE_OBJECT_PATH, &dpath, DBUS_TYPE_INVALID);
+        bt_dev_t *d = dpath ? dev_by_path(dpath, 0) : NULL;
+        if (allow) {
+            if (d && d->audio_sink && !strstr(d->icon, "phone") && !strstr(d->icon, "computer"))
+                snprintf(code, sizeof code, "0000");
+            else
+                snprintf(code, sizeof code, "%04u", (unsigned)(now_ms() % 9000 + 1000));
+            const char *pin = code;
             r = dbus_message_new_method_return(m);
             dbus_message_append_args(r, DBUS_TYPE_STRING, &pin, DBUS_TYPE_INVALID);
+            if (strcmp(code, "0000"))
+                prompt_set(BT_PROMPT_SHOW, dpath, code, NULL);
         }
-    } else if (!strcmp(mem, "RequestPasskey")) {
+    } else if (!strcmp(mem, "DisplayPinCode")) {
+        const char *pin = NULL;
+        dbus_message_get_args(m, NULL, DBUS_TYPE_OBJECT_PATH, &dpath, DBUS_TYPE_STRING, &pin, DBUS_TYPE_INVALID);
         if (allow) {
-            dbus_uint32_t pk = 0;
+            prompt_set(BT_PROMPT_SHOW, dpath, pin, NULL);
             r = dbus_message_new_method_return(m);
-            dbus_message_append_args(r, DBUS_TYPE_UINT32, &pk, DBUS_TYPE_INVALID);
         }
-    } else if (!strcmp(mem, "RequestConfirmation") || !strcmp(mem, "RequestAuthorization")) {
-        if (allow)
-            r = dbus_message_new_method_return(m);
+    } else if (!strcmp(mem, "DisplayPasskey")) {
+        dbus_uint32_t pk = 0;
+        dbus_uint16_t entered = 0;
+        dbus_message_get_args(m, NULL, DBUS_TYPE_OBJECT_PATH, &dpath, DBUS_TYPE_UINT32, &pk, DBUS_TYPE_UINT16,
+                              &entered, DBUS_TYPE_INVALID);
+        snprintf(code, sizeof code, "%06u", (unsigned)pk);
+        if (BT.prompt.kind != BT_PROMPT_SHOW || strcmp(BT.prompt.code, code))
+            prompt_set(BT_PROMPT_SHOW, dpath, code, NULL);
+        r = dbus_message_new_method_return(m);
+    } else if (!strcmp(mem, "RequestPasskey")) {
+        /* we cannot type a code shown on the other device */
     } else if (!strcmp(mem, "AuthorizeService")) {
-        const char *dpath = NULL;
         dbus_message_get_args(m, NULL, DBUS_TYPE_OBJECT_PATH, &dpath, DBUS_TYPE_INVALID);
         bt_dev_t *d = dpath ? dev_by_path(dpath, 0) : NULL;
         if (allow || (d && (d->paired || d->trusted)))
             r = dbus_message_new_method_return(m);
-    } else { /* Release, Cancel, DisplayPinCode, DisplayPasskey */
+    } else if (!strcmp(mem, "Cancel")) {
+        prompt_clear();
+        r = dbus_message_new_method_return(m);
+    } else { /* Release */
+        BT.agent_ok = 0;
         r = dbus_message_new_method_return(m);
     }
     if (!r) {
-        LOG("bt: rejected %s (not visible / not pairing)", mem);
-        r = dbus_message_new_error(m, "org.bluez.Error.Rejected", "Pairing is not enabled");
+        LOG("bt: rejected %s (BSPlayer not visible and no pairing started)", mem);
+        r = dbus_message_new_error(m, "org.bluez.Error.Rejected", "Make BSPlayer visible first");
+        if (strcmp(mem, "AuthorizeService"))
+            msg("Pairing refused: tap \xE2\x80\x9CMake visible to phones\xE2\x80\x9D on BSPlayer first");
     }
     dbus_connection_send(c, r, NULL);
     dbus_message_unref(r);
@@ -682,26 +807,62 @@ static DBusHandlerResult agent_msg(DBusConnection *c, DBusMessage *m, void *ud)
 
 static const DBusObjectPathVTable agent_vtable = { .message_function = agent_msg };
 
+static void default_agent_done(DBusMessage *r, const char *path)
+{
+    (void)path;
+    const char *e = reply_error(r);
+    if (e)
+        LOG("bt: RequestDefaultAgent failed: %s", e);
+}
+
+static void agent_registered(DBusMessage *r, const char *path)
+{
+    (void)path;
+    const char *e = reply_error(r);
+    if (e && !strstr(e, "AlreadyExists") && !strstr(e, "already")) {
+        LOG("bt: RegisterAgent failed (%s), retrying", e);
+        BT.agent_ok = 0;
+        agent_retry_at = now_ms() + 2000;
+    } else {
+        LOG("bt: pairing agent registered");
+        BT.agent_ok = 1;
+        const char *p = AGENT_PATH;
+        DBusMessage *m =
+            dbus_message_new_method_call(BLUEZ, "/org/bluez", "org.bluez.AgentManager1", "RequestDefaultAgent");
+        dbus_message_append_args(m, DBUS_TYPE_OBJECT_PATH, &p, DBUS_TYPE_INVALID);
+        call(m, 5000, default_agent_done, NULL);
+    }
+    events |= BTEV_DEVICES;
+}
+
+static void register_agent(void)
+{
+    const char *p = AGENT_PATH, *cap = "DisplayYesNo";
+    DBusMessage *m = dbus_message_new_method_call(BLUEZ, "/org/bluez", "org.bluez.AgentManager1", "RegisterAgent");
+    dbus_message_append_args(m, DBUS_TYPE_OBJECT_PATH, &p, DBUS_TYPE_STRING, &cap, DBUS_TYPE_INVALID);
+    agent_retry_at = now_ms() + 5000; /* in case no reply ever comes */
+    call(m, 5000, agent_registered, NULL);
+}
+
 /* ---------------- bluetoothd presence ---------------- */
 
 static void bluez_gone(void)
 {
     int was_streaming = BT.streaming;
+    prompt_clear();
     memset(&BT, 0, sizeof BT);
     ntr = 0;
+    bluez_up = 0;
+    alias_set = 0;
     events |= BTEV_DEVICES | BTEV_SINK_CHANGED | (was_streaming ? BTEV_STREAM_STOP : 0);
 }
 
 static void bluez_appeared(void)
 {
     DBusMessage *m;
-    const char *path = AGENT_PATH, *cap = "NoInputNoOutput";
-    m = dbus_message_new_method_call(BLUEZ, "/org/bluez", "org.bluez.AgentManager1", "RegisterAgent");
-    dbus_message_append_args(m, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_STRING, &cap, DBUS_TYPE_INVALID);
-    call(m, 5000, NULL, NULL);
-    m = dbus_message_new_method_call(BLUEZ, "/org/bluez", "org.bluez.AgentManager1", "RequestDefaultAgent");
-    dbus_message_append_args(m, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID);
-    call(m, 5000, NULL, NULL);
+    bluez_up = 1;
+    BT.agent_ok = 0;
+    register_agent(); /* retried from bt_tick() until BlueZ accepts it */
 
     /* load every existing object (adapter, paired devices, players, transports) */
     DBusError err;
@@ -730,7 +891,10 @@ static void bluez_appeared(void)
         }
     }
     dbus_message_unref(r);
-    set_alias();
+    if (BT.adapter[0] && !alias_set) {
+        alias_set = 1;
+        set_alias();
+    }
     LOG("bt: BlueZ ready (adapter %s, %d known devices)", BT.adapter[0] ? BT.adapter : "none", BT.ndev);
     events |= BTEV_DEVICES | BTEV_SINK_CHANGED;
 }
@@ -853,6 +1017,16 @@ void bt_tick(void)
     if (scan_until && now > scan_until) {
         bt_scan(0);
         events |= BTEV_DEVICES;
+    }
+    if (bluez_up && !BT.agent_ok && agent_retry_at && now >= agent_retry_at)
+        register_agent();
+    if (now >= receiver_check_at) { /* is bluez-alsa running? (shown in the menu) */
+        receiver_check_at = now + 3000;
+        int ok = dbus_bus_name_has_owner(C, "org.bluealsa", NULL) ? 1 : 0;
+        if (ok != BT.receiver_ok) {
+            BT.receiver_ok = ok;
+            events |= BTEV_DEVICES;
+        }
     }
     if (stream_stop_at && now >= stream_stop_at) {
         stream_stop_at = 0;

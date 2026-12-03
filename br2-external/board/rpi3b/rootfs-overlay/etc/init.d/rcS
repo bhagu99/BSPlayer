@@ -25,7 +25,7 @@ echo > /dev/mdev.seq
 /sbin/mdev -s                                # coldplug devices present at boot
 # load modules for devices found at boot (most drivers are built in)
 find /sys/devices -name modalias -type f 2>/dev/null | xargs sort -u 2>/dev/null |
-	xargs modprobe -a -b -q 2>/dev/null
+	xargs modprobe -a -q 2>/dev/null
 
 # --- persistent data partition ----------------------------------------------
 /usr/lib/tinymusic/mount-data
