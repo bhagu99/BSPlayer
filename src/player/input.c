@@ -31,6 +31,7 @@ typedef struct {
     /* button changes of the current frame: delivered at SYN_REPORT, after the
      * position (touch drivers send BTN_TOUCH before ABS_X/ABS_Y) */
     int nbtn, btn_code[4], btn_val[4];
+    int taps, tap_x, tap_y; /* shown in Settings to check the touch screen */
 } dev_t_;
 
 static dev_t_ devs[MAX_DEV];
@@ -70,7 +71,20 @@ static void dev_open(const char *name)
     int has_mt = TEST_BIT(ABS_MT_POSITION_X, abs) && TEST_BIT(ABS_MT_POSITION_Y, abs);
     int has_btn = TEST_BIT(BTN_TOUCH, keys) || TEST_BIT(BTN_LEFT, keys);
     int pointer_abs = TEST_BIT(EV_ABS, ev) && (has_st || has_mt) && (has_btn || has_mt);
+    char dname[128] = "?";
+    ioctl(fd, EVIOCGNAME(sizeof dname), dname);
     if (!has_key && !has_rel && !pointer_abs) {
+        static char logged[MAX_DEV][32]; /* the rescan reopens these: log each once */
+        static int nlogged;
+        for (int i = 0; i < nlogged; i++)
+            if (!strcmp(logged[i], name)) {
+                close(fd);
+                return;
+            }
+        if (nlogged < MAX_DEV)
+            str_copy(logged[nlogged++], sizeof logged[0], name);
+        LOG("input: %s '%s' ignored (abs=%d st=%d mt=%d btn=%d)", path, dname, TEST_BIT(EV_ABS, ev), has_st,
+            has_mt, has_btn);
         close(fd);
         return;
     }
@@ -89,11 +103,13 @@ static void dev_open(const char *name)
     }
     if (grab_mode && has_key)
         ioctl(fd, EVIOCGRAB, 1);
-    char dname[128] = "?";
-    ioctl(fd, EVIOCGNAME(sizeof dname), dname);
     str_copy(d->label, sizeof d->label, dname);
-    LOG("input: %s '%s'%s", path, dname,
-        d->touch ? " (touch screen)" : d->is_abs ? " (absolute pointer)" : "");
+    struct input_id id;
+    memset(&id, 0, sizeof id);
+    ioctl(fd, EVIOCGID, &id);
+    LOG("input: %s '%s' %04x:%04x%s st=%d mt=%d btn=%d x %d..%d y %d..%d", path, dname, id.vendor, id.product,
+        d->touch ? " (touch screen)" : d->is_abs ? " (absolute pointer)" : "", has_st, has_mt, has_btn,
+        d->ax.minimum, d->ax.maximum, d->ay.minimum, d->ay.maximum);
 }
 
 static void dev_close(int i)
@@ -157,19 +173,33 @@ int input_describe(char *buf, size_t n)
     int touch = 0, abs_ptr = 0;
     buf[0] = 0;
     for (int i = 0; i < ndev; i++) {
-        if (!devs[i].is_abs)
+        dev_t_ *d = &devs[i];
+        if (!d->is_abs)
             continue;
-        if (devs[i].touch)
+        if (d->touch)
             touch++;
         else
             abs_ptr++;
         size_t l = strlen(buf);
-        snprintf(buf + l, n - l, "%s%s%s", l ? ", " : "", devs[i].label,
-                 devs[i].touch ? "" : " (absolute pointer)");
+        if (d->taps)
+            snprintf(buf + l, n - l, "%s%d taps, last at %d%% / %d%% (%s%s)", l ? "; " : "", d->taps,
+                     d->tap_x * 100 / 65535, d->tap_y * 100 / 65535, d->label, d->touch ? "" : ", pointer");
+        else
+            snprintf(buf + l, n - l, "%sno taps yet (%s%s)", l ? "; " : "", d->label,
+                     d->touch ? "" : ", pointer");
     }
-    if (!touch && !abs_ptr)
-        snprintf(buf, n, "no touch screen detected");
-    return touch;
+    if (!touch && !abs_ptr) { /* list what the Pi does see */
+        snprintf(buf, n, "no touch screen detected; input devices: ");
+        for (int i = 0; i < ndev; i++) {
+            size_t l = strlen(buf);
+            snprintf(buf + l, n - l, "%s%s", i ? ", " : "", devs[i].label);
+        }
+        if (!ndev) {
+            size_t l = strlen(buf);
+            snprintf(buf + l, n - l, "none");
+        }
+    }
+    return touch + abs_ptr;
 }
 
 int input_pollfds(struct pollfd *pfd, int max)
@@ -281,11 +311,23 @@ static void read_dev(int i, input_cb cb, void *ud)
                     cb(&o, ud);
                 }
                 for (int b = 0; b < d->nbtn; b++) {
+                    if (d->is_abs && d->btn_code[b] == BTN_LEFT && d->btn_val[b]) {
+                        d->taps++;
+                        d->tap_x = d->absx;
+                        d->tap_y = d->absy;
+                        if (d->taps <= 3)
+                            LOG("input: %s tap %d at %d,%d (of 65535)", d->name, d->taps, d->absx, d->absy);
+                    }
                     in_event_t be = { .type = IE_BUTTON, .code = d->btn_code[b], .value = d->btn_val[b],
                                       .touch = d->touch };
                     cb(&be, ud);
                 }
                 d->nbtn = 0;
+                if (d->mt_pending == 1 && d->mt_down == 0) {
+                    d->taps++;
+                    d->tap_x = d->absx;
+                    d->tap_y = d->absy;
+                }
                 if (d->mt_pending >= 0 && d->mt_pending != d->mt_down) {
                     in_event_t b = { .type = IE_BUTTON, .code = BTN_LEFT, .value = d->mt_pending,
                                      .touch = 1 };

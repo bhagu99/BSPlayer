@@ -1,8 +1,8 @@
 #!/bin/sh
-# Writes a troubleshooting report to the FAT boot partition of the microSD
-# card, so it can be read on any PC: <boot partition>/bsplayer-report.txt
-# Started from the player (Settings -> "Save diagnostics report").
-# The boot partition is mounted read-write only while the file is written.
+# Writes a troubleshooting report (bsplayer-report.txt) that can be read on
+# any PC: onto every plugged-in USB drive, the SD card's MUSIC partition and
+# the FAT boot partition. Started from the player (Settings -> "Save
+# diagnostics report"); the result line is shown on screen by the player.
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 OUT=/tmp/bsplayer-report.txt
@@ -74,14 +74,33 @@ show() { # show FILE...
 	run dmesg
 } > "$OUT" 2>&1
 
-# copy it to the boot partition (FAT)
+# Copy it to every place a PC can read: USB drives and the SD card's MUSIC
+# partition (mounted read-only under /media: made writable for a moment),
+# and the FAT boot partition.
+RESULT=/run/tinymusic/diag-result
+SAVED=""
+for m in $(awk '$2 ~ "^/media/" && $3 ~ "^(vfat|exfat|ntfs3|ext4)$" { print $2 }' /proc/mounts); do
+	if mount -o remount,rw "$m" 2>/dev/null; then
+		if cp "$OUT" "$m/bsplayer-report.txt" 2>/dev/null; then
+			SAVED="$SAVED ${m#/media/}"
+		fi
+		sync
+		mount -o remount,ro "$m" 2>/dev/null
+	fi
+done
+
 mkdir -p "$MNT"
-if mount -t vfat -o rw,noatime,sync /dev/mmcblk0p1 "$MNT" 2>/dev/null; then
-	cp "$OUT" "$MNT/bsplayer-report.txt"
+if mount -t vfat -o rw,noatime /dev/mmcblk0p1 "$MNT" 2>/dev/null; then
+	cp "$OUT" "$MNT/bsplayer-report.txt" && SAVED="$SAVED boot-partition"
 	sync
 	umount "$MNT"
-	echo "<5>tinymusicos: diagnostics written to the boot partition" > /dev/kmsg
+fi
+
+if [ -n "$SAVED" ]; then
+	echo "Report saved as bsplayer-report.txt on:$SAVED" > "$RESULT"
+	echo "<5>tinymusicos: diagnostics written to:$SAVED" > /dev/kmsg
 	exit 0
 fi
-echo "<4>tinymusicos: diagnostics: boot partition not writable (report in $OUT)" > /dev/kmsg
+echo "Could not save the report: plug in a USB drive and try again" > "$RESULT"
+echo "<4>tinymusicos: diagnostics: nowhere to write (report in $OUT)" > /dev/kmsg
 exit 1

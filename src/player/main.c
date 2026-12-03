@@ -1045,7 +1045,27 @@ static void power_action(int reboot)
     kill(1, reboot ? SIGTERM : SIGUSR2);
 }
 
-/* troubleshooting report on the boot partition (readable on any PC) */
+/* troubleshooting report for a PC: USB drives, MUSIC and boot partitions */
+#define DIAG_RESULT "/run/tinymusic/diag-result"
+static int diag_waiting;
+
+static void diag_check(void)
+{
+    if (!diag_waiting)
+        return;
+    FILE *f = fopen(DIAG_RESULT, "r");
+    if (!f)
+        return;
+    char line[300] = "";
+    if (fgets(line, sizeof line, f))
+        line[strcspn(line, "\r\n")] = 0;
+    fclose(f);
+    unlink(DIAG_RESULT);
+    diag_waiting = 0;
+    toast("%s", line[0] ? line : "Diagnostics report finished");
+    G.toast_until = now_ms() + 10000; /* long enough to read */
+}
+
 static void save_diagnostics(void)
 {
     char touch[400];
@@ -1063,10 +1083,12 @@ static void save_diagnostics(void)
         toast("Diagnostics report: only on the appliance");
         return;
     }
+    unlink(DIAG_RESULT);
+    diag_waiting = 1;
     if (system("/usr/lib/tinymusic/diagnostics >/dev/null 2>&1 &") != 0)
         toast("Could not start the diagnostics report");
     else
-        toast("Writing bsplayer-report.txt to the SD card (boot partition), wait 15 s");
+        toast("Collecting the diagnostics report, about 15 s...");
 }
 
 static void open_dialog(int d, const char *arg)
@@ -1674,6 +1696,8 @@ static void on_input(const in_event_t *e, void *ud)
     }
     case IE_BUTTON:
         G.mouse_seen = now_ms();
+        if (G.view == V_SETTINGS) /* live tap counter in the info panel */
+            G.dirty |= DIRTY_FULL;
         if (e->code == BTN_LEFT && e->touch) {
             if (e->value && !G.touch_down)
                 touch_begin();
@@ -1787,6 +1811,7 @@ static int periodic(void)
     int busy = lib_busy();
     static int64_t last_bt_tick;
     input_tick();
+    diag_check();
     if (G.bt_ok && now - last_bt_tick >= 1000) {
         last_bt_tick = now;
         bt_tick();

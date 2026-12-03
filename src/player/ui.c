@@ -495,7 +495,7 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
         row_text(s, x, y, w, h, "Rescan music library", NULL, "F5", 0, sel, C_TEXT);
         break;
     case SET_DIAG:
-        row_text(s, x, y, w, h, "Save diagnostics report", NULL, "bsplayer-report.txt on the SD card", 0, sel,
+        row_text(s, x, y, w, h, "Save diagnostics report", NULL, "bsplayer-report.txt on USB drive / SD card", 0, sel,
                  C_TEXT);
         break;
     case SET_REBOOT:
@@ -766,7 +766,7 @@ static void draw_info(surface_t *s, int x, int y, int w, int h)
 {
     draw_rrect(s, x, y, w, h, S(14), C_PANEL);
     sample_cpu();
-    char l[5][200];
+    char l[5][320];
     long tot = read_meminfo("MemTotal:"), avail = read_meminfo("MemAvailable:");
     char temp[32] = "";
     if (read_small_file("/sys/class/thermal/thermal_zone0/temp", temp, sizeof temp) > 0)
@@ -782,7 +782,7 @@ static void draw_info(surface_t *s, int x, int y, int w, int h)
              (long)up / 3600, ((long)up / 60) % 60);
     snprintf(l[3], sizeof l[3], "Settings storage: %s \xC2\xB7 keys: S shuffle, R repeat, O output, M mute",
              G.data_ok ? "OK" : "unavailable (not saved)");
-    char touch[160];
+    char touch[300];
     int ntouch = input_describe(touch, sizeof touch);
     snprintf(l[4], sizeof l[4], "Touch: %s", touch);
     int ly = y + S(16);

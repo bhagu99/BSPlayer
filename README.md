@@ -97,9 +97,11 @@ Open **Bluetooth** (key 7) in the menu.
   either says "not ready", pairing or phone audio will fail: see *Troubleshooting* below.
 
 ### Troubleshooting: diagnostics report
-*Settings* -> **Save diagnostics report** writes `bsplayer-report.txt` to the SD card's boot
-partition (the one Windows/macOS shows when you put the card in a PC). Wait about 15 seconds,
-shut down from *Settings*, then open the file on a PC. It contains the detected input and touch
+Plug in a USB drive (FAT32, exFAT or NTFS), then *Settings* -> **Save diagnostics report**. After
+about 15 seconds the screen says where `bsplayer-report.txt` was saved: on every plugged-in USB
+drive, on the SD card's MUSIC partition and on its boot partition. Shut down from *Settings*
+before unplugging, then open the file on a PC. The USB drive is the easiest: Windows does not
+always give the SD card's partitions a drive letter. It contains the detected input and touch
 devices, the USB devices, the Bluetooth state and logs (`bluetoothd`, `bluealsa`), the player
 log and the kernel log; no serial cable needed.
 
@@ -270,8 +272,8 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | OS image builds, size report | **CI** | `image` job, `size-report.txt` |
 | Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |
 | Pi 3B boot, HDMI output, USB storage, keyboard/mouse, audio jack/HDMI, volume | **Tested by the user on a Pi 3B (v1.0)** | checklist below |
-| Bluetooth: phone → Pi streaming, Pi → speakers/headphones, pairing | **Failed on hardware in v1.2.0/v1.2.1** (bluetoothd blocked the start script, so bluealsa never ran); fixed in v1.2.2, **not yet re-tested** | Bluetooth menu, diagnostics report |
-| Touch: DSI 7", HDMI/USB touch, Waveshare DSI/HDMI, 3.5" SPI | **Waveshare 7" HDMI failed in v1.2.1** (taps used the previous tap's position); fixed in v1.2.2, **not yet re-tested**; others untested | Touch screens table, diagnostics report |
+| Bluetooth: phone → Pi streaming, Pi → speakers/headphones, pairing | **Works on hardware since v1.2.2** (user report; v1.2.0/v1.2.1 failed because bluetoothd blocked the start script) | Bluetooth menu, diagnostics report |
+| Touch: DSI 7", HDMI/USB touch, Waveshare DSI/HDMI, 3.5" SPI | **Waveshare 7" HDMI still fails in v1.2.2** (cause not found yet: v1.2.3 shows a live tap counter in *Settings* and logs the device details); others untested | Touch screens table, diagnostics report |
 | Idle RAM, CPU during playback, boot time | **Not yet measured** | checklist below |
 | Power-loss recovery | **By design** (read-only root, journaled data, atomic writes); not yet tested on hardware | pull the plug 20 times during playback |
 
