@@ -3,6 +3,13 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.6.1 - 2026-12-04
+
+### Fixed
+- **The Orange Pi 5 Plus image did not build** (1.5.3 and 1.6.0 have no
+  Orange Pi download): U-Boot 2026.01 keeps its licence file as a link, and
+  copying it failed. This release contains everything from 1.5.3 and 1.6.0.
+
 ## 1.6.0 - 2026-12-04
 
 **Smooth video on the Raspberry Pi 3B.** Videos stuttered and drifted away

@@ -81,12 +81,21 @@ brmake() { make -C "$BR_DIR" O="$OUT" "$@"; }
 RKBIN_COMMIT=3e288fe814e059dd06833495f845cab04ac20a5c
 patch_buildroot() {
 	local mk="$BR_DIR/package/rockchip-rkbin/rockchip-rkbin.mk"
-	[ -f "$mk" ] || return 0
-	grep -q "$RKBIN_COMMIT" "$mk" && return 0
-	sed -i "s/^ROCKCHIP_RKBIN_VERSION = .*/ROCKCHIP_RKBIN_VERSION = $RKBIN_COMMIT/" "$mk"
-	grep -q "^ROCKCHIP_RKBIN_VERSION = $RKBIN_COMMIT\$" "$mk" || die "could not update rkbin in $mk"
-	echo 'BR_NO_CHECK_HASH_FOR += $(ROCKCHIP_RKBIN_SOURCE)' >> "$mk"
-	msg "rkbin pinned to $RKBIN_COMMIT"
+	if [ -f "$mk" ] && ! grep -q "$RKBIN_COMMIT" "$mk"; then
+		sed -i "s/^ROCKCHIP_RKBIN_VERSION = .*/ROCKCHIP_RKBIN_VERSION = $RKBIN_COMMIT/" "$mk"
+		grep -q "^ROCKCHIP_RKBIN_VERSION = $RKBIN_COMMIT\$" "$mk" || die "could not update rkbin in $mk"
+		echo 'BR_NO_CHECK_HASH_FOR += $(ROCKCHIP_RKBIN_SOURCE)' >> "$mk"
+		msg "rkbin pinned to $RKBIN_COMMIT"
+	fi
+	# U-Boot 2026.01 ships Licenses/gpl-2.0.txt as a link to COPYING: the
+	# old-licence copy in uboot.mk then fails ("are the same file").
+	mk="$BR_DIR/boot/uboot/uboot.mk"
+	if [ -f "$mk" ] && ! grep -q 'tinymusic: licence link' "$mk"; then
+		sed -i 's|if \[ -f $(@D)/COPYING \]; then|if [ -f $(@D)/COPYING ] \&\& [ ! -e $(@D)/Licenses/gpl-2.0.txt ]; then|' "$mk"
+		grep -q 'Licenses/gpl-2.0.txt \]; then' "$mk" || die "could not patch the U-Boot licence copy in $mk"
+		echo '# tinymusic: licence link' >> "$mk"
+		msg "U-Boot licence copy patched"
+	fi
 }
 
 configure() {
