@@ -3,6 +3,14 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.5.1 - 2026-12-04
+
+### Fixed
+- **Orange Pi 5 Plus: no picture, the board never started** on newer boards
+  (seen on board revision v1.2). The memory set-up firmware that runs before
+  the boot loader was too old (Rockchip DDR init v1.12) for their RAM. The
+  image now uses Rockchip's current firmware (DDR init v1.24, BL31 v1.56).
+
 ## 1.5.0 - 2026-12-04
 
 **Videos.** BSPlayer now plays video files from the same USB drives and SD card

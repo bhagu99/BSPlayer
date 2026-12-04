@@ -73,8 +73,25 @@ fetch_buildroot() {
 
 brmake() { make -C "$BR_DIR" O="$OUT" "$@"; }
 
+# Rockchip boot firmware (Orange Pi 5 Plus). Buildroot 2024.02 pins rkbin to a
+# 2023 commit whose RK3588 DDR init (v1.12) does not bring up the RAM of newer
+# boards (seen on a v1.2 board: no output at all, U-Boot never starts). Use a
+# newer rkbin commit; the git commit id pins the content, so the tarball hash
+# check is skipped for it.
+RKBIN_COMMIT=3e288fe814e059dd06833495f845cab04ac20a5c
+patch_buildroot() {
+	local mk="$BR_DIR/package/rockchip-rkbin/rockchip-rkbin.mk"
+	[ -f "$mk" ] || return 0
+	grep -q "$RKBIN_COMMIT" "$mk" && return 0
+	sed -i "s/^ROCKCHIP_RKBIN_VERSION = .*/ROCKCHIP_RKBIN_VERSION = $RKBIN_COMMIT/" "$mk"
+	grep -q "^ROCKCHIP_RKBIN_VERSION = $RKBIN_COMMIT\$" "$mk" || die "could not update rkbin in $mk"
+	echo 'BR_NO_CHECK_HASH_FOR += $(ROCKCHIP_RKBIN_SOURCE)' >> "$mk"
+	msg "rkbin pinned to $RKBIN_COMMIT"
+}
+
 configure() {
 	fetch_buildroot
+	patch_buildroot
 	mkdir -p "$OUT" "$CACHE/dl" "$CACHE/ccache"
 	if [ -n "$BASE_DEFCONFIG" ]; then
 		msg "Configuring $BOARD_NAME: $BASE_DEFCONFIG + BSPlayer fragments"
@@ -111,6 +128,7 @@ configure() {
 
 build_image() {
 	[ -f "$OUT/.config" ] || configure
+	patch_buildroot
 	msg "Building (this takes 45-120 minutes the first time)"
 	local start=$SECONDS
 	brmake ${JOBS:+BR2_JLEVEL=$JOBS}
