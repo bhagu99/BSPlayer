@@ -13,6 +13,14 @@ typedef struct track {
     int duration; /* seconds, 0 = unknown */
     int vol;      /* uid of the owning volume */
     unsigned char probed, failed;
+    /* video files (Videos section; never in Library or the queue) */
+    unsigned char is_video;
+    unsigned char thumb_tried; /* thumbnail made or attempted */
+    short rotation;
+    int width, height;
+    float fps;
+    char vcodec[16];
+    char *thumb; /* cached JPEG thumbnail, NULL = none (yet) */
 } track_t;
 
 #define MAX_VOLUMES 16
@@ -26,6 +34,7 @@ typedef struct {
     char dev[128];
     char fstype[32];
     int needs_scan, scanning, ntracks;
+    int nvideos; /* how many of ntracks are videos */
 } volume_t;
 
 typedef struct {
@@ -41,6 +50,8 @@ typedef struct {
     unsigned remove_gen; /* tracks were freed */
     int next_uid;
     int probe_cursor;
+    int thumb_cursor; /* video thumbnails are made after all files are probed */
+    int thumbs_paused; /* while a video plays (CPU) */
     int mounts_fd;
 } library_t;
 
@@ -59,6 +70,14 @@ int lib_refresh_mounts(char *msg, size_t msgn);
 int lib_mounts_fd(void);
 void lib_rescan_all(void);
 int lib_busy(void); /* scanning or probing */
+/* Video thumbnails are cached as JPEG files in dir (NULL: no thumbnails). */
+void lib_set_thumb_dir(const char *dir);
+void lib_pause_thumbs(int paused);
+int lib_thumbs_pending(void);
+
+#define THUMB_W 320
+#define THUMB_H 180
+#define THUMB_CACHE_MAX (4 * 1024 * 1024)
 
 static inline const char *track_title(const track_t *t)
 {

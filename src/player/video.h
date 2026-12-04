@@ -1,0 +1,75 @@
+/* video.h - video playback engine: decoder thread, picture queue, subtitles.
+ *
+ * audio.c opens video files: it plays their sound, which is the clock, and
+ * hands the picture packets to this module. A decoder thread turns them into
+ * pictures already scaled for the screen; the UI thread shows each picture
+ * when the sound clock reaches it (late pictures are skipped). */
+#ifndef TM_VIDEO_H
+#define TM_VIDEO_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+struct AVCodecParameters;
+struct AVPacket;
+
+enum { VFIT_FIT, VFIT_FILL, VFIT_STRETCH, VFIT_COUNT };
+
+typedef struct {
+    const uint32_t *px; /* 0x??RRGGBB, w x h, valid until the next video_take() */
+    int w, h;
+    double pts;
+} vframe_t;
+
+typedef struct {
+    int active;
+    int width, height, rotation;
+    double fps;
+    char codec[40]; /* decoder in use, e.g. "h264" or "h264_v4l2m2m" */
+    int hw;         /* decoded by the GPU / video engine */
+    int failed;     /* no decoder for this picture format */
+    long shown, dropped;
+} vinfo_t;
+
+int video_init(void);
+void video_shutdown(void);
+
+/* ---- audio.c (the demuxer). The begin/close/flush calls are made with the
+ *      audio engine's lock held; feed may block while the queue is full. */
+void video_begin(const struct AVCodecParameters *par, int tb_num, int tb_den, double t0, double fps,
+                 int rotation, uint32_t gen, double drop_before, int want_hw);
+void video_close(void);
+void video_flush(uint32_t gen, double drop_before);
+int video_feed(const struct AVPacket *pkt, uint32_t gen);
+void video_set_eof(uint32_t gen);
+
+/* ---- UI thread */
+int video_event_fd(void);
+void video_take_events(void);
+void video_set_screen(int w, int h, int fit);
+void video_set_delay(double sec); /* extra audio delay (Bluetooth): the picture waits */
+double video_clock(void);
+/* Shows the next due picture: returns 1 and fills *out when there is a new one.
+ * *wait = seconds until the next picture is due (-1: none queued). */
+int video_take(vframe_t *out, double *wait);
+int video_current(vframe_t *out); /* the picture on screen now */
+void video_get_info(vinfo_t *vi);
+/* H.264 hardware decoder (V4L2 memory-to-memory) present? */
+int video_hw_h264_available(void);
+
+/* ---- subtitles (cue store shared by .srt files and the file's own text
+ *      subtitles; src tells them apart) */
+#define SUB_SRC_FILE 1000 /* + index of the .srt file; embedded = stream index */
+void sub_clear(void);
+void sub_add(int src, double start, double end, const char *text);
+/* ASS "dialogue" event text (FFmpeg's subtitle decoders) -> plain text */
+void sub_add_ass(int src, double start, double end, const char *ass);
+int sub_load_srt(const char *path, int src); /* cue count, -1 = unreadable */
+int sub_text_at(int src, double t, char *buf, size_t n);
+/* .srt files next to a video: "name.srt", "name.en.srt", ... */
+int sub_find_files(const char *video, char (*paths)[1024], char (*labels)[48], int max);
+
+/* Self test: decode every picture, convert, seek. */
+int video_decode_test(const char *path);
+
+#endif

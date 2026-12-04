@@ -21,6 +21,8 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MAX_TRACKS 200000
@@ -60,6 +62,7 @@ static void track_free(track_t *t)
     free(t->title);
     free(t->artist);
     free(t->album);
+    free(t->thumb);
     free(t);
 }
 
@@ -84,6 +87,7 @@ static void remove_tracks_of(int uid) /* locked, main thread */
     L.remove_gen++;
     L.gen++;
     L.probe_cursor = 0;
+    L.thumb_cursor = 0;
 }
 
 /* ---------------- scanner ---------------- */
@@ -112,8 +116,10 @@ static void scan_flush(scan_ctx_t *c)
                 L.cap *= 2;
             L.tracks = xrealloc(L.tracks, (size_t)L.cap * sizeof *L.tracks);
         }
-        for (int i = 0; i < n; i++)
+        for (int i = 0; i < n; i++) {
             L.tracks[L.ntracks++] = c->batch[i];
+            v->nvideos += c->batch[i]->is_video;
+        }
         for (int i = n; i < c->n; i++)
             track_free(c->batch[i]);
         if (n < c->n)
@@ -160,11 +166,12 @@ static void scan_dir(scan_ctx_t *c, char *path, size_t len, int depth)
         if (is_dir) {
             if (!skip_dir(n))
                 scan_dir(c, path, len + 1 + nl, depth + 1);
-        } else if (is_reg && is_audio_file(n)) {
+        } else if (is_reg && (is_audio_file(n) || is_video_file(n))) {
             track_t *t = xcalloc(1, sizeof *t);
             t->path = xstrdup(path);
             t->name = title_from_filename(path);
             t->vol = c->uid;
+            t->is_video = (unsigned char)is_video_file(n);
             c->batch[c->n++] = t;
             if (c->n == BATCH)
                 scan_flush(c);
@@ -219,6 +226,125 @@ static void *scan_main(void *arg)
     return NULL;
 }
 
+/* ---------------- video thumbnails ---------------- */
+
+static char *thumb_dir; /* set once before lib_init */
+
+typedef struct {
+    char name[40];
+    long size;
+    time_t mtime;
+} thumb_file_t;
+
+static int cmp_thumb_age(const void *a, const void *b)
+{
+    const thumb_file_t *x = a, *y = b;
+    return (x->mtime > y->mtime) - (x->mtime < y->mtime);
+}
+
+/* keeps the cache under THUMB_CACHE_MAX: the oldest thumbnails go first */
+static void thumb_trim(void)
+{
+    DIR *d = opendir(thumb_dir);
+    if (!d)
+        return;
+    thumb_file_t *f = NULL;
+    int n = 0, cap = 0;
+    long total = 0;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        if (!str_ends_with_ci(de->d_name, ".jpg") || strlen(de->d_name) >= sizeof f->name)
+            continue;
+        char *p = xasprintf("%s/%s", thumb_dir, de->d_name);
+        struct stat st;
+        if (stat(p, &st) == 0) {
+            if (n == cap) {
+                cap = cap ? cap * 2 : 128;
+                f = xrealloc(f, (size_t)cap * sizeof *f);
+            }
+            str_copy(f[n].name, sizeof f[n].name, de->d_name);
+            f[n].size = (long)st.st_size;
+            f[n].mtime = st.st_mtime;
+            total += f[n].size;
+            n++;
+        }
+        free(p);
+    }
+    closedir(d);
+    if (total > THUMB_CACHE_MAX) {
+        qsort(f, (size_t)n, sizeof *f, cmp_thumb_age);
+        for (int i = 0; i < n && total > THUMB_CACHE_MAX * 9L / 10; i++) {
+            char *p = xasprintf("%s/%s", thumb_dir, f[i].name);
+            if (unlink(p) == 0)
+                total -= f[i].size;
+            free(p);
+        }
+    }
+    free(f);
+}
+
+/* cached thumbnail for a video, made if needed (probe thread). malloc'd path or NULL. */
+static char *thumb_make(const char *path, double dur)
+{
+    struct stat st;
+    if (!thumb_dir || stat(path, &st) < 0)
+        return NULL;
+    uint64_t h = hash64(path, strlen(path), 0);
+    h = hash64(&st.st_size, sizeof st.st_size, h);
+    h = hash64(&st.st_mtime, sizeof st.st_mtime, h);
+    char *out = xasprintf("%s/%016llx.jpg", thumb_dir, (unsigned long long)h);
+    if (access(out, R_OK) == 0) {
+        utimes(out, NULL); /* recently used: evicted last */
+        return out;
+    }
+    if (mkdir_p(thumb_dir) == 0) {
+        int64_t t0 = now_ms();
+        if (media_video_thumb(path, dur, THUMB_W, THUMB_H, out) == 0) {
+            LOG("library: thumbnail for %s in %lld ms", path_basename(path), (long long)(now_ms() - t0));
+            thumb_trim();
+            return out;
+        }
+    }
+    LOG("library: no thumbnail for %s", path_basename(path));
+    free(out);
+    return NULL;
+}
+
+void lib_set_thumb_dir(const char *dir)
+{
+    free(thumb_dir);
+    thumb_dir = dir ? xstrdup(dir) : NULL;
+}
+
+void lib_pause_thumbs(int paused)
+{
+    lib_lock();
+    L.thumbs_paused = paused;
+    pthread_cond_broadcast(&L.cv);
+    lib_unlock();
+}
+
+static track_t *next_thumb_job(void) /* locked */
+{
+    if (!thumb_dir)
+        return NULL;
+    for (; L.thumb_cursor < L.ntracks; L.thumb_cursor++) {
+        track_t *t = L.tracks[L.thumb_cursor];
+        if (t->is_video && t->probed && !t->failed && !t->thumb_tried)
+            return t;
+    }
+    return NULL;
+}
+
+int lib_thumbs_pending(void)
+{
+    lib_lock();
+    int saved = L.thumb_cursor, pending = next_thumb_job() != NULL;
+    L.thumb_cursor = saved;
+    lib_unlock();
+    return pending;
+}
+
 /* ---------------- metadata prober ---------------- */
 
 static void *probe_main(void *arg)
@@ -234,16 +360,35 @@ static void *probe_main(void *arg)
                 break;
             }
         }
-        if (!t) {
-            pthread_cond_wait(&L.cv, &L.lk);
+        if (!t) { /* every file probed: make video thumbnails */
+            track_t *v = L.thumbs_paused ? NULL : next_thumb_job();
+            if (!v) {
+                pthread_cond_wait(&L.cv, &L.lk);
+                continue;
+            }
+            char *path = xstrdup(v->path);
+            double dur = v->duration;
+            unsigned rg = L.remove_gen;
+            lib_unlock();
+            char *thumb = thumb_make(path, dur);
+            free(path);
+            lib_lock();
+            if (rg != L.remove_gen) {
+                free(thumb);
+                continue;
+            }
+            v->thumb_tried = 1;
+            v->thumb = thumb;
+            L.meta_gen++;
             continue;
         }
         char *path = xstrdup(t->path);
+        int video = t->is_video;
         unsigned rg = L.remove_gen;
         lib_unlock();
 
         media_info_t mi;
-        int r = media_probe(path, &mi);
+        int r = video ? media_probe_video(path, &mi) : media_probe(path, &mi);
         free(path);
 
         lib_lock();
@@ -258,6 +403,13 @@ static void *probe_main(void *arg)
             if (mi.album[0])
                 t->album = xstrdup(mi.album);
             t->duration = mi.duration;
+            if (video) {
+                t->width = mi.width;
+                t->height = mi.height;
+                t->rotation = (short)mi.rotation;
+                t->fps = (float)mi.fps;
+                str_copy(t->vcodec, sizeof t->vcodec, mi.vcodec);
+            }
         } else {
             t->failed = 1;
         }
@@ -412,6 +564,7 @@ void lib_rescan_all(void)
         remove_tracks_of(v->uid);
         v->uid = ++L.next_uid; /* any scan in progress for the old uid aborts */
         v->ntracks = 0;
+        v->nvideos = 0;
         v->needs_scan = 1;
     }
     L.gen++;

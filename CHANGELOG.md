@@ -3,6 +3,51 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.5.0 - 2026-12-04
+
+**Videos.** BSPlayer now plays video files from the same USB drives and SD card
+as your music.
+
+### New
+- **Videos section** (key 3): a thumbnail grid of every video, with folder
+  chips and **Continue watching**. Thumbnails are made in the background and
+  cached on the settings partition (at most 4 MB).
+- **Fullscreen playback** with on-screen controls: play/pause, back 10 s,
+  forward 30 s, previous/next video, a progress bar to drag. Keyboard: Space,
+  ←/→ seek, ↑/↓ volume, N/P next/previous video, Esc back.
+- **Touch:** tap to show or hide the controls, double-tap the left or right side
+  to seek.
+- **Music and video stay apart:** starting a video pauses the music. Afterwards
+  the music is still paused at the same position.
+- **Resume:** a video you stop continues where you left it. BSPlayer asks
+  "Continue watching?" (or always continues / always starts over, see
+  Settings).
+- **Up next:** at the end of a video the next one in the folder starts after a
+  5-second countdown (can be turned off).
+- **Options sheet** (O): audio track, subtitles, picture (fit with black bars,
+  fill, stretch) and audio delay for Bluetooth speakers.
+- **Subtitles** from `.srt` files next to the video (`Movie.srt`,
+  `Movie.en.srt`) and text subtitles inside MKV/MP4 files. Three sizes.
+- **Hardware H.264 decoding on the Raspberry Pi 3B** (up to 1080p30) through
+  the VideoCore decoder. The GPU memory is raised from 64 to 128 MB for it.
+- **"This video may stutter" warning** before playing a video that is more than
+  the board can decode smoothly, with *Play anyway*.
+- **Six new settings:** resume, play next, subtitles, picture, hardware
+  decoding and Bluetooth audio delay.
+
+### Changed
+- View keys: Videos is key 3, so Folders is 4, Queue 5, Playlists 6, Devices 7,
+  Bluetooth 8 and Equalizer 9. Themes has no number key any more (Tab or
+  click). Settings stays 0.
+- The Devices view and the sidebar count videos separately from tracks.
+
+### Known issues
+- Videos are drawn by the processor, not by a hardware display plane, so 1080p
+  uses noticeably more CPU than 720p.
+- The Orange Pi 5 Plus decodes video in software; its hardware video decoder is
+  not supported yet. Videos above 1440p get the stutter warning there.
+- Video playback is not yet tested on hardware.
+
 ## 1.4.0 - 2026-12-04
 
 **TinyMusicOS is now called BSPlayer**, like the player it runs. The project has

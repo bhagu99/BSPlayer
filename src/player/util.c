@@ -293,6 +293,56 @@ int is_audio_file(const char *name)
     return 0;
 }
 
+/* containers the video player handles (Videos section) */
+static const char *video_exts[] = { ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi",
+                                    ".ts",  ".m2ts", ".mts", ".mpg", ".mpeg", ".3gp" };
+
+int is_video_file(const char *name)
+{
+    for (size_t i = 0; i < ARRAY_LEN(video_exts); i++)
+        if (str_ends_with_ci(name, video_exts[i]))
+            return 1;
+    return 0;
+}
+
+const char *lang_name(const char *code)
+{
+    static const char *const map[][3] = {
+        { "eng", "en", "English" },  { "hin", "hi", "Hindi" },     { "spa", "es", "Spanish" },
+        { "fra", "fr", "French" },   { "fre", "", "French" },      { "deu", "de", "German" },
+        { "ger", "", "German" },     { "ita", "it", "Italian" },   { "por", "pt", "Portuguese" },
+        { "rus", "ru", "Russian" },  { "jpn", "ja", "Japanese" },  { "kor", "ko", "Korean" },
+        { "zho", "zh", "Chinese" },  { "chi", "", "Chinese" },     { "ara", "ar", "Arabic" },
+        { "ben", "bn", "Bengali" },  { "tam", "ta", "Tamil" },     { "tel", "te", "Telugu" },
+        { "mar", "mr", "Marathi" },  { "guj", "gu", "Gujarati" },  { "kan", "kn", "Kannada" },
+        { "mal", "ml", "Malayalam" }, { "pan", "pa", "Punjabi" },  { "urd", "ur", "Urdu" },
+        { "nld", "nl", "Dutch" },    { "dut", "", "Dutch" },       { "swe", "sv", "Swedish" },
+        { "nor", "no", "Norwegian" }, { "dan", "da", "Danish" },   { "fin", "fi", "Finnish" },
+        { "pol", "pl", "Polish" },   { "tur", "tr", "Turkish" },   { "ell", "el", "Greek" },
+        { "gre", "", "Greek" },      { "heb", "he", "Hebrew" },    { "tha", "th", "Thai" },
+        { "vie", "vi", "Vietnamese" }, { "ind", "id", "Indonesian" }, { "ukr", "uk", "Ukrainian" },
+        { "ces", "cs", "Czech" },    { "cze", "", "Czech" },       { "hun", "hu", "Hungarian" },
+        { "ron", "ro", "Romanian" }, { "rum", "", "Romanian" },    { "nep", "ne", "Nepali" },
+    };
+    if (!code || !*code)
+        return "";
+    for (size_t i = 0; i < ARRAY_LEN(map); i++)
+        if (!strcasecmp(code, map[i][0]) || (map[i][1][0] && !strcasecmp(code, map[i][1])))
+            return map[i][2];
+    return code;
+}
+
+uint64_t hash64(const void *data, size_t n, uint64_t seed)
+{
+    const unsigned char *p = data;
+    uint64_t h = 1469598103934665603ULL ^ seed;
+    for (size_t i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 int is_playlist_file(const char *name)
 {
     return str_ends_with_ci(name, ".m3u") || str_ends_with_ci(name, ".m3u8");

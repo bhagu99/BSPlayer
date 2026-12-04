@@ -7,6 +7,8 @@
 #include "input.h"
 #include "media.h"
 #include "util.h"
+#include "video.h"
+#include "videopos.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -84,6 +86,7 @@ int list_count(int v)
 {
     switch (v) {
     case V_LIBRARY: return G.libn;
+    case V_VIDEOS: return G.vfn;
     case V_FOLDERS: return G.fen;
     case V_QUEUE: return G.qn;
     case V_PLAYLISTS: return G.pln;
@@ -496,16 +499,94 @@ static int cmp_track(const void *a, const void *b)
     return natcmp((*(track_t *const *)a)->path, (*(track_t *const *)b)->path);
 }
 
+static int vid_find(const char *path)
+{
+    for (int i = 0; i < G.vidn; i++)
+        if (!strcmp(G.vidv[i]->path, path))
+            return i;
+    return -1;
+}
+
+/* the videos shown for the selected chip (All, a folder, Continue watching) */
+static void vfilter_rebuild(void)
+{
+    list_t *l = &G.lists[V_VIDEOS];
+    int selv = l->sel >= 0 && l->sel < G.vfn ? G.vf[l->sel] : -1;
+    G.vf = xrealloc(G.vf, (size_t)(G.vidn + 1) * sizeof *G.vf);
+    G.vfn = 0;
+    if (G.vchip < 0 || G.vchip > G.nchips + 1)
+        G.vchip = 0;
+    if (G.vchip == G.nchips + 1) { /* Continue watching: most recent first */
+        for (int k = 0; k < vpos_count() && G.vfn < G.vidn; k++) {
+            int i = vid_find(vpos_path(k));
+            if (i >= 0)
+                G.vf[G.vfn++] = i;
+        }
+    } else {
+        for (int i = 0; i < G.vidn; i++)
+            if (G.vchip == 0 || !strcmp(G.vtop[i], G.chips[G.vchip - 1]))
+                G.vf[G.vfn++] = i;
+    }
+    l->sel = 0;
+    for (int k = 0; k < G.vfn; k++)
+        if (G.vf[k] == selv)
+            l->sel = k;
+    if (l->top >= G.vfn)
+        l->top = 0;
+    G.vpos_seen = vpos_serial();
+    G.dirty |= DIRTY_FULL;
+}
+
+typedef struct {
+    const char *name;
+    int n;
+} chipcount_t;
+
+static int cmp_chip_n(const void *a, const void *b)
+{
+    const chipcount_t *x = a, *y = b;
+    return x->n != y->n ? y->n - x->n : natcmp(x->name, y->name);
+}
+
+static int cmp_chip_name(const void *a, const void *b)
+{
+    return natcmp(((const chipcount_t *)a)->name, ((const chipcount_t *)b)->name);
+}
+
 static void libview_rebuild(void)
 {
     list_t *l = &G.lists[V_LIBRARY];
     char *selpath = (l->sel >= 0 && l->sel < G.libn) ? xstrdup(G.libv[l->sel]->path) : NULL;
+    char *chipname = G.vchip > 0 && G.vchip <= G.nchips ? xstrdup(G.chips[G.vchip - 1]) : NULL;
+    int chip_cont = G.vchip > 0 && G.vchip == G.nchips + 1;
+    for (int i = 0; i < G.vidn; i++)
+        free(G.vtop[i]);
     lib_lock();
     G.libv = xrealloc(G.libv, (size_t)(L.ntracks + 1) * sizeof *G.libv);
-    if (L.ntracks)
-        memcpy(G.libv, L.tracks, (size_t)L.ntracks * sizeof *G.libv);
-    G.libn = L.ntracks;
+    G.vidv = xrealloc(G.vidv, (size_t)(L.ntracks + 1) * sizeof *G.vidv);
+    G.libn = G.vidn = 0;
+    for (int i = 0; i < L.ntracks; i++) {
+        track_t *t = L.tracks[i];
+        if (t->is_video)
+            G.vidv[G.vidn++] = t;
+        else
+            G.libv[G.libn++] = t;
+    }
     G.lib_gen_seen = L.gen;
+    qsort(G.vidv, (size_t)G.vidn, sizeof *G.vidv, cmp_track);
+    /* top-level folder of each video on its drive: the folder chips */
+    G.vtop = xrealloc(G.vtop, (size_t)(G.vidn + 1) * sizeof *G.vtop);
+    for (int i = 0; i < G.vidn; i++) {
+        const track_t *t = G.vidv[i];
+        const char *rel = NULL;
+        for (int k = 0; k < MAX_VOLUMES && !rel; k++)
+            if (L.vols[k].used && L.vols[k].uid == t->vol && path_is_under(t->path, L.vols[k].mnt))
+                rel = t->path + strlen(L.vols[k].mnt);
+        while (rel && *rel == '/')
+            rel++;
+        const char *slash = rel ? strchr(rel, '/') : NULL;
+        G.vtop[i] = slash ? strndup(rel, (size_t)(slash - rel)) : xstrdup("");
+    }
     lib_unlock();
     qsort(G.libv, (size_t)G.libn, sizeof *G.libv, cmp_track);
     if (selpath) {
@@ -516,6 +597,42 @@ static void libview_rebuild(void)
             }
         free(selpath);
     }
+
+    /* chips: the 10 folders with the most videos, by name */
+    chipcount_t cc[64];
+    int ncc = 0;
+    for (int i = 0; i < G.vidn; i++) {
+        if (!G.vtop[i][0])
+            continue;
+        int k;
+        for (k = 0; k < ncc; k++)
+            if (!strcmp(cc[k].name, G.vtop[i]))
+                break;
+        if (k < ncc)
+            cc[k].n++;
+        else if (ncc < (int)ARRAY_LEN(cc))
+            cc[ncc++] = (chipcount_t){ G.vtop[i], 1 };
+    }
+    qsort(cc, (size_t)ncc, sizeof cc[0], cmp_chip_n);
+    ncc = MIN(ncc, 10);
+    qsort(cc, (size_t)ncc, sizeof cc[0], cmp_chip_name);
+    if (ncc == 1 && cc[0].n == G.vidn) /* one folder holds everything: All says it */
+        ncc = 0;
+    for (int i = 0; i < G.nchips; i++)
+        free(G.chips[i]);
+    G.nchips = ncc;
+    for (int i = 0; i < ncc; i++)
+        G.chips[i] = xstrdup(cc[i].name);
+    G.vchip = 0;
+    if (chip_cont)
+        G.vchip = G.nchips + 1;
+    for (int i = 0; chipname && i < G.nchips; i++)
+        if (!strcmp(G.chips[i], chipname))
+            G.vchip = i + 1;
+    free(chipname);
+    vfilter_rebuild();
+    if (G.vp.upnext >= 0) /* the countdown keeps pointing at the same video */
+        G.vp.upnext = vid_find(G.vp.pending);
     last_lib_rebuild = now_ms();
     G.dirty |= DIRTY_FULL;
 }
@@ -756,7 +873,7 @@ static void playlist_save_queue(void)
 static void capture_position(void)
 {
     audio_get_status(&G.as);
-    if (G.as.path[0] && !G.as.live && (G.as.state == AS_PLAYING || G.as.state == AS_PAUSED)) {
+    if (G.as.path[0] && !G.as.live && !G.as.video && (G.as.state == AS_PLAYING || G.as.state == AS_PAUSED)) {
         str_copy(G.set.resume_path, sizeof G.set.resume_path, G.as.path);
         G.set.resume_pos = G.as.pos;
         G.set.resume_playing = G.as.state == AS_PLAYING;
@@ -780,11 +897,655 @@ static void save_state_now(void)
     G.last_pos_save = now_ms();
 }
 
+/* ---------------- videos ----------------
+ * A video takes over the whole screen. The music is paused when it starts and
+ * stays paused afterwards (restored at the same position). */
+
+static char board[32]; /* "rpi3b", "opi5plus", "" = desktop */
+static void open_dialog(int d, const char *arg);
+
+static void read_board(void)
+{
+    FILE *f = fopen("/etc/bsplayer-board", "r");
+    if (f) {
+        if (fgets(board, sizeof board, f))
+            board[strcspn(board, "\r\n \t")] = 0;
+        fclose(f);
+    }
+}
+
+static void video_screen(int *w, int *h)
+{
+    surface_t *s = gfx_surface();
+    *w = s ? s->w : 1280;
+    *h = s ? s->h : 720;
+}
+
+static void vpos_mark(void)
+{
+    if (!G.vpos_due)
+        G.vpos_due = now_ms() + 2000;
+}
+
+static void video_show_controls(int ms)
+{
+    G.vp.controls = 1;
+    G.vp.controls_until = now_ms() + ms;
+    G.dirty |= DIRTY_FULL;
+}
+
+static void video_bubble(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void video_bubble(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(G.vp.bubble, sizeof G.vp.bubble, fmt, ap);
+    va_end(ap);
+    G.vp.bubble_until = now_ms() + 1200;
+    G.dirty |= DIRTY_FULL;
+}
+
+/* extra audio delay: Bluetooth speakers play late, the picture waits for them */
+static void video_apply_delay(void)
+{
+    int ms = G.vp.delay_ms;
+    if (ms < 0)
+        ms = str_starts_with(G.set.output, "bt:") ? 150 : 0;
+    video_set_delay(ms / 1000.0);
+}
+
+static const char *codec_label(const char *c)
+{
+    static const char *const map[][2] = { { "h264", "H.264" },       { "hevc", "HEVC" },  { "vp9", "VP9" },
+                                          { "vp8", "VP8" },          { "av1", "AV1" },    { "mpeg4", "MPEG-4" },
+                                          { "mpeg2video", "MPEG-2" }, { "mpeg1video", "MPEG-1" },
+                                          { "msmpeg4v3", "DivX 3" } };
+    for (size_t i = 0; i < ARRAY_LEN(map); i++)
+        if (!strcmp(c, map[i][0]))
+            return map[i][1];
+    return c;
+}
+
+/* "Too demanding": the video will probably stutter on this board */
+static int video_too_heavy(const track_t *t, char *why, size_t n)
+{
+    int lo = MIN(t->width, t->height), hi = MAX(t->width, t->height);
+    if (lo <= 0)
+        return 0;
+    const char *c = t->vcodec, *cl = codec_label(t->vcodec);
+    char res[16];
+    snprintf(res, sizeof res, "%dp", lo);
+    if (!strcmp(board, "rpi3b")) {
+        int hw = G.set.v_hw && video_hw_h264_available();
+        int heavy;
+        if (lo > 1088 || hi > 1920)
+            heavy = 1;
+        else if (!strcmp(c, "h264"))
+            heavy = hw ? (lo > 720 && t->fps > 31) : lo > 720;
+        else if (!strcmp(c, "hevc") || !strcmp(c, "av1"))
+            heavy = lo > 720;
+        else if (!strcmp(c, "vp9"))
+            heavy = lo > 480;
+        else
+            heavy = lo > 720;
+        if (heavy)
+            snprintf(why, n, "This %s %s video is more than the Raspberry Pi 3B can decode smoothly. It may stutter.",
+                     res, cl);
+        return heavy;
+    }
+    if (!strcmp(board, "opi5plus") && (lo > 1440 || hi > 2560)) {
+        snprintf(why, n, "This %s %s video is decoded without hardware help and may stutter.", res, cl);
+        return 1;
+    }
+    return 0;
+}
+
+static void video_save_pos(void)
+{
+    vplay_t *v = &G.vp;
+    audio_get_status(&G.as);
+    if (!v->active || !G.as.video || strcmp(G.as.path, v->path))
+        return;
+    double pos = G.as.pos, dur = G.as.dur > 0 ? G.as.dur : v->dur;
+    if (dur > 0 && pos >= dur * 0.95)
+        vpos_remove(v->path); /* watched to the end */
+    else if (pos > 30)
+        vpos_set(v->path, pos, dur);
+    else
+        return;
+    vpos_mark();
+}
+
+static void video_start(const char *path, double pos)
+{
+    vplay_t *v = &G.vp;
+    audio_get_status(&G.as);
+    if (!v->active) {
+        v->had_music = 0;
+        if (G.as.live && G.as.state != AS_STOPPED) {
+            bt_player("Pause"); /* the phone keeps its place */
+        } else if (G.as.path[0] && !G.as.video &&
+                   (G.as.state == AS_PLAYING || G.as.state == AS_PAUSED || G.as.state == AS_LOADING)) {
+            capture_position();
+            v->had_music = 1;
+            str_copy(v->music_path, sizeof v->music_path, G.as.path);
+            v->music_pos = G.as.pos;
+            G.set.resume_pos = G.as.pos;
+            G.set.resume_playing = 0; /* stays paused afterwards */
+            mark_settings();
+        }
+    } else {
+        video_save_pos();
+    }
+    const track_t *t = NULL;
+    int vi = vid_find(path);
+    if (vi >= 0)
+        t = G.vidv[vi];
+    str_copy(v->path, sizeof v->path, path);
+    if (t && t->title)
+        str_copy(v->title, sizeof v->title, t->title);
+    else {
+        char *tt = title_from_filename(path);
+        str_copy(v->title, sizeof v->title, tt);
+        free(tt);
+    }
+    v->active = 1;
+    v->ended = 0;
+    v->upnext = -1;
+    v->sheet = 0;
+    v->sheet_sel = 0;
+    v->bubble[0] = 0;
+    v->dur = t ? t->duration : 0;
+    v->fit = CLAMP(G.set.v_fit, 0, VFIT_COUNT - 1);
+    v->delay_ms = G.set.v_delay_ms;
+    v->astream = -1;
+    v->last_save = now_ms();
+    memset(&v->tracks, 0, sizeof v->tracks);
+    v->tracks.cur_audio = v->tracks.cur_sub = -1;
+
+    /* subtitles: Off, the .srt files next to the video, then the file's own */
+    sub_clear();
+    char paths[8][1024], labels[8][48];
+    int nf = sub_find_files(path, paths, labels, 8);
+    v->nsubch = 1;
+    str_copy(v->subch_label[0], sizeof v->subch_label[0], "Off");
+    v->subch_src[0] = v->subch_stream[0] = -1;
+    for (int k = 0; k < nf && v->nsubch < SUBCH_MAX; k++) {
+        if (sub_load_srt(paths[k], SUB_SRC_FILE + k) <= 0)
+            continue;
+        int c = v->nsubch++;
+        str_copy(v->subch_label[c], sizeof v->subch_label[c], labels[k]);
+        v->subch_src[c] = SUB_SRC_FILE + k;
+        v->subch_stream[c] = -1;
+    }
+    v->subch = 0;
+    v->sstream = -1;
+    if (G.set.v_subs) {
+        if (v->nsubch > 1)
+            v->subch = 1;
+        else
+            v->sstream = -2; /* the file's default subtitles, if it has any */
+    }
+
+    int sw, sh;
+    video_screen(&sw, &sh);
+    video_set_screen(sw, sh, v->fit);
+    video_apply_delay();
+    video_opts_t o = { -1, v->sstream, G.set.v_hw };
+    audio_play_video(path, pos, 0, &o);
+    audio_get_status(&G.as);
+    lib_pause_thumbs(1);
+    reset_art();
+    video_show_controls(3000);
+    if (pos > 0) {
+        char ts[32];
+        fmt_time(ts, sizeof ts, pos);
+        video_bubble("From %s", ts);
+    }
+    LOG("video: %s from %.1f s", path, pos);
+}
+
+/* checks: 1 = warn about too demanding videos, 2 = ask before resuming */
+static void video_open(const char *path, int checks)
+{
+    int vi = vid_find(path);
+    const track_t *t = vi >= 0 ? G.vidv[vi] : NULL;
+    char why[300];
+    if ((checks & 1) && t && video_too_heavy(t, why, sizeof why)) {
+        str_copy(G.vp.pending, sizeof G.vp.pending, path);
+        open_dialog(DLG_HEAVY, why);
+        return;
+    }
+    double dur = 0, pos = vpos_get(path, &dur);
+    if (dur <= 0 && t)
+        dur = t->duration;
+    if (pos > 60 && (dur <= 0 || pos < dur * 0.95)) {
+        if (G.set.v_resume == VRESUME_RESTART) {
+            pos = 0;
+        } else if (G.set.v_resume == VRESUME_ASK && (checks & 2)) {
+            str_copy(G.vp.pending, sizeof G.vp.pending, path);
+            G.vp.pending_pos = pos;
+            open_dialog(DLG_RESUME, t ? track_title(t) : path_basename(path));
+            return;
+        }
+        pos = MAX(0, pos - 3); /* a little context */
+    } else {
+        pos = 0;
+    }
+    video_start(path, pos);
+}
+
+static void video_exit(void)
+{
+    vplay_t *v = &G.vp;
+    if (!v->active)
+        return;
+    video_save_pos();
+    v->active = 0;
+    v->sheet = 0;
+    v->upnext = -1;
+    audio_stop();
+    sub_clear();
+    lib_pause_thumbs(0);
+    if (v->had_music && path_on_volume(v->music_path) && access(v->music_path, R_OK) == 0) {
+        audio_play(v->music_path, v->music_pos, 1);
+        reset_art();
+    }
+    v->had_music = 0;
+    if (G.data_ok && G.vpos_due) {
+        vpos_save();
+        G.vpos_due = 0;
+    }
+    vfilter_rebuild();
+    for (int k = 0; k < G.vfn; k++) /* keep the video just watched selected */
+        if (!strcmp(G.vidv[G.vf[k]]->path, v->path))
+            G.lists[V_VIDEOS].sel = k;
+    G.lists[V_VIDEOS].free_scroll = 0;
+    G.view = V_VIDEOS;
+    G.dirty |= DIRTY_FULL;
+}
+
+/* the video before/after the current one in the same folder, -1 = none */
+static int video_neighbor(int dir)
+{
+    int i = vid_find(G.vp.path);
+    if (i < 0)
+        return -1;
+    int j = i + dir;
+    if (j < 0 || j >= G.vidn)
+        return -1;
+    char *a = path_dirname_dup(G.vidv[i]->path), *b = path_dirname_dup(G.vidv[j]->path);
+    int same = !strcmp(a, b);
+    free(a);
+    free(b);
+    return same ? j : -1;
+}
+
+static void video_skip(int dir)
+{
+    int j = video_neighbor(dir);
+    if (j < 0) {
+        video_bubble(dir > 0 ? "Last video in this folder" : "First video in this folder");
+        return;
+    }
+    char *p = xstrdup(G.vidv[j]->path);
+    video_open(p, 0);
+    free(p);
+}
+
+static void video_ended(void)
+{
+    vplay_t *v = &G.vp;
+    vpos_remove(v->path);
+    vpos_mark();
+    v->ended = 1;
+    int j = G.set.v_next ? video_neighbor(1) : -1;
+    if (j < 0) {
+        video_exit();
+        return;
+    }
+    v->upnext = j;
+    str_copy(v->pending, sizeof v->pending, G.vidv[j]->path);
+    v->upnext_at = now_ms() + 5000;
+    v->sheet = 0;
+    v->controls = 1;
+    G.dirty |= DIRTY_FULL;
+}
+
+static void video_upnext_go(int play)
+{
+    vplay_t *v = &G.vp;
+    if (v->upnext < 0)
+        return;
+    v->upnext = -1;
+    if (play) {
+        char *p = xstrdup(v->pending);
+        video_open(p, 0);
+        free(p);
+    } else {
+        video_exit();
+    }
+}
+
+static void video_toggle_pause(void)
+{
+    audio_get_status(&G.as);
+    if (G.vp.ended)
+        return;
+    int pause = G.as.state == AS_PLAYING || G.as.state == AS_LOADING;
+    audio_set_paused(pause);
+    video_show_controls(pause ? 0 : 2500);
+}
+
+static void video_seek_rel(double d)
+{
+    audio_get_status(&G.as);
+    if (G.vp.ended || (G.as.state != AS_PLAYING && G.as.state != AS_PAUSED))
+        return;
+    double dur = G.as.dur > 0 ? G.as.dur : G.vp.dur;
+    double to = G.as.pos + d;
+    if (dur > 0)
+        to = MIN(to, dur - 1);
+    to = MAX(to, 0);
+    audio_seek(to);
+    char ts[32];
+    fmt_time(ts, sizeof ts, to);
+    video_bubble("%s%d s  \xC2\xB7  %s", d < 0 ? "\xE2\x88\x92" : "+", (int)fabs(d), ts);
+}
+
+/* the decoder reads other streams: reopen at the same position */
+static void video_restart(void)
+{
+    vplay_t *v = &G.vp;
+    audio_get_status(&G.as);
+    int paused = G.as.state == AS_PAUSED;
+    double pos = G.as.pos;
+    video_opts_t o = { v->astream, v->sstream, G.set.v_hw };
+    audio_play_video(v->path, pos, paused, &o);
+}
+
+static void video_set_audio(int k)
+{
+    vplay_t *v = &G.vp;
+    if (k < 0 || k >= v->tracks.n_audio)
+        return;
+    video_bubble("Audio: %s", v->tracks.audio_lang[k]);
+    if (v->tracks.audio_idx[k] == v->tracks.cur_audio)
+        return;
+    v->astream = v->tracks.audio_idx[k];
+    video_restart();
+}
+
+static void video_cycle_audio(void)
+{
+    vplay_t *v = &G.vp;
+    if (v->tracks.n_audio < 2) {
+        video_bubble(v->tracks.n_audio ? "Only one audio track" : "No sound");
+        return;
+    }
+    int k = 0;
+    for (int i = 0; i < v->tracks.n_audio; i++)
+        if (v->tracks.audio_idx[i] == v->tracks.cur_audio)
+            k = i;
+    video_set_audio((k + 1) % v->tracks.n_audio);
+}
+
+static void video_set_sub(int c)
+{
+    vplay_t *v = &G.vp;
+    if (c < 0 || c >= v->nsubch)
+        return;
+    v->subch = c;
+    video_bubble("Subtitles: %s", v->subch_label[c]);
+    int st = v->subch_stream[c];
+    if (st >= 0 && st != v->tracks.cur_sub) { /* the decoder reads this stream from now on */
+        v->sstream = st;
+        video_restart();
+    }
+    G.dirty |= DIRTY_FULL;
+}
+
+static void video_set_fit(int f)
+{
+    static const char *const names[VFIT_COUNT] = { "Fit", "Fill", "Stretch" };
+    int sw, sh;
+    G.vp.fit = (f % VFIT_COUNT + VFIT_COUNT) % VFIT_COUNT;
+    video_screen(&sw, &sh);
+    video_set_screen(sw, sh, G.vp.fit);
+    video_bubble("%s", names[G.vp.fit]);
+}
+
+static void video_set_delay_ms(int ms)
+{
+    G.vp.delay_ms = ms < 0 ? -1 : CLAMP(ms, 0, 500);
+    G.set.v_delay_ms = G.vp.delay_ms; /* a property of the speaker: kept for the next videos */
+    mark_settings();
+    video_apply_delay();
+    if (G.vp.delay_ms < 0)
+        video_bubble("Audio delay: auto");
+    else
+        video_bubble("Audio delay: %d ms", G.vp.delay_ms);
+}
+
+static void video_open_sheet(int open)
+{
+    G.vp.sheet = open;
+    G.vp.sheet_sel = 0;
+    video_show_controls(open ? 0 : 2500);
+}
+
+/* the file's own subtitle streams join the choices once it is open */
+static void video_tracks_changed(void)
+{
+    vplay_t *v = &G.vp;
+    audio_get_tracks(&v->tracks);
+    audio_get_status(&G.as);
+    if (G.as.dur > 0)
+        v->dur = G.as.dur;
+    int keep = 1;
+    while (keep < v->nsubch && v->subch_stream[keep] < 0)
+        keep++;
+    int cur_stream = v->subch < v->nsubch ? v->subch_stream[v->subch] : -1;
+    v->nsubch = keep;
+    for (int k = 0; k < v->tracks.n_sub && v->nsubch < SUBCH_MAX; k++) {
+        int c = v->nsubch++;
+        str_copy(v->subch_label[c], sizeof v->subch_label[c], v->tracks.sub_label[k]);
+        v->subch_src[c] = v->tracks.sub_idx[k];
+        v->subch_stream[c] = v->tracks.sub_idx[k];
+        if (cur_stream == v->tracks.sub_idx[k])
+            v->subch = c;
+    }
+    if (v->subch >= v->nsubch)
+        v->subch = 0;
+    /* subtitles on by default and no .srt file: show the stream the decoder picked */
+    if (v->sstream == -2 && v->subch == 0 && v->tracks.cur_sub >= 0)
+        for (int c = keep; c < v->nsubch; c++)
+            if (v->subch_stream[c] == v->tracks.cur_sub)
+                v->subch = c;
+    if (v->sstream == -2)
+        v->sstream = v->tracks.cur_sub;
+    G.dirty |= DIRTY_FULL;
+}
+
+static void video_action(int action, int arg)
+{
+    switch (action) {
+    case A_V_BACK: video_exit(); break;
+    case A_V_PLAY: video_toggle_pause(); break;
+    case A_V_REW: video_seek_rel(-10); break;
+    case A_V_FWD: video_seek_rel(30); break;
+    case A_V_PREV: video_skip(-1); break;
+    case A_V_NEXT: video_skip(1); break;
+    case A_V_ATRACK: video_cycle_audio(); break;
+    case A_V_SUBS: video_set_sub((G.vp.subch + 1) % MAX(G.vp.nsubch, 1)); break;
+    case A_V_OPTIONS: video_open_sheet(!G.vp.sheet); break;
+    case A_V_SHEET_AUDIO: video_set_audio(arg); break;
+    case A_V_SHEET_SUB: video_set_sub(arg); break;
+    case A_V_SHEET_FIT: video_set_fit(arg); break;
+    case A_V_DELAY: video_set_delay_ms((G.vp.delay_ms < 0 ? 0 : G.vp.delay_ms) + arg * 25); break;
+    case A_V_DELAY_AUTO: video_set_delay_ms(-1); break;
+    case A_V_SHEET_CLOSE: video_open_sheet(0); break;
+    case A_V_UPNEXT: video_upnext_go(arg); break;
+    }
+    G.dirty |= DIRTY_FULL;
+}
+
+static void video_key(int code, int rep)
+{
+    vplay_t *v = &G.vp;
+    if (v->sheet) {
+        switch (code) {
+        case KEY_UP: v->sheet_sel = MAX(0, v->sheet_sel - 1); G.dirty |= DIRTY_FULL; return;
+        case KEY_DOWN: v->sheet_sel = MIN(MAX(v->sheet_n - 1, 0), v->sheet_sel + 1); G.dirty |= DIRTY_FULL; return;
+        case KEY_LEFT: case KEY_RIGHT:
+            if (v->sheet_sel < v->sheet_n && v->sheet_item[v->sheet_sel].action == A_V_DELAY) {
+                video_action(A_V_DELAY, code == KEY_LEFT ? -1 : 1);
+                return;
+            }
+            break;
+        case KEY_ENTER: case KEY_KPENTER: case KEY_SPACE:
+            if (!rep && v->sheet_sel < v->sheet_n)
+                video_action(v->sheet_item[v->sheet_sel].action, v->sheet_item[v->sheet_sel].arg);
+            return;
+        case KEY_ESC: case KEY_BACKSPACE: case KEY_O: case KEY_TAB:
+            if (!rep)
+                video_open_sheet(0);
+            return;
+        }
+    }
+    if (v->upnext >= 0) {
+        if (code == KEY_ENTER || code == KEY_KPENTER || code == KEY_SPACE || code == KEY_N || code == KEY_NEXTSONG) {
+            if (!rep)
+                video_upnext_go(1);
+            return;
+        }
+        if (code == KEY_ESC || code == KEY_BACKSPACE || code == KEY_X || code == KEY_STOPCD) {
+            if (!rep)
+                video_upnext_go(0);
+            return;
+        }
+    }
+    switch (code) {
+    case KEY_SPACE: case KEY_PLAYPAUSE: case KEY_PLAYCD: case KEY_PAUSECD:
+        if (!rep)
+            video_toggle_pause();
+        return;
+    case KEY_LEFT: case KEY_COMMA: case KEY_LEFTBRACE: case KEY_REWIND: video_seek_rel(-10); break;
+    case KEY_RIGHT: case KEY_DOT: case KEY_RIGHTBRACE: case KEY_FASTFORWARD: video_seek_rel(30); break;
+    case KEY_UP: case KEY_EQUAL: case KEY_KPPLUS: case KEY_VOLUMEUP: set_volume(G.set.volume + 5); break;
+    case KEY_DOWN: case KEY_MINUS: case KEY_KPMINUS: case KEY_VOLUMEDOWN: set_volume(G.set.volume - 5); break;
+    case KEY_M: case KEY_MUTE:
+        if (!rep)
+            toggle_mute();
+        break;
+    case KEY_P: case KEY_B: case KEY_PREVIOUSSONG:
+        if (!rep)
+            video_skip(-1);
+        return;
+    case KEY_N: case KEY_NEXTSONG:
+        if (!rep)
+            video_skip(1);
+        return;
+    case KEY_A:
+        if (!rep)
+            video_cycle_audio();
+        break;
+    case KEY_S:
+        if (!rep)
+            video_action(A_V_SUBS, 0);
+        break;
+    case KEY_F:
+        if (!rep)
+            video_set_fit(v->fit + 1);
+        break;
+    case KEY_O: case KEY_TAB:
+        if (!rep)
+            video_open_sheet(1);
+        return;
+    case KEY_ENTER: case KEY_KPENTER:
+        if (!rep) {
+            if (v->controls)
+                v->controls_until = 0; /* hidden at the next tick */
+            else
+                video_show_controls(3000);
+        }
+        return;
+    case KEY_ESC: case KEY_BACKSPACE: case KEY_X: case KEY_STOPCD:
+        if (!rep)
+            video_exit();
+        return;
+    default:
+        return;
+    }
+    video_show_controls(2500);
+}
+
+/* a tap on the picture: show/hide the controls; double tap left/right seeks */
+static void video_tap(int x)
+{
+    vplay_t *v = &G.vp;
+    int sw, sh;
+    video_screen(&sw, &sh);
+    int zone = x < sw / 3 ? 0 : x >= sw * 2 / 3 ? 2 : 1;
+    int64_t now = now_ms();
+    if (zone != 1 && zone == v->last_tap_zone && now - v->last_tap < 400) {
+        v->controls = v->ctl_before_tap;
+        v->controls_until = now + 2500;
+        video_seek_rel(zone == 0 ? -10 : 30);
+        v->last_tap = now; /* keep tapping to seek further */
+        return;
+    }
+    v->ctl_before_tap = v->controls;
+    v->last_tap = now;
+    v->last_tap_zone = zone;
+    if (v->sheet)
+        video_open_sheet(0);
+    else if (v->controls)
+        v->controls_until = 0;
+    else
+        video_show_controls(3000);
+    G.dirty |= DIRTY_FULL;
+}
+
+/* periodic video work; returns the longest wait until it needs to run again */
+static int video_tick(int64_t now)
+{
+    vplay_t *v = &G.vp;
+    int t = 1000;
+    audio_get_status(&G.as);
+    if (v->upnext >= 0) {
+        if (now >= v->upnext_at) {
+            video_upnext_go(1);
+            return 50;
+        }
+        G.dirty |= DIRTY_FULL; /* the countdown */
+        t = 250;
+    } else if (v->controls && !v->sheet && G.as.state == AS_PLAYING && now >= v->controls_until) {
+        v->controls = 0;
+        G.dirty |= DIRTY_FULL;
+    }
+    if (v->controls && !v->sheet && G.as.state == AS_PLAYING)
+        t = (int)MIN((int64_t)t, MAX(v->controls_until - now, 20));
+    if (v->bubble[0]) {
+        if (now >= v->bubble_until) {
+            v->bubble[0] = 0;
+            G.dirty |= DIRTY_FULL;
+        } else {
+            t = (int)MIN((int64_t)t, MAX(v->bubble_until - now, 20));
+        }
+    }
+    if (G.as.state == AS_PLAYING && now - v->last_save > 10000) {
+        v->last_save = now;
+        video_save_pos();
+    }
+    return t;
+}
+
 /* ---------------- storage hotplug + resume ---------------- */
 
 static void try_resume(void)
 {
-    if (!G.resume_pending || !G.set.resume_path[0])
+    if (!G.resume_pending || !G.set.resume_path[0] || G.vp.active)
         return;
     if (!path_on_volume(G.set.resume_path) || access(G.set.resume_path, R_OK) != 0)
         return;
@@ -820,6 +1581,10 @@ static void handle_mounts(int force)
             toast("%s", msg);
         if (!G.cwd || !path_on_volume(G.cwd))
             folder_open(NULL, NULL);
+        if (G.vp.active && !path_on_volume(G.vp.path)) {
+            video_exit();
+            toast("Video stopped: storage removed");
+        }
         audio_get_status(&G.as);
         if (G.as.path[0] && !G.as.live && G.as.state != AS_STOPPED && G.as.state != AS_ERROR &&
             !path_on_volume(G.as.path)) {
@@ -835,10 +1600,35 @@ static void handle_mounts(int force)
 
 /* ---------------- audio events ---------------- */
 
+static void handle_video_audio(unsigned ev)
+{
+    if (!G.as.video) /* a late event of the music played before */
+        return;
+    if (ev & AEV_META)
+        video_tracks_changed();
+    if ((ev & AEV_TRACK_END) && G.as.state == AS_STOPPED)
+        video_ended();
+    if (ev & AEV_ERROR) {
+        char msg[200];
+        snprintf(msg, sizeof msg, "Cannot play %s (%s)", path_basename(G.vp.path), G.as.error);
+        video_exit();
+        toast("%s", msg);
+    }
+    if ((ev & AEV_DEVICE) && !G.as.device_ok)
+        video_bubble("Audio output unavailable");
+    G.dirty |= DIRTY_FULL;
+}
+
 static void handle_audio(void)
 {
     unsigned ev = audio_take_events();
     audio_get_status(&G.as);
+    if (G.vp.active) {
+        handle_video_audio(ev);
+        return;
+    }
+    if (G.as.video) /* the video just left: its last events */
+        return;
     if (ev & AEV_META) {
         G.fail_count = 0;
         reset_art();
@@ -874,7 +1664,7 @@ static void handle_audio(void)
         toast("Could not receive Bluetooth audio (%s)", G.as.error);
         ev &= ~(unsigned)AEV_ERROR;
     }
-    if (ev & AEV_TRACK_END)
+    if ((ev & AEV_TRACK_END) && G.as.state == AS_STOPPED)
         next_track(NEXT_AUTO);
     if (ev & AEV_ERROR) {
         const char *base = path_basename(G.as.path);
@@ -942,6 +1732,8 @@ static const bt_dev_t *bt_selected(void)
 
 static void bt_stream_start(void)
 {
+    if (G.vp.active)
+        video_exit(); /* the phone takes over */
     if (!live_now()) {
         capture_position(); /* the library resumes from here later */
         if (G.set.resume_path[0])
@@ -1117,10 +1909,16 @@ static void open_dialog(int d, const char *arg)
 
 static void dialog_cancel(void)
 {
-    if (G.dialog == DLG_BT_PAIR)
+    int d = G.dialog;
+    if (d == DLG_BT_PAIR)
         bt_prompt_answer(BT.prompt.kind == BT_PROMPT_SHOW); /* Hide keeps a shown code valid */
     G.dialog = DLG_NONE;
     G.dirty |= DIRTY_FULL;
+    if (d == DLG_RESUME) { /* "Start over" */
+        char *p = xstrdup(G.vp.pending);
+        video_start(p, 0);
+        free(p);
+    }
 }
 
 static void dialog_confirm(void)
@@ -1148,6 +1946,18 @@ static void dialog_confirm(void)
     case DLG_BT_PAIR:
         bt_prompt_answer(1);
         break;
+    case DLG_RESUME: {
+        char *p = xstrdup(G.vp.pending);
+        video_start(p, MAX(0, G.vp.pending_pos - 3));
+        free(p);
+        break;
+    }
+    case DLG_HEAVY: {
+        char *p = xstrdup(G.vp.pending);
+        video_open(p, 2); /* play anyway (still asks about resuming) */
+        free(p);
+        break;
+    }
     case DLG_CLEAR_QUEUE:
         audio_stop();
         queue_clear();
@@ -1246,6 +2056,12 @@ static void activate(void)
     case V_FOLDERS:
         folder_activate(i);
         break;
+    case V_VIDEOS: {
+        char *p = xstrdup(G.vidv[G.vf[i]]->path);
+        video_open(p, 3);
+        free(p);
+        break;
+    }
     case V_QUEUE:
         play_qi(i);
         break;
@@ -1288,6 +2104,57 @@ static void activate(void)
                 mark_settings();
                 toast("Touch orientation: %s", touch_orient_names[G.set.touch_orient]);
                 break;
+            case SET_V_RESUME: {
+                static const char *const n[3] = { "ask", "continue where you stopped", "start from the beginning" };
+                G.set.v_resume = (G.set.v_resume + 1) % 3;
+                mark_settings();
+                toast("Videos: %s", n[G.set.v_resume]);
+                break;
+            }
+            case SET_V_NEXT:
+                G.set.v_next = !G.set.v_next;
+                mark_settings();
+                toast(G.set.v_next ? "The next video in the folder plays after 5 seconds"
+                                   : "Videos stop at the end");
+                break;
+            case SET_V_SUBS: {
+                static const char *const n[4] = { "off", "small", "medium", "large" };
+                G.set.v_subs = (G.set.v_subs + 1) % 4;
+                mark_settings();
+                toast("Subtitles: %s", n[G.set.v_subs]);
+                break;
+            }
+            case SET_V_FIT: {
+                static const char *const n[VFIT_COUNT] = { "fit (black bars)", "fill (crop)", "stretch" };
+                G.set.v_fit = (G.set.v_fit + 1) % VFIT_COUNT;
+                mark_settings();
+                toast("Video picture: %s", n[G.set.v_fit]);
+                break;
+            }
+            case SET_V_HW:
+                G.set.v_hw = !G.set.v_hw;
+                mark_settings();
+                if (!G.set.v_hw)
+                    toast("Hardware video decoding off");
+                else if (video_hw_h264_available())
+                    toast("Hardware video decoding on (H.264)");
+                else
+                    toast("Hardware video decoding on, but no hardware decoder was found");
+                break;
+            case SET_V_DELAY: {
+                static const int steps[] = { -1, 0, 50, 100, 150, 200, 250, 300, 400, 500 };
+                int k = 0;
+                for (int j = 0; j < (int)ARRAY_LEN(steps); j++)
+                    if (steps[j] == G.set.v_delay_ms)
+                        k = j;
+                G.set.v_delay_ms = steps[(k + 1) % (int)ARRAY_LEN(steps)];
+                mark_settings();
+                if (G.set.v_delay_ms < 0)
+                    toast("Bluetooth audio delay: automatic");
+                else
+                    toast("Bluetooth audio delay: %d ms", G.set.v_delay_ms);
+                break;
+            }
             case SET_RESCAN: rescan(); break;
             case SET_DIAG: save_diagnostics(); break;
             case SET_REBOOT: open_dialog(DLG_REBOOT, NULL); break;
@@ -1391,9 +2258,34 @@ static void on_key(int code, int val)
             return;
         if (code == KEY_ENTER || code == KEY_KPENTER || code == KEY_Y)
             dialog_confirm();
-        else if (code == KEY_ESC || code == KEY_N || code == KEY_BACKSPACE)
+        else if (code == KEY_ESC && G.dialog == DLG_RESUME) { /* neither: back to the grid */
+            G.dialog = DLG_NONE;
+            G.dirty |= DIRTY_FULL;
+        } else if (code == KEY_ESC || code == KEY_N || code == KEY_BACKSPACE)
             dialog_cancel();
         return;
+    }
+    if (G.vp.active) {
+        video_key(code, rep);
+        return;
+    }
+    /* Videos view: the arrows move through the grid, F changes the folder */
+    if (G.view == V_VIDEOS && !G.shift) {
+        int cols = MAX(G.vid_cols, 1);
+        switch (code) {
+        case KEY_LEFT: list_move(-1); return;
+        case KEY_RIGHT: list_move(1); return;
+        case KEY_UP: list_move(-cols); return;
+        case KEY_DOWN: list_move(cols); return;
+        case KEY_F:
+            if (!rep) {
+                G.vchip = (G.vchip + (G.shift ? G.nchips + 1 : 1)) % (G.nchips + 2);
+                G.lists[V_VIDEOS].top = 0;
+                vfilter_rebuild();
+                G.lists[V_VIDEOS].sel = 0;
+            }
+            return;
+        }
     }
     /* Equalizer view: the arrows edit the sliders (Shift+arrows still seek) */
     if (G.view == V_EQ && !G.shift) {
@@ -1650,6 +2542,32 @@ static void mouse_down(void)
     case A_DLG_NO:
         dialog_cancel();
         break;
+    case A_V_CHIP:
+        G.vchip = h.arg;
+        G.lists[V_VIDEOS].top = 0;
+        vfilter_rebuild();
+        G.lists[V_VIDEOS].sel = 0;
+        break;
+    case A_V_PICTURE: video_tap(G.mouse_x); break;
+    case A_V_STRIP:
+        if (G.as.dur > 0) {
+            G.drag = A_V_STRIP;
+            G.drag_hit = h;
+            G.drag_frac = hit_frac(&h);
+            video_show_controls(60000);
+        }
+        break;
+    default:
+        if (h.action >= A_V_BACK) {
+            if (G.vp.sheet)
+                for (int k = 0; k < G.vp.sheet_n; k++)
+                    if (G.vp.sheet_item[k].action == h.action && G.vp.sheet_item[k].arg == h.arg)
+                        G.vp.sheet_sel = k;
+            video_action(h.action, h.arg);
+            if (G.vp.active && !G.vp.sheet && h.action != A_V_PLAY)
+                video_show_controls(2500);
+        }
+        break;
     }
 }
 
@@ -1657,6 +2575,10 @@ static void mouse_up(void)
 {
     if (G.drag == A_SEEKBAR && G.as.dur > 0)
         audio_seek(G.drag_frac * G.as.dur);
+    else if (G.drag == A_V_STRIP && G.as.dur > 0) {
+        audio_seek(MIN(G.drag_frac * G.as.dur, G.as.dur - 1));
+        video_show_controls(2500);
+    }
     else if (G.drag == A_VOLBAR)
         set_volume((int)(G.drag_frac * 100 + 0.5f));
     G.drag = 0;
@@ -1669,6 +2591,12 @@ static void pointer_moved(int touch)
     G.touch_mode = touch;
     G.cursor_vis = !touch; /* no arrow cursor on touch screens */
     cursor_dirty = 1;
+    if (G.vp.active && !touch && !G.drag && !G.vp.sheet) {
+        if (!G.vp.controls)
+            video_show_controls(2500);
+        else if (G.vp.controls_until < G.mouse_seen + 2500)
+            G.vp.controls_until = G.mouse_seen + 2500;
+    }
     if (G.drag == A_EQ_BAND) {
         eq_set_band(G.drag_hit.arg, eq_gain_at(G.mouse_y));
     } else if (G.drag) {
@@ -1725,17 +2653,21 @@ static void on_input(const in_event_t *e, void *ud)
                 mouse_down();
             else
                 mouse_up();
+        } else if (e->code == BTN_RIGHT && e->value && G.vp.active) {
+            video_exit();
         } else if (e->code == BTN_RIGHT && e->value && G.view == V_FOLDERS) {
             folder_up();
         }
         break;
     case IE_WHEEL:
-        if (G.mouse_y >= ui_bar_top())
+        if (G.vp.active || G.mouse_y >= ui_bar_top())
             set_volume(G.set.volume + e->value * 5);
         else if (G.view == V_EQ)
             eq_set_band(G.eq_band, G.set.eq_gains[G.eq_band] + e->value);
         else if (G.view == V_THEMES)
             theme_set(G.theme_idx - e->value, 0);
+        else if (G.view == V_VIDEOS)
+            list_move(-e->value * MAX(G.vid_cols, 1));
         else
             list_move(-e->value * 3);
         break;
@@ -1784,7 +2716,7 @@ static void touch_move(void)
         pointer_moved(1); /* dragging a slider */
         return;
     }
-    int dy = G.mouse_y - G.touch_start_y, rh = ui_row_h();
+    int dy = G.mouse_y - G.touch_start_y, rh = G.view == V_VIDEOS ? MAX(G.vid_row_h, 1) : ui_row_h();
     if (!G.touch_scrolling && abs(dy) > rh / 3)
         G.touch_scrolling = 1;
     if (G.touch_scrolling) {
@@ -1848,8 +2780,15 @@ static int periodic(void)
     if (mgen != G.meta_gen_seen && now - last_meta_redraw > 1000) {
         G.meta_gen_seen = mgen;
         last_meta_redraw = now;
-        if (G.view == V_LIBRARY)
+        if (G.view == V_LIBRARY || G.view == V_VIDEOS)
             G.dirty |= DIRTY_FULL;
+    }
+    if (G.vpos_seen != vpos_serial() && !G.vp.active && G.vchip == G.nchips + 1)
+        vfilter_rebuild(); /* Continue watching changed */
+    if (G.vpos_due && now >= G.vpos_due) {
+        if (G.data_ok && vpos_save() < 0)
+            LOG("main: cannot save video positions: %s", strerror(errno));
+        G.vpos_due = 0;
     }
 
     audio_get_status(&G.as);
@@ -1890,6 +2829,8 @@ static int periodic(void)
     }
 
     int timeout = G.as.state == AS_PLAYING || G.as.state == AS_LOADING ? 250 : busy ? 500 : 1000;
+    if (G.vp.active)
+        timeout = MIN(timeout, video_tick(now));
     if (toast_visible)
         timeout = (int)MIN((int64_t)timeout, MAX(G.toast_until - now, 10));
     if (G.cursor_vis)
@@ -1902,7 +2843,7 @@ static int periodic(void)
 static int run_render_test(const char *prefix)
 {
     int64_t t0 = now_ms();
-    while (lib_busy() && now_ms() - t0 < 30000)
+    while ((lib_busy() || lib_thumbs_pending()) && now_ms() - t0 < 60000)
         usleep(100000);
     libview_rebuild();
     folder_open(NULL, NULL);
@@ -1926,7 +2867,7 @@ static int run_render_test(const char *prefix)
     static const struct {
         int view;
         const char *name;
-    } shots[] = { { V_NOW, "now-playing" }, { V_LIBRARY, "library" }, { V_FOLDERS, "folders" },
+    } shots[] = { { V_NOW, "now-playing" }, { V_LIBRARY, "library" }, { V_VIDEOS, "videos" }, { V_FOLDERS, "folders" },
                   { V_QUEUE, "queue" },     { V_DEVICES, "devices" }, { V_EQ, "equalizer" },
                   { V_THEMES, "themes" },   { V_SETTINGS, "settings" },
                   { V_BT, "bluetooth" } };
@@ -1968,8 +2909,60 @@ static int run_render_test(const char *prefix)
         rc = 1;
     printf("wrote %s\n", path);
     G.dialog = DLG_NONE;
+
+    /* video playback: the overlay, the Options sheet, the resume question */
+    if (G.vidn > 0) {
+        char *vp = xstrdup(G.vidv[0]->path);
+        video_start(vp, 0);
+        vframe_t f;
+        int64_t t1 = now_ms();
+        int got = 0;
+        while (now_ms() - t1 < 10000 && !got) {
+            handle_audio();
+            double w;
+            video_take(NULL, &w);
+            got = video_current(&f);
+            if (!G.vp.active)
+                break;
+            usleep(20000);
+        }
+        printf("video: %s first picture %s\n", path_basename(vp), got ? "shown" : "MISSING");
+        if (!got)
+            rc = 1;
+        if (G.vp.active) {
+            G.vp.controls = 1;
+            G.vp.controls_until = now_ms() + 600000;
+            if (G.vp.nsubch > 1)
+                G.vp.subch = 1;
+            static const struct {
+                int sheet;
+                const char *name;
+            } vs[] = { { 0, "video" }, { 1, "video-options" } };
+            for (size_t i = 0; i < ARRAY_LEN(vs); i++) {
+                G.vp.sheet = vs[i].sheet;
+                ui_render_video(DIRTY_FULL);
+                snprintf(path, sizeof path, "%s-%s.ppm", prefix, vs[i].name);
+                if (gfx_save_ppm(path) < 0)
+                    rc = 1;
+                printf("wrote %s\n", path);
+            }
+            video_exit();
+        }
+        str_copy(G.vp.pending, sizeof G.vp.pending, vp);
+        G.vp.pending_pos = 754;
+        G.view = V_VIDEOS;
+        open_dialog(DLG_RESUME, track_title(G.vidv[0]));
+        ui_render(1);
+        snprintf(path, sizeof path, "%s-dialog-resume.ppm", prefix);
+        if (gfx_save_ppm(path) < 0)
+            rc = 1;
+        printf("wrote %s\n", path);
+        G.dialog = DLG_NONE;
+        free(vp);
+    }
     audio_stop();
     audio_shutdown();
+    video_shutdown();
     lib_shutdown();
     return rc;
 }
@@ -1986,6 +2979,7 @@ static void usage(void)
            "  --render-test PFX   render every view off-screen to PFX-<view>.ppm and exit\n"
            "  --size WxH          resolution for --render-test (default 1920x1080)\n"
            "  --decode-test F...  decode files without audio output and report\n"
+           "  --video-test F...   decode the pictures of video files and report\n"
            "  --eq-test           measure the equalizer's frequency response and exit\n"
            "  --version\n",
            TM_VERSION);
@@ -2005,7 +2999,7 @@ int main(int argc, char **argv)
 
     const char *data = getenv("TINYMUSIC_DATA") ? getenv("TINYMUSIC_DATA") : "/data/tinymusic";
     const char *render_prefix = NULL;
-    int rw = 1920, rh = 1080, decode_from = 0;
+    int rw = 1920, rh = 1080, decode_from = 0, video_test = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--data") && i + 1 < argc)
             data = argv[++i];
@@ -2020,7 +3014,8 @@ int main(int argc, char **argv)
                 fprintf(stderr, "bad --size\n");
                 return 2;
             }
-        } else if (!strcmp(argv[i], "--decode-test")) {
+        } else if (!strcmp(argv[i], "--decode-test") || !strcmp(argv[i], "--video-test")) {
+            video_test = argv[i][2] == 'v';
             decode_from = i + 1;
             break;
         } else if (!strcmp(argv[i], "--eq-test")) {
@@ -2041,7 +3036,7 @@ int main(int argc, char **argv)
             return 2;
         }
         for (int i = decode_from; i < argc; i++)
-            rc |= audio_decode_test(argv[i]);
+            rc |= video_test ? video_decode_test(argv[i]) : audio_decode_test(argv[i]);
         return rc;
     }
 
@@ -2054,9 +3049,18 @@ int main(int argc, char **argv)
     snprintf(G.settings_file, sizeof G.settings_file, "%s/settings.conf", G.data_dir);
     snprintf(G.queue_file, sizeof G.queue_file, "%s/queue.m3u", G.data_dir);
     snprintf(G.playlist_dir, sizeof G.playlist_dir, "%s/playlists", G.data_dir);
+    snprintf(G.vpos_file, sizeof G.vpos_file, "%s/video-positions.txt", G.data_dir);
     G.data_ok = mkdir_p(G.playlist_dir) == 0 && access(G.data_dir, W_OK) == 0;
     if (!G.data_ok)
         LOG("main: %s not writable: settings will not be saved", G.data_dir);
+    G.vp.upnext = -1;
+    read_board();
+    vpos_load(G.vpos_file);
+    if (G.data_ok) {
+        char *td = xasprintf("%s/thumbs", G.data_dir);
+        lib_set_thumb_dir(td);
+        free(td);
+    }
     settings_defaults(&G.set);
     if (!render_prefix)
         settings_load(&G.set, G.settings_file);
@@ -2075,6 +3079,7 @@ int main(int argc, char **argv)
         }
     }
 
+    video_init();
     audio_init();
     apply_output();
     audio_set_volume(G.set.volume, G.set.muted);
@@ -2108,8 +3113,19 @@ int main(int argc, char **argv)
     struct pollfd pfd[24];
     while (G.running) {
         int timeout = periodic();
+        if (G.vp.active) { /* show the next picture when the sound reaches it */
+            double wait = -1;
+            if (video_take(NULL, &wait))
+                G.dirty |= DIRTY_VIDEO;
+            audio_get_status(&G.as);
+            if (wait >= 0 && G.as.state == AS_PLAYING)
+                timeout = MIN(timeout, CLAMP((int)(wait * 1000), 2, 250));
+        }
         if (G.dirty && gfx_ready()) {
-            ui_render(G.dirty & DIRTY_FULL);
+            if (G.vp.active)
+                ui_render_video(G.dirty);
+            else
+                ui_render(G.dirty & DIRTY_FULL);
             G.dirty = 0;
         }
         if (cursor_dirty && gfx_ready()) {
@@ -2121,6 +3137,7 @@ int main(int argc, char **argv)
         pfd[n++] = (struct pollfd){ .fd = audio_event_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = lib_mounts_fd(), .events = POLLPRI };
         pfd[n++] = (struct pollfd){ .fd = G.bt_ok ? bt_fd() : -1, .events = POLLIN };
+        pfd[n++] = (struct pollfd){ .fd = video_event_fd(), .events = POLLIN };
         int in0 = n;
         n += input_pollfds(pfd + n, (int)ARRAY_LEN(pfd) - n);
 
@@ -2144,12 +3161,19 @@ int main(int argc, char **argv)
             bt_dispatch();
             handle_bt();
         }
+        if (pfd[4].revents)
+            video_take_events(); /* a new picture: taken at the top of the loop */
         input_dispatch(pfd + in0, n - in0, on_input, NULL);
     }
 
+    if (G.vp.active)
+        video_save_pos();
+    if (G.data_ok && G.vpos_due)
+        vpos_save();
     save_state_now();
     audio_stop();
     audio_shutdown();
+    video_shutdown();
     if (G.appliance && !no_display)
         console_graphics(0);
     gfx_shutdown();

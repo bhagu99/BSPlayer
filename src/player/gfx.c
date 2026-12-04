@@ -626,6 +626,47 @@ void draw_image(surface_t *s, const uint32_t *src, int sw, int sh, int dx, int d
     }
 }
 
+void draw_pixels(surface_t *s, const uint32_t *src, int w, int h, int sstride, int dx, int dy)
+{
+    int x0 = MAX(dx, s->cx0), y0 = MAX(dy, s->cy0);
+    int x1 = MIN(dx + w, s->cx1), y1 = MIN(dy + h, s->cy1);
+    if (x0 >= x1 || y0 >= y1)
+        return;
+    for (int y = y0; y < y1; y++)
+        memcpy(s->px + (size_t)y * s->stride + x0, src + (size_t)(y - dy) * sstride + (x0 - dx),
+               (size_t)(x1 - x0) * 4);
+}
+
+void px_rotate(const uint32_t *src, int w, int h, int rot, uint32_t *dst)
+{
+    switch (rot) {
+    case 90: /* dst is h wide, w high */
+        for (int y = 0; y < h; y++) {
+            const uint32_t *sp = src + (size_t)y * w;
+            for (int x = 0; x < w; x++)
+                dst[(size_t)x * h + (h - 1 - y)] = sp[x];
+        }
+        break;
+    case 180:
+        for (int y = 0; y < h; y++) {
+            const uint32_t *sp = src + (size_t)y * w;
+            uint32_t *dp = dst + (size_t)(h - 1 - y) * w + (w - 1);
+            for (int x = 0; x < w; x++)
+                *dp-- = sp[x];
+        }
+        break;
+    case 270:
+        for (int y = 0; y < h; y++) {
+            const uint32_t *sp = src + (size_t)y * w;
+            for (int x = 0; x < w; x++)
+                dst[(size_t)(w - 1 - x) * h + y] = sp[x];
+        }
+        break;
+    default:
+        memcpy(dst, src, (size_t)w * h * 4);
+    }
+}
+
 void draw_alpha_mask(surface_t *s, const uint8_t *mask, int mw, int mh, int pitch, int dx, int dy,
                      uint32_t c)
 {

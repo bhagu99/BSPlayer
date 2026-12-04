@@ -3,8 +3,10 @@
 # the real player code, but on a PC instead of the Raspberry Pi.
 #
 #  1. builds src/player natively
-#  2. generates test tracks (MP3, FLAC, OGG, Opus, WAV, AAC/M4A) with tags and cover art
+#  2. generates test tracks (MP3, FLAC, OGG, Opus, WAV, AAC/M4A) with tags and cover art,
+#     and test videos (H.264/AAC MP4 with an .srt, MPEG-4 MKV with subtitles, two audio tracks)
 #  3. --decode-test: decodes every file, checks seeking and tag/art reading
+#     --video-test: decodes every video picture, converts it, checks seeking and subtitles
 #     --eq-test: measures the equalizer's response at every band
 #  4. --render-test: renders every UI view off-screen at 1920x1080 and 1280x720
 #  5. converts the screenshots to PNG
@@ -60,9 +62,32 @@ ff -f lavfi -i "sine=frequency=262:duration=6:sample_rate=22050" -ac 1 -c:a libm
 printf '#EXTM3U\n#EXTINF:20,Demo Artist - Morning Light\n../Demo Artist/First Album/01 Morning Light.mp3\nEmbedded Cover.mp3\n' \
 	> "$MUSIC/Various/Mix.m3u"
 
+echo "==> generating test videos"
+V1="$MUSIC/Movies"
+V2="$MUSIC/Series/Season 1"
+mkdir -p "$V1" "$V2"
+# H.264 + AAC MP4 with an English .srt next to it
+ff -f lavfi -i "testsrc2=s=1280x720:r=30:d=12" -f lavfi -i "$(tone 440 12)" -shortest \
+	-c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 128k -metadata title="Ocean Waves" \
+	"$V1/Ocean Waves.mp4"
+printf '1\n00:00:00,000 --> 00:00:06,000\nThe first subtitle line\nand a second line\n\n2\n00:00:06,500 --> 00:00:11,000\n<i>Later</i> subtitles\n' \
+	> "$V1/Ocean Waves.en.srt"
+# MPEG-4 Part 2 in Matroska without sound, with its own subtitle stream
+printf '1\n00:00:00,000 --> 00:00:08,000\nEmbedded subtitles\n' > "$OUT/embedded.srt"
+ff -f lavfi -i "testsrc=s=640x360:r=25:d=8" -i "$OUT/embedded.srt" -map 0:v -map 1:s \
+	-c:v mpeg4 -q:v 5 -c:s srt -metadata:s:s:0 language=eng "$V2/Episode 01.mkv"
+# 4:3 H.264 with two audio tracks (English, German): the next episode
+ff -f lavfi -i "testsrc2=s=640x480:r=24:d=6" -f lavfi -i "$(tone 523 6)" -f lavfi -i "$(tone 330 6)" \
+	-map 0:v -map 1:a -map 2:a -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 96k \
+	-metadata:s:a:0 language=eng -metadata:s:a:1 language=ger "$V2/Episode 02.mp4"
+
 echo "==> decode test"
 mapfile -d '' FILES < <(find "$MUSIC" -type f \( -name '*.mp3' -o -name '*.flac' -o -name '*.ogg' -o -name '*.m4a' -o -name '*.wav' -o -name '*.opus' \) -print0 | sort -z)
 "$PLAYER" --decode-test "${FILES[@]}" | tee "$OUT/decode-test.txt"
+
+echo "==> video test"
+mapfile -d '' VIDEOS < <(find "$MUSIC" -type f \( -name '*.mp4' -o -name '*.mkv' \) -print0 | sort -z)
+"$PLAYER" --video-test "${VIDEOS[@]}" | tee "$OUT/video-test.txt"
 
 echo "==> equalizer test"
 "$PLAYER" --eq-test | tee "$OUT/eq-test.txt"

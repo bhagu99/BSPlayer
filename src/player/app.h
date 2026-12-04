@@ -19,13 +19,14 @@
 #define TM_VERSION "dev"
 #endif
 
-enum { V_NOW, V_LIBRARY, V_FOLDERS, V_QUEUE, V_PLAYLISTS, V_DEVICES, V_BT, V_EQ, V_THEMES,
+/* sidebar order; keys 1-9 select the first nine, 0 = Settings (Themes has no key) */
+enum { V_NOW, V_LIBRARY, V_VIDEOS, V_FOLDERS, V_QUEUE, V_PLAYLISTS, V_DEVICES, V_BT, V_EQ, V_THEMES,
        V_SETTINGS, V_COUNT };
 
 enum { FE_DIR, FE_AUDIO, FE_PLAYLIST, FE_VOLUME };
 
 enum { DLG_NONE, DLG_SHUTDOWN, DLG_REBOOT, DLG_DELETE_PLAYLIST, DLG_CLEAR_QUEUE, DLG_BT_FORGET, DLG_BT_RESET,
-       DLG_BT_PAIR };
+       DLG_BT_PAIR, DLG_RESUME, DLG_HEAVY };
 
 /* clickable regions registered while drawing */
 enum {
@@ -33,6 +34,10 @@ enum {
     A_SEEKBAR, A_VOLBAR, A_MUTE, A_DLG_YES, A_DLG_NO,
     A_EQ_TOGGLE, A_EQ_PRESET, A_EQ_BAND, A_THEME,
     A_BT_POWER, A_BT_VISIBLE, A_BT_SCAN, A_BT_FORGET, A_BT_RESET,
+    /* videos */
+    A_V_CHIP, A_V_BACK, A_V_PICTURE, A_V_PLAY, A_V_REW, A_V_FWD, A_V_PREV, A_V_NEXT, A_V_ATRACK, A_V_SUBS,
+    A_V_OPTIONS, A_V_SHEET_AUDIO, A_V_SHEET_SUB, A_V_SHEET_FIT, A_V_DELAY, A_V_DELAY_AUTO, A_V_SHEET_CLOSE,
+    A_V_UPNEXT, A_V_STRIP,
 };
 enum { HIT_CONTENT, HIT_BAR, HIT_DIALOG };
 
@@ -55,10 +60,56 @@ typedef struct {
     int free_scroll; /* scrolled by touch: do not force the selection into view */
 } list_t;
 
-enum { DIRTY_BAR = 1, DIRTY_FULL = 2 };
+enum { DIRTY_BAR = 1, DIRTY_FULL = 2, DIRTY_VIDEO = 4 /* a new picture */ };
 
 /* settings list layout: outputs first, then these */
-enum { SET_ARROWS, SET_TOUCH, SET_RESCAN, SET_DIAG, SET_REBOOT, SET_SHUTDOWN, SET_FIXED_COUNT };
+enum { SET_ARROWS, SET_TOUCH, SET_V_RESUME, SET_V_NEXT, SET_V_SUBS, SET_V_FIT, SET_V_HW, SET_V_DELAY, SET_RESCAN,
+       SET_DIAG, SET_REBOOT, SET_SHUTDOWN, SET_FIXED_COUNT };
+
+#define SUBCH_MAX 12
+#define SHEET_MAX 48
+
+/* fullscreen video playback */
+typedef struct {
+    int active;
+    char path[4096];
+    char title[256];
+    int controls;            /* overlay shown */
+    int64_t controls_until;  /* hide after this (while playing) */
+    int sheet, sheet_sel;    /* Options sheet and its keyboard focus */
+    int sheet_n;             /* focusable items of the sheet (set by ui.c) */
+    struct {
+        int action, arg;
+    } sheet_item[SHEET_MAX];
+    int fit;      /* VFIT_*, this video only */
+    int delay_ms; /* audio delay, -1 = auto */
+    int astream;  /* audio stream asked for, -1 = default */
+    int sstream;  /* subtitle stream the decoder reads, -1 = none, -2 = default */
+    /* subtitle choices: 0 = off, then .srt files, then the file's own streams */
+    int nsubch, subch;
+    char subch_label[SUBCH_MAX][48];
+    int subch_src[SUBCH_MAX];    /* sub_text_at() source */
+    int subch_stream[SUBCH_MAX]; /* stream index for the file's own subtitles, -1 = .srt */
+    media_tracks_t tracks;
+    double dur;
+    int ended;
+    int upnext;          /* index into vidv counting down to play, -1 = none */
+    int64_t upnext_at;
+    char bubble[32];     /* "+30 s" after a seek */
+    int64_t bubble_until;
+    int64_t last_tap;    /* touch: double taps on the sides seek */
+    int last_tap_zone, ctl_before_tap;
+    int strip_x0;        /* touch: dragging along the bottom strip seeks */
+    double strip_pos0, strip_target;
+    int64_t last_save;
+    /* music paused for the video: restored (still paused) afterwards */
+    char music_path[4096];
+    double music_pos;
+    int had_music;
+    /* video waiting for an answer (resume / too demanding) */
+    char pending[4096];
+    double pending_pos;
+} vplay_t;
 
 typedef struct {
     settings_t set;
@@ -70,8 +121,21 @@ typedef struct {
     int view;
     list_t lists[V_COUNT];
 
-    track_t **libv; /* library view: sorted snapshot */
+    track_t **libv; /* library view: sorted snapshot (music only) */
     int libn;
+
+    /* Videos view */
+    track_t **vidv;  /* every video, sorted by path */
+    char **vtop;     /* top-level folder of each video on its drive ("" = none) */
+    int vidn;
+    int *vf, vfn;    /* the videos shown: indexes into vidv for the selected chip */
+    char *chips[12]; /* folder chips; chip 0 = All, nchips + 1 = Continue watching */
+    int nchips, vchip;
+    int vid_cols, vid_row_h; /* grid geometry from the last render */
+    unsigned vpos_seen;
+    char vpos_file[600];
+    int64_t vpos_due;
+    vplay_t vp;
     unsigned lib_gen_seen, meta_gen_seen;
 
     char *cwd; /* NULL = list of volumes */
@@ -152,6 +216,7 @@ int list_count(int view);
 
 /* ui.c */
 void ui_render(int full);
+void ui_render_video(int dirty); /* fullscreen video screen */
 int ui_bar_top(void);
 int ui_row_h(void); /* list row height in pixels */
 extern const char *const touch_orient_names[8];

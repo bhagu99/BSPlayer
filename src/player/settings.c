@@ -18,6 +18,12 @@ void settings_defaults(settings_t *s)
     s->eq_preset = 0; /* Flat */
     str_copy(s->theme, sizeof s->theme, "emerald-dark");
     str_copy(s->output, sizeof s->output, "analog");
+    s->v_resume = VRESUME_ASK;
+    s->v_next = 1;
+    s->v_subs = 0;
+    s->v_fit = 0;
+    s->v_hw = 1;
+    s->v_delay_ms = -1;
 }
 
 int settings_load(settings_t *s, const char *file)
@@ -57,6 +63,18 @@ int settings_load(settings_t *s, const char *file)
             str_copy(s->theme, sizeof s->theme, v);
         else if (!strcmp(k, "touch_orient"))
             s->touch_orient = CLAMP(atoi(v), 0, 7);
+        else if (!strcmp(k, "video_resume"))
+            s->v_resume = CLAMP(atoi(v), 0, 2);
+        else if (!strcmp(k, "video_next"))
+            s->v_next = atoi(v) != 0;
+        else if (!strcmp(k, "video_subtitles"))
+            s->v_subs = CLAMP(atoi(v), 0, 3);
+        else if (!strcmp(k, "video_fit"))
+            s->v_fit = CLAMP(atoi(v), 0, 2);
+        else if (!strcmp(k, "video_hw"))
+            s->v_hw = atoi(v) != 0;
+        else if (!strcmp(k, "video_delay_ms"))
+            s->v_delay_ms = CLAMP(atoi(v), -1, 500);
         else if (!strcmp(k, "eq_on"))
             s->eq_on = atoi(v) != 0;
         else if (!strcmp(k, "eq_preset"))
@@ -88,6 +106,9 @@ int settings_save(const settings_t *s, const char *file)
     sb_printf(&sb, "output=%s\ntheme=%s\ntouch_orient=%d\n", s->output, s->theme, s->touch_orient);
     sb_printf(&sb, "resume_path=%s\nresume_pos=%.1f\nresume_playing=%d\nqueue_index=%d\n",
               s->resume_path, s->resume_pos, s->resume_playing, s->queue_index);
+    sb_printf(&sb, "video_resume=%d\nvideo_next=%d\nvideo_subtitles=%d\nvideo_fit=%d\nvideo_hw=%d\n"
+                   "video_delay_ms=%d\n",
+              s->v_resume, s->v_next, s->v_subs, s->v_fit, s->v_hw, s->v_delay_ms);
     sb_printf(&sb, "eq_on=%d\neq_preset=%d\neq_gains=", s->eq_on, s->eq_preset);
     for (int b = 0; b < EQ_BANDS; b++)
         sb_printf(&sb, b ? ",%d" : "%d", s->eq_gains[b]);

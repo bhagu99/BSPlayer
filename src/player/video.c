@@ -1,0 +1,1314 @@
+/* video.c - video playback engine.
+ *
+ *   audio.c decoder thread --video_feed()--> packet queue
+ *          |                                     |
+ *   sound -> ring -> ALSA (the clock)      video thread: decode, scale to the
+ *                                           screen (swscale), rotate
+ *                                                |
+ *                                         picture slots (4)
+ *                                                |
+ *   UI thread: video_take() shows the picture whose time has come
+ *
+ * `gen` is the audio engine's generation: it changes on every seek, so
+ * packets and pictures from before a seek are recognised and dropped.
+ * Locking: V.lk is never held while calling into audio.c; audio.c may call
+ * video_begin/close/flush with its own lock held (order: audio -> video). */
+#include "video.h"
+#include "audio.h"
+#include "gfx.h"
+#include "media.h"
+#include "util.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/eventfd.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
+#include <libswscale/swscale.h>
+
+#define NSLOT         4
+#define MAX_PKTS      3000
+#define MAX_PKT_BYTES (64u * 1024 * 1024)
+#define DUE_SLACK     0.004 /* a picture this close to its time is shown now */
+#define LATE_DROP     0.12  /* later than this: not converted (unless nothing showed for 0.5 s) */
+
+enum { SL_FREE, SL_FILLING, SL_READY, SL_SHOWN };
+
+typedef struct {
+    int state;
+    uint32_t gen;
+    uint32_t *px;
+    size_t cap; /* pixels */
+    int w, h;
+    double pts;
+} slot_t;
+
+typedef struct pnode {
+    AVPacket *pkt;
+    uint32_t gen;
+    struct pnode *next;
+} pnode_t;
+
+static struct {
+    pthread_mutex_t lk;
+    pthread_cond_t cv;
+    pthread_t thr;
+    int started, quit;
+    int evfd;
+
+    int active;
+    uint32_t gen;
+    uint32_t par_serial;
+    AVCodecParameters *par;
+    AVRational tb;
+    double t0, fps;
+    int rotation, want_hw;
+    double drop_before;
+    int need_first; /* show the next picture at once (start, seek while paused) */
+    int eof;
+    uint32_t eof_gen;
+
+    pnode_t *head, *tail;
+    int npkt;
+    size_t bytes;
+
+    slot_t slot[NSLOT];
+    int rq[NSLOT], rq_head, rq_n; /* ready pictures, in time order */
+    int shown;                    /* slot on screen, -1 = none */
+
+    int scr_w, scr_h, fit;
+    double delay;
+
+    char codec[40];
+    int hw, failed;
+    long nshown, ndropped;
+} V = {
+    .lk = PTHREAD_MUTEX_INITIALIZER,
+    .cv = PTHREAD_COND_INITIALIZER,
+    .evfd = -1,
+    .shown = -1,
+    .scr_w = 1280,
+    .scr_h = 720,
+    .tb = { 1, 1000 },
+};
+
+static void notify(void) /* locked or not */
+{
+    uint64_t one = 1;
+    if (V.evfd >= 0 && write(V.evfd, &one, sizeof one) < 0) {
+        /* counter overflow: already readable */
+    }
+}
+
+static void node_free(pnode_t *n)
+{
+    av_packet_free(&n->pkt);
+    free(n);
+}
+
+static void queue_clear(void) /* locked */
+{
+    pnode_t *n = V.head;
+    while (n) {
+        pnode_t *next = n->next;
+        node_free(n);
+        n = next;
+    }
+    V.head = V.tail = NULL;
+    V.npkt = 0;
+    V.bytes = 0;
+}
+
+static void ready_clear(void) /* locked: drops pictures waiting to be shown */
+{
+    for (int i = 0; i < V.rq_n; i++)
+        V.slot[V.rq[(V.rq_head + i) % NSLOT]].state = SL_FREE;
+    V.rq_head = V.rq_n = 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* calls from the audio engine                                          */
+/* ------------------------------------------------------------------ */
+
+void video_begin(const AVCodecParameters *par, int tb_num, int tb_den, double t0, double fps, int rotation,
+                 uint32_t gen, double drop_before, int want_hw)
+{
+    pthread_mutex_lock(&V.lk);
+    queue_clear();
+    ready_clear();
+    avcodec_parameters_free(&V.par);
+    V.par = avcodec_parameters_alloc();
+    if (V.par && avcodec_parameters_copy(V.par, par) < 0)
+        avcodec_parameters_free(&V.par);
+    V.tb = (AVRational){ tb_num > 0 ? tb_num : 1, tb_den > 0 ? tb_den : 1000 };
+    V.t0 = t0;
+    V.fps = fps;
+    V.rotation = rotation;
+    V.want_hw = want_hw;
+    V.gen = gen;
+    V.drop_before = drop_before;
+    V.need_first = 1;
+    V.eof = 0;
+    V.active = 1;
+    V.par_serial++;
+    V.hw = V.failed = 0;
+    V.codec[0] = 0;
+    V.nshown = V.ndropped = 0;
+    pthread_cond_broadcast(&V.cv);
+    pthread_mutex_unlock(&V.lk);
+}
+
+void video_close(void)
+{
+    pthread_mutex_lock(&V.lk);
+    if (V.active || V.par) {
+        V.active = 0;
+        queue_clear();
+        ready_clear();
+        if (V.shown >= 0)
+            V.slot[V.shown].state = SL_FREE;
+        V.shown = -1;
+        avcodec_parameters_free(&V.par);
+        V.par_serial++;
+        pthread_cond_broadcast(&V.cv);
+    }
+    pthread_mutex_unlock(&V.lk);
+}
+
+void video_flush(uint32_t gen, double drop_before)
+{
+    pthread_mutex_lock(&V.lk);
+    V.gen = gen;
+    queue_clear();
+    ready_clear(); /* the picture on screen stays until the new one is ready */
+    V.drop_before = drop_before;
+    V.need_first = 1;
+    V.eof = 0;
+    pthread_cond_broadcast(&V.cv);
+    pthread_mutex_unlock(&V.lk);
+}
+
+int video_feed(const AVPacket *pkt, uint32_t gen)
+{
+    pnode_t *n = malloc(sizeof *n);
+    if (!n)
+        return -1;
+    n->pkt = av_packet_clone(pkt);
+    n->gen = gen;
+    n->next = NULL;
+    if (!n->pkt) {
+        free(n);
+        return -1;
+    }
+    pthread_mutex_lock(&V.lk);
+    while (!V.quit && V.active && V.gen == gen && (V.npkt >= MAX_PKTS || V.bytes >= MAX_PKT_BYTES))
+        pthread_cond_wait(&V.cv, &V.lk);
+    if (V.quit || !V.active || V.gen != gen) {
+        pthread_mutex_unlock(&V.lk);
+        node_free(n);
+        return -1;
+    }
+    if (V.tail)
+        V.tail->next = n;
+    else
+        V.head = n;
+    V.tail = n;
+    V.npkt++;
+    V.bytes += (size_t)n->pkt->size;
+    pthread_cond_broadcast(&V.cv);
+    pthread_mutex_unlock(&V.lk);
+    return 0;
+}
+
+void video_set_eof(uint32_t gen)
+{
+    pthread_mutex_lock(&V.lk);
+    if (gen == V.gen) {
+        V.eof = 1;
+        V.eof_gen = gen;
+        pthread_cond_broadcast(&V.cv);
+    }
+    pthread_mutex_unlock(&V.lk);
+}
+
+/* ------------------------------------------------------------------ */
+/* decoding + conversion                                                */
+/* ------------------------------------------------------------------ */
+
+static AVCodecContext *try_open(const AVCodec *c, const AVCodecParameters *par, AVRational tb, int hw)
+{
+    AVCodecContext *cc = avcodec_alloc_context3(c);
+    if (!cc)
+        return NULL;
+    if (avcodec_parameters_to_context(cc, par) < 0)
+        goto fail;
+    cc->pkt_timebase = tb;
+    if (!hw) {
+        cc->thread_count = 0; /* one per core */
+        cc->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    }
+    if (avcodec_open2(cc, c, NULL) < 0)
+        goto fail;
+    return cc;
+fail:
+    avcodec_free_context(&cc);
+    return NULL;
+}
+
+int video_hw_h264_available(void)
+{
+    return avcodec_find_decoder_by_name("h264_v4l2m2m") != NULL && access("/dev/video10", F_OK) == 0;
+}
+
+static AVCodecContext *open_decoder(const AVCodecParameters *par, AVRational tb, int want_hw, int *hw, char *name,
+                                    size_t nn)
+{
+    *hw = 0;
+    if (want_hw && par->codec_id == AV_CODEC_ID_H264 && par->width <= 1920 && par->height <= 1088) {
+        const AVCodec *c = avcodec_find_decoder_by_name("h264_v4l2m2m");
+        AVCodecContext *cc = c ? try_open(c, par, tb, 1) : NULL;
+        if (cc) {
+            *hw = 1;
+            str_copy(name, nn, c->name);
+            return cc;
+        }
+        if (c)
+            LOG("video: hardware H.264 decoder unavailable, decoding in software");
+    }
+    const AVCodec *c = avcodec_find_decoder(par->codec_id);
+    if (!c) {
+        const AVCodecDescriptor *d = avcodec_descriptor_get(par->codec_id);
+        str_copy(name, nn, d ? d->name : "unknown");
+        return NULL;
+    }
+    str_copy(name, nn, c->name);
+    return try_open(c, par, tb, 0);
+}
+
+typedef struct {
+    struct SwsContext *sws;
+    int sw, sh, sf, dw, dh;
+    AVFrame *src, *dst;
+    uint32_t *tmp; /* before rotation */
+    size_t tmp_cap;
+} conv_t;
+
+static int ncpu(void)
+{
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int)n : 1;
+}
+
+static struct SwsContext *sws_make(int sw, int sh, int sf, int dw, int dh)
+{
+    /* area averaging for big reductions, bilinear otherwise */
+    int flags = (sw >= dw * 2 || sh >= dh * 2) ? SWS_AREA : SWS_FAST_BILINEAR;
+#if LIBSWSCALE_VERSION_MAJOR >= 6
+    struct SwsContext *c = sws_alloc_context();
+    if (!c)
+        return NULL;
+    av_opt_set_int(c, "srcw", sw, 0);
+    av_opt_set_int(c, "srch", sh, 0);
+    av_opt_set_int(c, "src_format", sf, 0);
+    av_opt_set_int(c, "dstw", dw, 0);
+    av_opt_set_int(c, "dsth", dh, 0);
+    av_opt_set_int(c, "dst_format", AV_PIX_FMT_BGRA, 0);
+    av_opt_set_int(c, "sws_flags", flags, 0);
+    av_opt_set_int(c, "threads", MIN(ncpu(), 4), 0);
+    if (sws_init_context(c, NULL, NULL) < 0) {
+        sws_freeContext(c);
+        return NULL;
+    }
+    return c;
+#else
+    return sws_getContext(sw, sh, (enum AVPixelFormat)sf, dw, dh, AV_PIX_FMT_BGRA, flags, NULL, NULL, NULL);
+#endif
+}
+
+/* data pointers of a frame cropped to start at (x, y); x and y are even */
+static void crop_planes(const AVFrame *f, int x, int y, uint8_t *data[4])
+{
+    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get((enum AVPixelFormat)f->format);
+    for (int p = 0; p < 4; p++) {
+        data[p] = f->data[p];
+        if (!data[p] || !d || (x == 0 && y == 0))
+            continue;
+        if ((d->flags & AV_PIX_FMT_FLAG_PAL) && p == 1)
+            continue; /* palette */
+        int step = 0, luma = 0;
+        for (int c = 0; c < d->nb_components; c++)
+            if ((int)d->comp[c].plane == p) {
+                if (c == 0) {
+                    luma = 1;
+                    step = d->comp[c].step;
+                } else if (!luma && d->comp[c].step > step) {
+                    step = d->comp[c].step;
+                }
+            }
+        int sx = x, sy = y;
+        if (p == 1 || p == 2) {
+            sx >>= d->log2_chroma_w;
+            sy >>= d->log2_chroma_h;
+        }
+        data[p] += (ptrdiff_t)sy * f->linesize[p] + (ptrdiff_t)sx * step;
+    }
+}
+
+static void noop_free(void *opaque, uint8_t *data)
+{
+    (void)opaque;
+    (void)data;
+}
+
+/* scales the (cx, cy, cw, ch) part of f to dw x dh BGRA pixels in dst */
+static int convert(conv_t *cv, const AVFrame *f, int cx, int cy, int cw, int ch, uint32_t *dst, int dw, int dh)
+{
+    if (!cv->sws || cv->sw != cw || cv->sh != ch || cv->sf != f->format || cv->dw != dw || cv->dh != dh) {
+        sws_freeContext(cv->sws);
+        cv->sws = sws_make(cw, ch, f->format, dw, dh);
+        if (!cv->sws)
+            return -1;
+        cv->sw = cw;
+        cv->sh = ch;
+        cv->sf = f->format;
+        cv->dw = dw;
+        cv->dh = dh;
+    }
+    uint8_t *planes[4];
+    crop_planes(f, cx, cy, planes);
+#if LIBSWSCALE_VERSION_MAJOR >= 6
+    /* sws_scale_frame() is the call that uses the slice threads */
+    if (!cv->src)
+        cv->src = av_frame_alloc();
+    if (!cv->dst)
+        cv->dst = av_frame_alloc();
+    if (!cv->src || !cv->dst || av_frame_ref(cv->src, f) < 0)
+        return -1;
+    for (int p = 0; p < 4; p++)
+        cv->src->data[p] = planes[p];
+    cv->src->width = cw;
+    cv->src->height = ch;
+    AVFrame *d = cv->dst;
+    d->format = AV_PIX_FMT_BGRA;
+    d->width = dw;
+    d->height = dh;
+    d->data[0] = (uint8_t *)dst;
+    d->linesize[0] = dw * 4;
+    d->buf[0] = av_buffer_create((uint8_t *)dst, (size_t)dw * dh * 4, noop_free, NULL, 0);
+    int r = d->buf[0] ? sws_scale_frame(cv->sws, d, cv->src) : -1;
+    av_frame_unref(d);
+    av_frame_unref(cv->src);
+    return r < 0 ? -1 : 0;
+#else
+    uint8_t *dd[4] = { (uint8_t *)dst, NULL, NULL, NULL };
+    int dl[4] = { dw * 4, 0, 0, 0 };
+    return sws_scale(cv->sws, (const uint8_t *const *)planes, f->linesize, 0, ch, dd, dl) > 0 ? 0 : -1;
+#endif
+}
+
+static void conv_free(conv_t *cv)
+{
+    sws_freeContext(cv->sws);
+    av_frame_free(&cv->src);
+    av_frame_free(&cv->dst);
+    free(cv->tmp);
+    memset(cv, 0, sizeof *cv);
+}
+
+/* Picture geometry for a screen: source crop (Fill cuts the edges off) and
+ * the upright output size, which never exceeds the screen. */
+static void geometry(int fw, int fh, AVRational sar, int rot, int sw, int sh, int fit, int *cx, int *cy, int *cw,
+                     int *ch, int *ow, int *oh)
+{
+    double dw = fw, dh = fh;
+    if (sar.num > 0 && sar.den > 0)
+        dw = dw * sar.num / sar.den;
+    int quarter = rot == 90 || rot == 270;
+    if (quarter) {
+        double t = dw;
+        dw = dh;
+        dh = t;
+    }
+    *cx = *cy = 0;
+    *cw = fw;
+    *ch = fh;
+    if (fit == VFIT_STRETCH) {
+        *ow = sw;
+        *oh = sh;
+    } else if (fit == VFIT_FILL) {
+        double s = MAX(sw / dw, sh / dh);
+        double fx = MIN(1.0, sw / s / dw), fy = MIN(1.0, sh / s / dh); /* visible fraction */
+        if (quarter) {
+            double t = fx;
+            fx = fy;
+            fy = t;
+        }
+        *cw = MAX(2, (int)(fw * fx + 0.5) & ~1);
+        *ch = MAX(2, (int)(fh * fy + 0.5) & ~1);
+        *cx = ((fw - *cw) / 2) & ~1;
+        *cy = ((fh - *ch) / 2) & ~1;
+        *ow = sw;
+        *oh = sh;
+    } else {
+        double s = MIN(sw / dw, sh / dh);
+        *ow = (int)(dw * s + 0.5);
+        *oh = (int)(dh * s + 0.5);
+    }
+    *ow = CLAMP(*ow & ~1, 2, sw);
+    *oh = CLAMP(*oh & ~1, 2, sh);
+}
+
+/* frame -> upright picture of ow x oh in out (BGRA) */
+static int render_frame(conv_t *cv, const AVFrame *f, int rot, int sw, int sh, int fit, uint32_t **out, size_t *cap,
+                        int *ow, int *oh)
+{
+    int cx, cy, cw, ch;
+    AVRational sar = f->sample_aspect_ratio;
+    geometry(f->width, f->height, sar, rot, sw, sh, fit, &cx, &cy, &cw, &ch, ow, oh);
+    size_t need = (size_t)*ow * *oh;
+    if (*cap < need) {
+        uint32_t *p = realloc(*out, need * 4);
+        if (!p)
+            return -1;
+        *out = p;
+        *cap = need;
+    }
+    int quarter = rot == 90 || rot == 270;
+    if (!rot)
+        return convert(cv, f, cx, cy, cw, ch, *out, *ow, *oh);
+    int pw = quarter ? *oh : *ow, ph = quarter ? *ow : *oh;
+    if (cv->tmp_cap < need) {
+        uint32_t *p = realloc(cv->tmp, need * 4);
+        if (!p)
+            return -1;
+        cv->tmp = p;
+        cv->tmp_cap = need;
+    }
+    if (convert(cv, f, cx, cy, cw, ch, cv->tmp, pw, ph) < 0)
+        return -1;
+    px_rotate(cv->tmp, pw, ph, rot, *out);
+    return 0;
+}
+
+typedef struct {
+    AVCodecContext *cc;
+    conv_t cv;
+    int hw;
+    int skip_level;  /* 0 normal, 1 no loop filter, 2 also skip non-reference pictures */
+    int64_t last_conv; /* ms */
+    double last_pts;
+    long frames;
+} vdec_t;
+
+/* the decoder falls behind: decode less (software decoders only) */
+static void adapt_skip(vdec_t *d, double lag)
+{
+    if (d->hw)
+        return;
+    int lvl = d->skip_level;
+    if (lag > 0.5)
+        lvl = 2;
+    else if (lag > 0.15 && lvl < 1)
+        lvl = 1;
+    else if (lag < 0.04)
+        lvl = 0;
+    if (lvl != d->skip_level) {
+        d->skip_level = lvl;
+        d->cc->skip_loop_filter = lvl >= 1 ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
+        d->cc->skip_frame = lvl >= 2 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+    }
+}
+
+static void handle_frame(vdec_t *d, AVFrame *f, uint32_t gen)
+{
+    int64_t ts = f->best_effort_timestamp;
+    pthread_mutex_lock(&V.lk);
+    if (gen != V.gen || !V.active) {
+        pthread_mutex_unlock(&V.lk);
+        return;
+    }
+    double t = ts != AV_NOPTS_VALUE ? ts * av_q2d(V.tb) - V.t0 : d->last_pts + (V.fps > 1 ? 1.0 / V.fps : 0.04);
+    d->last_pts = t;
+    if (t < V.drop_before - 0.001) { /* before the seek target */
+        pthread_mutex_unlock(&V.lk);
+        return;
+    }
+    int must = V.need_first;
+    double delay = V.delay;
+    pthread_mutex_unlock(&V.lk);
+
+    double lag = audio_clock() - delay - t;
+    adapt_skip(d, lag);
+    if (!must && lag > LATE_DROP && now_ms() - d->last_conv < 500) {
+        pthread_mutex_lock(&V.lk);
+        V.ndropped++;
+        pthread_mutex_unlock(&V.lk);
+        return;
+    }
+
+    pthread_mutex_lock(&V.lk);
+    int si = -1;
+    for (;;) {
+        if (V.quit || gen != V.gen || !V.active) {
+            pthread_mutex_unlock(&V.lk);
+            return;
+        }
+        for (int i = 0; i < NSLOT && si < 0; i++)
+            if (V.slot[i].state == SL_FREE)
+                si = i;
+        if (si >= 0)
+            break;
+        pthread_cond_wait(&V.cv, &V.lk);
+    }
+    slot_t *s = &V.slot[si];
+    s->state = SL_FILLING;
+    s->gen = gen;
+    int sw = V.scr_w, sh = V.scr_h, fit = V.fit, rot = V.rotation;
+    pthread_mutex_unlock(&V.lk);
+
+    int w = 0, h = 0;
+    int ok = render_frame(&d->cv, f, rot, sw, sh, fit, &s->px, &s->cap, &w, &h) == 0;
+    d->last_conv = now_ms();
+
+    pthread_mutex_lock(&V.lk);
+    if (ok && gen == V.gen && V.active && V.rq_n < NSLOT) {
+        s->state = SL_READY;
+        s->w = w;
+        s->h = h;
+        s->pts = t;
+        V.rq[(V.rq_head + V.rq_n) % NSLOT] = si;
+        V.rq_n++;
+        notify();
+    } else {
+        s->state = SL_FREE;
+    }
+    pthread_cond_broadcast(&V.cv);
+    pthread_mutex_unlock(&V.lk);
+}
+
+static void receive_all(vdec_t *d, AVFrame *f, uint32_t gen)
+{
+    while (avcodec_receive_frame(d->cc, f) == 0) {
+        d->frames++;
+        const AVPixFmtDescriptor *pd = av_pix_fmt_desc_get((enum AVPixelFormat)f->format);
+        if (f->width > 0 && f->height > 0 && pd && !(pd->flags & AV_PIX_FMT_FLAG_HWACCEL))
+            handle_frame(d, f, gen);
+        av_frame_unref(f);
+    }
+}
+
+static void *video_main(void *arg)
+{
+    (void)arg;
+    vdec_t d;
+    memset(&d, 0, sizeof d);
+    AVCodecParameters *par = NULL; /* this thread's copy (for the software fallback) */
+    AVRational tb = { 1, 1000 };
+    uint32_t serial = 0, cur_gen = 0;
+    int sent_eof = 0, no_frames = 0;
+    AVFrame *f = av_frame_alloc();
+
+    pthread_mutex_lock(&V.lk);
+    while (!V.quit) {
+        if (serial != V.par_serial) { /* new video (or closed): new decoder */
+            serial = V.par_serial;
+            avcodec_parameters_free(&par);
+            if (V.par && (par = avcodec_parameters_alloc()) && avcodec_parameters_copy(par, V.par) < 0)
+                avcodec_parameters_free(&par);
+            tb = V.tb;
+            int want_hw = V.want_hw;
+            pthread_mutex_unlock(&V.lk);
+            avcodec_free_context(&d.cc);
+            conv_free(&d.cv);
+            char name[40] = "";
+            if (par) {
+                d.cc = open_decoder(par, tb, want_hw, &d.hw, name, sizeof name);
+                if (d.cc)
+                    LOG("video: %s %dx%d, decoder %s%s", avcodec_get_name(par->codec_id), par->width, par->height,
+                        name, d.hw ? " (hardware)" : "");
+                else
+                    LOG("video: no decoder for %s", name);
+            }
+            d.skip_level = 0;
+            d.frames = 0;
+            d.last_pts = 0;
+            d.last_conv = 0;
+            pthread_mutex_lock(&V.lk);
+            sent_eof = 0;
+            no_frames = 0;
+            cur_gen = V.gen;
+            if (serial == V.par_serial && par) {
+                V.hw = d.hw;
+                V.failed = d.cc == NULL;
+                str_copy(V.codec, sizeof V.codec, name);
+                notify();
+            }
+            continue;
+        }
+        pnode_t *n = V.head;
+        if (!n) {
+            if (d.cc && V.active && V.eof && V.eof_gen == V.gen && !sent_eof) {
+                /* end of file: let the decoder hand out its last pictures */
+                uint32_t g = V.gen;
+                sent_eof = 1;
+                pthread_mutex_unlock(&V.lk);
+                if (cur_gen != g) {
+                    avcodec_flush_buffers(d.cc);
+                    cur_gen = g;
+                }
+                avcodec_send_packet(d.cc, NULL);
+                receive_all(&d, f, g);
+                pthread_mutex_lock(&V.lk);
+                continue;
+            }
+            pthread_cond_wait(&V.cv, &V.lk);
+            continue;
+        }
+        V.head = n->next;
+        if (!V.head)
+            V.tail = NULL;
+        V.npkt--;
+        V.bytes -= (size_t)n->pkt->size;
+        pthread_cond_broadcast(&V.cv); /* room for the feeder */
+        uint32_t g = n->gen;
+        if (g != V.gen || !d.cc) { /* stale, or nothing can decode it */
+            pthread_mutex_unlock(&V.lk);
+            node_free(n);
+            pthread_mutex_lock(&V.lk);
+            continue;
+        }
+        pthread_mutex_unlock(&V.lk);
+
+        if (cur_gen != g || sent_eof) { /* after a seek */
+            avcodec_flush_buffers(d.cc);
+            cur_gen = g;
+            sent_eof = 0;
+            d.last_conv = 0;
+        }
+        long before = d.frames;
+        int r;
+        for (int tries = 0;; tries++) {
+            r = avcodec_send_packet(d.cc, n->pkt);
+            if (r != AVERROR(EAGAIN) || tries > 200)
+                break;
+            receive_all(&d, f, g);
+            if (tries > 2)
+                usleep(2000);
+        }
+        receive_all(&d, f, g);
+        node_free(n);
+        no_frames = d.frames > before ? 0 : no_frames + 1;
+        if (d.hw && (no_frames > 90 || (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_INVALIDDATA))) {
+            /* the hardware decoder does not cope with this stream */
+            LOG("video: hardware decoder failed (%d), switching to software", r);
+            avcodec_free_context(&d.cc);
+            char name[40] = "";
+            d.cc = open_decoder(par, tb, 0, &d.hw, name, sizeof name);
+            no_frames = 0;
+            pthread_mutex_lock(&V.lk);
+            V.hw = 0;
+            V.failed = d.cc == NULL;
+            str_copy(V.codec, sizeof V.codec, name);
+            notify();
+            continue; /* locked */
+        }
+        pthread_mutex_lock(&V.lk);
+    }
+    pthread_mutex_unlock(&V.lk);
+    avcodec_free_context(&d.cc);
+    avcodec_parameters_free(&par);
+    conv_free(&d.cv);
+    av_frame_free(&f);
+    return NULL;
+}
+
+int video_init(void)
+{
+    V.evfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    V.quit = 0;
+    if (pthread_create(&V.thr, NULL, video_main, NULL) != 0)
+        return -1;
+    V.started = 1;
+    return 0;
+}
+
+void video_shutdown(void)
+{
+    if (!V.started)
+        return;
+    pthread_mutex_lock(&V.lk);
+    V.quit = 1;
+    pthread_cond_broadcast(&V.cv);
+    pthread_mutex_unlock(&V.lk);
+    pthread_join(V.thr, NULL);
+    V.started = 0;
+    pthread_mutex_lock(&V.lk);
+    queue_clear();
+    for (int i = 0; i < NSLOT; i++) {
+        free(V.slot[i].px);
+        memset(&V.slot[i], 0, sizeof V.slot[i]);
+    }
+    V.shown = -1;
+    V.rq_n = 0;
+    avcodec_parameters_free(&V.par);
+    pthread_mutex_unlock(&V.lk);
+}
+
+/* ------------------------------------------------------------------ */
+/* UI thread                                                            */
+/* ------------------------------------------------------------------ */
+
+int video_event_fd(void)
+{
+    return V.evfd;
+}
+
+void video_take_events(void)
+{
+    uint64_t v;
+    if (V.evfd >= 0 && read(V.evfd, &v, sizeof v) < 0) {
+        /* EAGAIN: nothing new */
+    }
+}
+
+void video_set_screen(int w, int h, int fit)
+{
+    pthread_mutex_lock(&V.lk);
+    V.scr_w = MAX(w, 16);
+    V.scr_h = MAX(h, 16);
+    V.fit = CLAMP(fit, 0, VFIT_COUNT - 1);
+    pthread_mutex_unlock(&V.lk);
+}
+
+void video_set_delay(double sec)
+{
+    pthread_mutex_lock(&V.lk);
+    V.delay = sec;
+    pthread_mutex_unlock(&V.lk);
+}
+
+double video_clock(void)
+{
+    pthread_mutex_lock(&V.lk);
+    double d = V.delay;
+    pthread_mutex_unlock(&V.lk);
+    return audio_clock() - d;
+}
+
+static void fill_out(vframe_t *out, int s) /* locked */
+{
+    out->px = V.slot[s].px;
+    out->w = V.slot[s].w;
+    out->h = V.slot[s].h;
+    out->pts = V.slot[s].pts;
+}
+
+int video_take(vframe_t *out, double *wait)
+{
+    double clk = video_clock();
+    int got = 0;
+    pthread_mutex_lock(&V.lk);
+    while (V.rq_n > 0) {
+        int s = V.rq[V.rq_head];
+        if (!V.need_first && V.slot[s].pts > clk + DUE_SLACK)
+            break;
+        if (!V.need_first && V.rq_n > 1 && V.slot[V.rq[(V.rq_head + 1) % NSLOT]].pts <= clk + DUE_SLACK) {
+            V.slot[s].state = SL_FREE; /* the next one is due too: skip this one */
+            V.rq_head = (V.rq_head + 1) % NSLOT;
+            V.rq_n--;
+            V.ndropped++;
+            continue;
+        }
+        if (V.shown >= 0)
+            V.slot[V.shown].state = SL_FREE;
+        V.shown = s;
+        V.slot[s].state = SL_SHOWN;
+        V.rq_head = (V.rq_head + 1) % NSLOT;
+        V.rq_n--;
+        V.need_first = 0;
+        V.nshown++;
+        got = 1;
+        break;
+    }
+    if (got) {
+        pthread_cond_broadcast(&V.cv); /* a slot is free again */
+        if (out)
+            fill_out(out, V.shown);
+    }
+    if (wait)
+        *wait = V.rq_n > 0 ? V.slot[V.rq[V.rq_head]].pts - clk : -1;
+    pthread_mutex_unlock(&V.lk);
+    return got;
+}
+
+int video_current(vframe_t *out)
+{
+    pthread_mutex_lock(&V.lk);
+    int ok = V.shown >= 0 && V.slot[V.shown].px;
+    if (ok)
+        fill_out(out, V.shown);
+    pthread_mutex_unlock(&V.lk);
+    return ok;
+}
+
+void video_get_info(vinfo_t *vi)
+{
+    memset(vi, 0, sizeof *vi);
+    pthread_mutex_lock(&V.lk);
+    vi->active = V.active;
+    if (V.par) {
+        vi->width = V.par->width;
+        vi->height = V.par->height;
+    }
+    vi->rotation = V.rotation;
+    vi->fps = V.fps;
+    str_copy(vi->codec, sizeof vi->codec, V.codec);
+    vi->hw = V.hw;
+    vi->failed = V.failed;
+    vi->shown = V.nshown;
+    vi->dropped = V.ndropped;
+    pthread_mutex_unlock(&V.lk);
+}
+
+/* ------------------------------------------------------------------ */
+/* subtitles                                                            */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    double start, end;
+    int src;
+    char *text;
+} cue_t;
+
+#define MAX_CUES 20000
+
+static struct {
+    pthread_mutex_t lk;
+    cue_t *c;
+    int n, cap;
+} S = { .lk = PTHREAD_MUTEX_INITIALIZER };
+
+void sub_clear(void)
+{
+    pthread_mutex_lock(&S.lk);
+    for (int i = 0; i < S.n; i++)
+        free(S.c[i].text);
+    S.n = 0;
+    pthread_mutex_unlock(&S.lk);
+}
+
+/* markup -> plain text: <i>, <font ...>, {\an8}, \N line breaks */
+static void sub_clean(const char *in, char *out, size_t n)
+{
+    size_t o = 0;
+    for (const char *p = in; *p && o + 1 < n; p++) {
+        if (*p == '<' && (isalpha((unsigned char)p[1]) || p[1] == '/')) {
+            const char *e = strchr(p, '>');
+            if (e && e - p < 80) {
+                p = e;
+                continue;
+            }
+        }
+        if (*p == '{') {
+            const char *e = strchr(p, '}');
+            if (e) {
+                p = e;
+                continue;
+            }
+        }
+        if (*p == '\\' && (p[1] == 'N' || p[1] == 'n')) {
+            out[o++] = '\n';
+            p++;
+            continue;
+        }
+        if (*p == '\\' && p[1] == 'h') {
+            out[o++] = ' ';
+            p++;
+            continue;
+        }
+        if (*p == '\r' || *p == '\t')
+            continue;
+        out[o++] = *p;
+    }
+    out[o] = 0;
+    /* trim, and no empty lines */
+    char *r = out, *w = out;
+    while (*r == ' ' || *r == '\n')
+        r++;
+    while (*r) {
+        if (*r == '\n' && w > out && w[-1] == '\n') {
+            r++;
+            continue;
+        }
+        *w++ = *r++;
+    }
+    while (w > out && (w[-1] == ' ' || w[-1] == '\n'))
+        w--;
+    *w = 0;
+}
+
+void sub_add(int src, double start, double end, const char *text)
+{
+    char clean[1024];
+    sub_clean(text, clean, sizeof clean);
+    if (!clean[0] || end <= start)
+        return;
+    pthread_mutex_lock(&S.lk);
+    /* position: after every cue starting at or before `start` */
+    int lo = 0, hi = S.n;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (S.c[mid].start <= start)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    for (int i = lo - 1; i >= 0 && start - S.c[i].start < 0.002; i--)
+        if (S.c[i].src == src && !strcmp(S.c[i].text, clean)) { /* seen before (after a seek) */
+            pthread_mutex_unlock(&S.lk);
+            return;
+        }
+    if (S.n >= MAX_CUES) {
+        pthread_mutex_unlock(&S.lk);
+        return;
+    }
+    if (S.n == S.cap) {
+        S.cap = S.cap ? S.cap * 2 : 256;
+        S.c = xrealloc(S.c, (size_t)S.cap * sizeof *S.c);
+    }
+    memmove(&S.c[lo + 1], &S.c[lo], (size_t)(S.n - lo) * sizeof *S.c);
+    S.c[lo] = (cue_t){ start, end, src, xstrdup(clean) };
+    S.n++;
+    pthread_mutex_unlock(&S.lk);
+}
+
+void sub_add_ass(int src, double start, double end, const char *ass)
+{
+    /* "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text" */
+    int skip = strncmp(ass, "Dialogue:", 9) ? 8 : 9;
+    const char *p = ass;
+    for (int i = 0; i < skip && p; i++) {
+        p = strchr(p, ',');
+        if (p)
+            p++;
+    }
+    sub_add(src, start, end, p ? p : ass);
+}
+
+int sub_text_at(int src, double t, char *buf, size_t n)
+{
+    buf[0] = 0;
+    pthread_mutex_lock(&S.lk);
+    int lo = 0, hi = S.n;
+    while (lo < hi) { /* first cue starting after t */
+        int mid = (lo + hi) / 2;
+        if (S.c[mid].start <= t)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    int idx[3], k = 0;
+    for (int i = lo - 1; i >= 0 && i >= lo - 40 && k < 3; i--)
+        if (S.c[i].src == src && S.c[i].end > t)
+            idx[k++] = i;
+    size_t o = 0;
+    for (int j = k - 1; j >= 0; j--) { /* in time order */
+        int w = snprintf(buf + o, n - o, "%s%s", o ? "\n" : "", S.c[idx[j]].text);
+        if (w < 0 || (size_t)w >= n - o)
+            break;
+        o += (size_t)w;
+    }
+    pthread_mutex_unlock(&S.lk);
+    return buf[0] != 0;
+}
+
+static int utf8_valid(const unsigned char *s, size_t n)
+{
+    for (size_t i = 0; i < n;) {
+        unsigned c = s[i];
+        int k = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 ? 3 : -1;
+        if (k < 0 || i + (size_t)k >= n)
+            return 0;
+        for (int j = 1; j <= k; j++)
+            if ((s[i + (size_t)j] & 0xC0) != 0x80)
+                return 0;
+        i += (size_t)k + 1;
+    }
+    return 1;
+}
+
+static double srt_time(int h, int m, int s, int ms)
+{
+    return h * 3600.0 + m * 60.0 + s + ms / 1000.0;
+}
+
+int sub_load_srt(const char *path, int src)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    struct stat st;
+    if (fstat(fileno(f), &st) < 0 || st.st_size <= 0 || st.st_size > 8 * 1024 * 1024) {
+        fclose(f);
+        return -1;
+    }
+    size_t n = (size_t)st.st_size;
+    char *raw = xmalloc(n + 1);
+    n = fread(raw, 1, n, f);
+    fclose(f);
+    raw[n] = 0;
+    char *text = raw;
+    if (!utf8_valid((unsigned char *)raw, n)) { /* Windows-1252 / Latin-1 file */
+        text = xmalloc(n * 2 + 1);
+        size_t o = 0;
+        for (size_t i = 0; i < n; i++) {
+            unsigned char c = (unsigned char)raw[i];
+            if (c < 0x80) {
+                text[o++] = (char)c;
+            } else {
+                text[o++] = (char)(0xC0 | (c >> 6));
+                text[o++] = (char)(0x80 | (c & 0x3F));
+            }
+        }
+        text[o] = 0;
+        free(raw);
+        raw = text;
+    }
+    if ((unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
+        text += 3;
+
+    int count = 0;
+    char cue[1024];
+    double a = 0, b = 0;
+    int in_cue = 0;
+    size_t cl = 0;
+    char *save = NULL;
+    /* strtok_r skips empty lines, so cue ends are found by the next "-->" line */
+    for (char *line = strtok_r(text, "\n", &save);; line = strtok_r(NULL, "\n", &save)) {
+        if (line) {
+            size_t ll = strlen(line);
+            if (ll && line[ll - 1] == '\r')
+                line[--ll] = 0;
+        }
+        int h1, m1, s1, ms1, h2, m2, s2, ms2;
+        int is_time = line && strstr(line, "-->") &&
+                      sscanf(line, "%d:%d:%d%*[,.]%d --> %d:%d:%d%*[,.]%d", &h1, &m1, &s1, &ms1, &h2, &m2, &s2,
+                             &ms2) == 8;
+        if (!line || is_time) {
+            if (in_cue && cl) {
+                /* the index line of the next cue ended up in this cue's text */
+                char *last = strrchr(cue, '\n');
+                const char *tail = last ? last + 1 : cue;
+                int digits = *tail != 0;
+                for (const char *p = tail; *p; p++)
+                    if (!isdigit((unsigned char)*p))
+                        digits = 0;
+                if (digits && line) {
+                    if (last)
+                        *last = 0;
+                    else
+                        cue[0] = 0;
+                }
+                sub_add(src, a, b, cue);
+                count++;
+            }
+            if (!line)
+                break;
+            a = srt_time(h1, m1, s1, ms1);
+            b = srt_time(h2, m2, s2, ms2);
+            in_cue = 1;
+            cl = 0;
+            cue[0] = 0;
+            continue;
+        }
+        if (in_cue) {
+            int w = snprintf(cue + cl, sizeof cue - cl, "%s%s", cl ? "\n" : "", line);
+            if (w > 0 && (size_t)w < sizeof cue - cl)
+                cl += (size_t)w;
+        }
+    }
+    free(raw);
+    return count;
+}
+
+static int cmp_label(const void *a, const void *b)
+{
+    return natcmp((const char *)a, (const char *)b);
+}
+
+int sub_find_files(const char *video, char (*paths)[1024], char (*labels)[48], int max)
+{
+    char *dir = path_dirname_dup(video);
+    const char *base = path_basename(video);
+    const char *dot = strrchr(base, '.');
+    size_t bl = dot ? (size_t)(dot - base) : strlen(base);
+    DIR *d = opendir(dir);
+    int n = 0;
+    struct {
+        char name[512];
+    } found[16];
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) && n < (int)ARRAY_LEN(found) && n < max) {
+            const char *nm = de->d_name;
+            size_t nl = strlen(nm);
+            if (nl < bl + 4 || strncasecmp(nm, base, bl) || !str_ends_with_ci(nm, ".srt"))
+                continue;
+            if (nl > bl + 4 && nm[bl] != '.') /* "name2.srt" belongs to another video */
+                continue;
+            str_copy(found[n].name, sizeof found[n].name, nm);
+            n++;
+        }
+        closedir(d);
+    }
+    qsort(found, (size_t)n, sizeof found[0], cmp_label);
+    for (int i = 0; i < n; i++) {
+        snprintf(paths[i], 1024, "%s/%s", dir, found[i].name);
+        /* "name.en.srt" -> "English"; "name.srt" -> "Subtitles file" */
+        char mid[64] = "";
+        size_t ml = strlen(found[i].name) - bl - 4;
+        if (ml > 1 && ml < sizeof mid) {
+            memcpy(mid, found[i].name + bl + 1, ml - 1);
+            mid[ml - 1] = 0;
+            char *dot2 = strchr(mid, '.'); /* "en.forced" */
+            if (dot2)
+                *dot2 = 0;
+        }
+        const char *ln = lang_name(mid);
+        snprintf(labels[i], 48, "%s", *ln ? ln : "Subtitles file");
+    }
+    free(dir);
+    return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* self test                                                            */
+/* ------------------------------------------------------------------ */
+
+int video_decode_test(const char *path)
+{
+    media_init();
+    AVFormatContext *fmt = NULL;
+    vdec_t d;
+    memset(&d, 0, sizeof d);
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *f = av_frame_alloc();
+    uint32_t *px = NULL;
+    size_t cap = 0;
+    int ret = 1;
+    if (avformat_open_input(&fmt, path, NULL, NULL) < 0) {
+        printf("FAIL %s: cannot open\n", path);
+        goto out;
+    }
+    avformat_find_stream_info(fmt, NULL);
+    int vi = media_video_stream(fmt);
+    if (vi < 0) {
+        printf("FAIL %s: no video stream\n", path);
+        goto out;
+    }
+    AVStream *st = fmt->streams[vi];
+    char name[40] = "";
+    d.cc = open_decoder(st->codecpar, st->time_base, 0, &d.hw, name, sizeof name);
+    if (!d.cc) {
+        printf("FAIL %s: no decoder (%s)\n", path, name);
+        goto out;
+    }
+    int ai = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, vi, NULL, 0);
+    int rot = media_stream_rotation(st);
+    double t0 = fmt->start_time != AV_NOPTS_VALUE ? fmt->start_time / (double)AV_TIME_BASE : 0;
+    double dur = media_duration(fmt, vi);
+    long frames = 0, apkts = 0, converted = 0;
+    int64_t c0 = now_ms();
+    for (;;) {
+        int r = av_read_frame(fmt, pkt);
+        if (r < 0)
+            avcodec_send_packet(d.cc, NULL);
+        else if (pkt->stream_index == vi)
+            avcodec_send_packet(d.cc, pkt);
+        else if (pkt->stream_index == ai)
+            apkts++;
+        if (r >= 0)
+            av_packet_unref(pkt);
+        while (avcodec_receive_frame(d.cc, f) == 0) {
+            if (frames++ % 10 == 0) { /* every conversion path: fit, fill, stretch */
+                int w, h;
+                if (render_frame(&d.cv, f, rot, 640, 360, (int)(frames / 10 % VFIT_COUNT), &px, &cap, &w, &h) == 0)
+                    converted++;
+            }
+            av_frame_unref(f);
+        }
+        if (r < 0)
+            break;
+    }
+    double secs = (now_ms() - c0) / 1000.0;
+    /* seek to the middle: decode from the keyframe before it up to the target */
+    double target = dur > 2 ? dur / 2 : 0, landed = -1;
+    int64_t ts = (int64_t)((target + t0) * AV_TIME_BASE);
+    avformat_seek_file(fmt, -1, INT64_MIN, ts, ts, 0);
+    avcodec_flush_buffers(d.cc);
+    for (int i = 0; i < 2000 && landed < 0; i++) {
+        int r = av_read_frame(fmt, pkt);
+        if (r < 0)
+            avcodec_send_packet(d.cc, NULL);
+        else if (pkt->stream_index == vi)
+            avcodec_send_packet(d.cc, pkt);
+        if (r >= 0)
+            av_packet_unref(pkt);
+        while (landed < 0 && avcodec_receive_frame(d.cc, f) == 0) {
+            double t = f->best_effort_timestamp != AV_NOPTS_VALUE
+                           ? f->best_effort_timestamp * av_q2d(st->time_base) - t0
+                           : -1;
+            if (t >= target - 0.001)
+                landed = t;
+            av_frame_unref(f);
+        }
+        if (r < 0)
+            break;
+    }
+    int seek_ok = landed >= 0 && landed - target < 1.0;
+    char spaths[4][1024], slabels[4][48];
+    int nsub = sub_find_files(path, spaths, slabels, 4), ncues = 0;
+    for (int i = 0; i < nsub; i++) {
+        int c = sub_load_srt(spaths[i], SUB_SRC_FILE + i);
+        if (c > 0)
+            ncues += c;
+    }
+    int ntext = 0;
+    for (unsigned i = 0; i < fmt->nb_streams; i++)
+        ntext += fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE;
+    char cue[256] = "";
+    if (nsub)
+        sub_text_at(SUB_SRC_FILE, 1.0, cue, sizeof cue);
+    for (char *p = cue; *p; p++)
+        if (*p == '\n')
+            *p = '|';
+    printf("OK   %s\n     video=%s %dx%d rot=%d fps=%.2f duration=%.2fs frames=%ld converted=%ld speed=%.1fx "
+           "realtime\n     seek=%s (target %.2fs, first picture %.3fs) audio=%s (%ld packets) subtitle streams=%d "
+           "srt files=%d cues=%d first='%s'\n",
+           path, name, st->codecpar->width, st->codecpar->height, rot, av_q2d(st->avg_frame_rate), dur, frames,
+           converted, secs > 0.001 && dur > 0 ? dur / secs : 0.0, seek_ok ? "ok" : "FAILED", target, landed,
+           ai >= 0 ? avcodec_get_name(fmt->streams[ai]->codecpar->codec_id) : "none", apkts, ntext, nsub, ncues,
+           cue);
+    ret = frames > 0 && converted > 0 && seek_ok ? 0 : 1;
+out:
+    free(px);
+    conv_free(&d.cv);
+    avcodec_free_context(&d.cc);
+    av_frame_free(&f);
+    av_packet_free(&pkt);
+    avformat_close_input(&fmt);
+    sub_clear();
+    return ret;
+}

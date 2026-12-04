@@ -21,7 +21,27 @@ typedef struct {
     int device_ok;
     char error[128];
     int live; /* playing a live capture stream (Bluetooth from a phone) */
+    int video; /* playing a video file (picture via video.c) */
 } audio_status_t;
+
+/* video files: which streams to play */
+typedef struct {
+    int astream; /* audio stream index, -1 = the best one */
+    int sstream; /* text subtitle stream index, -1 = none, -2 = the default one */
+    int hw;      /* hardware decoding allowed */
+} video_opts_t;
+
+#define TRACKS_MAX 8
+typedef struct {
+    int n_audio, n_sub;
+    int audio_idx[TRACKS_MAX], sub_idx[TRACKS_MAX];
+    char audio_label[TRACKS_MAX][64]; /* "English · AAC 5.1" */
+    char audio_lang[TRACKS_MAX][24];  /* "English", or "Track 2" */
+    char sub_label[TRACKS_MAX][48];   /* "English", "English (forced)" */
+    int cur_audio, cur_sub;           /* stream indexes in use, -1 = none */
+    char vcodec[24];
+    int width, height;
+} media_tracks_t;
 
 typedef struct {
     char id[64];     /* stable id saved in settings */
@@ -35,6 +55,11 @@ void audio_shutdown(void);
 int audio_list_outputs(audio_output_t *out, int max);
 
 void audio_play(const char *path, double start, int paused);
+/* Plays a video file: the sound here, the picture through video.c. */
+void audio_play_video(const char *path, double start, int paused, const video_opts_t *o);
+void audio_get_tracks(media_tracks_t *t);
+/* Playback position with sub-millisecond resolution (picture timing). */
+double audio_clock(void);
 /* Plays a live ALSA capture stream (e.g. "bluealsa:DEV=..,PROFILE=a2dp") through
  * the normal output path (EQ, volume, output selection). label = shown title. */
 void audio_play_capture(const char *pcm, const char *label);

@@ -14,6 +14,7 @@
 #include "eq.h"
 #include "media.h"
 #include "util.h"
+#include "video.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -193,6 +194,19 @@ typedef struct {
     int cvt_cap; /* frames */
     int nout;    /* frames produced by the last dec_step */
     int flushing, eof, errors;
+
+    /* video files: pictures go to video.c, the sound stays continuous in
+     * media time (gaps filled with silence, overlaps trimmed), so the sound
+     * position is the picture clock */
+    int video;
+    int vidx, subidx;    /* stream indexes, -1 = none */
+    AVCodecContext *scc; /* text subtitle decoder */
+    AVRational atb, vtb, stb;
+    double t0;           /* file start time: position 0 */
+    double apos;         /* media time at the end of the sound produced so far */
+    double vmax;         /* end of the last picture packet */
+    int resync;          /* align the next sound exactly to apos (after open/seek) */
+    uint32_t gen;        /* engine generation the packets belong to */
 } dec_t;
 
 typedef struct {
@@ -219,7 +233,10 @@ static void dec_close(dec_t *D)
 {
     swr_free(&D->swr);
     avcodec_free_context(&D->cc);
+    avcodec_free_context(&D->scc);
     avformat_close_input(&D->fmt);
+    D->video = 0;
+    D->sidx = D->vidx = D->subidx = -1;
     layout_uninit(&D->in_layout);
     D->in_rate = 0;
     D->in_fmt = -1;
@@ -227,9 +244,96 @@ static void dec_close(dec_t *D)
     D->nout = 0;
 }
 
-static int dec_open(dec_t *D, const char *path, open_info_t *oi, char *err, size_t errn)
+static int is_text_sub(enum AVCodecID id)
+{
+    return id == AV_CODEC_ID_SUBRIP || id == AV_CODEC_ID_SRT || id == AV_CODEC_ID_ASS || id == AV_CODEC_ID_SSA ||
+           id == AV_CODEC_ID_MOV_TEXT || id == AV_CODEC_ID_WEBVTT || id == AV_CODEC_ID_TEXT;
+}
+
+static const char *stream_lang(AVStream *st)
+{
+    AVDictionaryEntry *e = av_dict_get(st->metadata, "language", NULL, 0);
+    return e && e->value[0] && strcmp(e->value, "und") ? lang_name(e->value) : "";
+}
+
+static void channels_name(int ch, char *buf, size_t n)
+{
+    if (ch == 1)
+        str_copy(buf, n, "mono");
+    else if (ch == 2)
+        str_copy(buf, n, "stereo");
+    else if (ch == 6)
+        str_copy(buf, n, "5.1");
+    else if (ch == 8)
+        str_copy(buf, n, "7.1");
+    else
+        snprintf(buf, n, "%d ch", ch);
+}
+
+/* audio and text subtitle streams of a video, for the Options sheet */
+static void list_tracks(AVFormatContext *fmt, media_tracks_t *tr)
+{
+    for (unsigned i = 0; i < fmt->nb_streams; i++) {
+        AVStream *st = fmt->streams[i];
+        AVCodecParameters *cp = st->codecpar;
+        const AVCodecDescriptor *cd = avcodec_descriptor_get(cp->codec_id);
+        const char *lang = stream_lang(st);
+        if (cp->codec_type == AVMEDIA_TYPE_AUDIO && tr->n_audio < TRACKS_MAX && avcodec_find_decoder(cp->codec_id)) {
+            int k = tr->n_audio++;
+            char chn[16], codec[24];
+#ifdef TM_CH_LAYOUT_API
+            channels_name(cp->ch_layout.nb_channels, chn, sizeof chn);
+#else
+            channels_name(cp->channels, chn, sizeof chn);
+#endif
+            str_copy(codec, sizeof codec, cd ? cd->name : "audio");
+            for (char *p = codec; *p; p++)
+                if (*p >= 'a' && *p <= 'z')
+                    *p = (char)(*p - 32);
+            tr->audio_idx[k] = (int)i;
+            if (*lang)
+                str_copy(tr->audio_lang[k], sizeof tr->audio_lang[k], lang);
+            else
+                snprintf(tr->audio_lang[k], sizeof tr->audio_lang[k], "Track %d", k + 1);
+            snprintf(tr->audio_label[k], sizeof tr->audio_label[k], "%s \xC2\xB7 %s %s", tr->audio_lang[k], codec, chn);
+        } else if (cp->codec_type == AVMEDIA_TYPE_SUBTITLE && tr->n_sub < TRACKS_MAX && is_text_sub(cp->codec_id) &&
+                   avcodec_find_decoder(cp->codec_id)) {
+            int k = tr->n_sub++;
+            tr->sub_idx[k] = (int)i;
+            const char *forced = (st->disposition & AV_DISPOSITION_FORCED) ? " (forced)" : "";
+            if (*lang)
+                snprintf(tr->sub_label[k], sizeof tr->sub_label[k], "%s%s", lang, forced);
+            else
+                snprintf(tr->sub_label[k], sizeof tr->sub_label[k], "Subtitles %d%s", k + 1, forced);
+        }
+    }
+}
+
+static int open_stream_decoder(AVFormatContext *fmt, int idx, AVCodecContext **out)
+{
+    AVStream *st = fmt->streams[idx];
+    const AVCodec *c = avcodec_find_decoder(st->codecpar->codec_id);
+    AVCodecContext *cc = c ? avcodec_alloc_context3(c) : NULL;
+    if (!cc || avcodec_parameters_to_context(cc, st->codecpar) < 0) {
+        avcodec_free_context(&cc);
+        return AVERROR(ENOMEM);
+    }
+    cc->pkt_timebase = st->time_base;
+    int r = avcodec_open2(cc, c, NULL);
+    if (r < 0) {
+        avcodec_free_context(&cc);
+        return r;
+    }
+    *out = cc;
+    return 0;
+}
+
+/* vo != NULL: a video file (tr receives its streams) */
+static int dec_open(dec_t *D, const char *path, open_info_t *oi, char *err, size_t errn, const video_opts_t *vo,
+                    media_tracks_t *tr)
 {
     memset(oi, 0, sizeof *oi);
+    D->sidx = D->vidx = D->subidx = -1;
     int r = avformat_open_input(&D->fmt, path, NULL, NULL);
     if (r < 0) {
         av_strerror(r, err, errn);
@@ -240,37 +344,89 @@ static int dec_open(dec_t *D, const char *path, open_info_t *oi, char *err, size
         LOG("audio: no stream info for %s (continuing)", path);
 
     tm_codec_t *codec = NULL;
-    D->sidx = av_find_best_stream(D->fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
-    if (D->sidx < 0 || !codec) {
-        snprintf(err, errn, "no supported audio stream");
-        goto fail;
-    }
-    AVStream *st = D->fmt->streams[D->sidx];
-    D->cc = avcodec_alloc_context3(codec);
-    if (!D->cc || avcodec_parameters_to_context(D->cc, st->codecpar) < 0) {
-        snprintf(err, errn, "decoder setup failed");
-        goto fail;
-    }
-    D->cc->pkt_timebase = st->time_base;
-    if ((r = avcodec_open2(D->cc, codec, NULL)) < 0) {
-        av_strerror(r, err, errn);
-        goto fail;
+    if (vo) {
+        D->video = 1;
+        D->vidx = media_video_stream(D->fmt);
+        if (D->vidx < 0) {
+            snprintf(err, errn, "no picture in this file");
+            goto fail;
+        }
+        memset(tr, 0, sizeof *tr);
+        list_tracks(D->fmt, tr);
+        for (int k = 0; k < tr->n_audio; k++)
+            if (tr->audio_idx[k] == vo->astream)
+                D->sidx = vo->astream;
+        if (D->sidx < 0)
+            D->sidx = av_find_best_stream(D->fmt, AVMEDIA_TYPE_AUDIO, -1, D->vidx, NULL, 0);
+        if (D->sidx >= 0 && (r = open_stream_decoder(D->fmt, D->sidx, &D->cc)) < 0) {
+            LOG("audio: cannot decode the sound of %s, playing the picture only", path);
+            D->sidx = -1;
+        }
+        int want = vo->sstream;
+        if (want == -2) { /* default: the stream marked default, else the first */
+            want = tr->n_sub ? tr->sub_idx[0] : -1;
+            for (int k = 0; k < tr->n_sub; k++)
+                if (D->fmt->streams[tr->sub_idx[k]]->disposition & AV_DISPOSITION_DEFAULT) {
+                    want = tr->sub_idx[k];
+                    break;
+                }
+        }
+        for (int k = 0; k < tr->n_sub; k++)
+            if (tr->sub_idx[k] == want && open_stream_decoder(D->fmt, want, &D->scc) == 0)
+                D->subidx = want;
+        tr->cur_audio = D->sidx;
+        tr->cur_sub = D->subidx;
+        AVCodecParameters *vp = D->fmt->streams[D->vidx]->codecpar;
+        str_copy(tr->vcodec, sizeof tr->vcodec, avcodec_get_name(vp->codec_id));
+        tr->width = vp->width;
+        tr->height = vp->height;
+        D->vtb = D->fmt->streams[D->vidx]->time_base;
+        if (D->sidx >= 0)
+            D->atb = D->fmt->streams[D->sidx]->time_base;
+        if (D->subidx >= 0)
+            D->stb = D->fmt->streams[D->subidx]->time_base;
+        D->t0 = D->fmt->start_time != AV_NOPTS_VALUE ? D->fmt->start_time / (double)AV_TIME_BASE : 0;
+        D->apos = D->vmax = 0;
+        D->resync = 1;
+        if (D->cc)
+            codec = D->cc->codec;
+    } else {
+        D->sidx = av_find_best_stream(D->fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
+        if (D->sidx < 0 || !codec) {
+            snprintf(err, errn, "no supported audio stream");
+            goto fail;
+        }
+        AVStream *st = D->fmt->streams[D->sidx];
+        D->cc = avcodec_alloc_context3(codec);
+        if (!D->cc || avcodec_parameters_to_context(D->cc, st->codecpar) < 0) {
+            snprintf(err, errn, "decoder setup failed");
+            goto fail;
+        }
+        D->cc->pkt_timebase = st->time_base;
+        if ((r = avcodec_open2(D->cc, codec, NULL)) < 0) {
+            av_strerror(r, err, errn);
+            goto fail;
+        }
     }
     for (unsigned i = 0; i < D->fmt->nb_streams; i++)
-        if ((int)i != D->sidx)
+        if ((int)i != D->sidx && (int)i != D->vidx && (int)i != D->subidx)
             D->fmt->streams[i]->discard = AVDISCARD_ALL;
 
-    D->out_rate = pick_out_rate(D->cc->sample_rate > 0 ? D->cc->sample_rate : 44100);
+    /* a video without sound still runs the sound clock (on silence) */
+    D->out_rate = D->cc ? pick_out_rate(D->cc->sample_rate > 0 ? D->cc->sample_rate : 44100) : 48000;
     D->in_fmt = -1;
     D->flushing = D->eof = D->errors = 0;
 
-    media_fill_tags(D->fmt, D->sidx, &oi->tags);
-    oi->dur = media_duration(D->fmt, D->sidx);
-    str_copy(oi->codec, sizeof oi->codec, codec->name);
-    oi->rate = D->cc->sample_rate;
-    oi->channels = codec_channels(D->cc);
-    oi->bitrate = (int)(D->fmt->bit_rate > 0 ? D->fmt->bit_rate : D->cc->bit_rate);
-    if (media_load_art(D->fmt, path, ART_MAX_DIM, &oi->art, &oi->art_w, &oi->art_h) < 0)
+    int main_stream = D->video ? D->vidx : D->sidx;
+    media_fill_tags(D->fmt, main_stream, &oi->tags);
+    oi->dur = media_duration(D->fmt, main_stream);
+    str_copy(oi->codec, sizeof oi->codec, codec ? codec->name : "");
+    if (D->cc) {
+        oi->rate = D->cc->sample_rate;
+        oi->channels = codec_channels(D->cc);
+        oi->bitrate = (int)(D->fmt->bit_rate > 0 ? D->fmt->bit_rate : D->cc->bit_rate);
+    }
+    if (!D->video && media_load_art(D->fmt, path, ART_MAX_DIM, &oi->art, &oi->art_w, &oi->art_h) < 0)
         oi->art = NULL;
     return 0;
 fail:
@@ -335,10 +491,14 @@ static void dec_drain_resampler(dec_t *D)
         D->nout += got;
 }
 
+static int dec_step_video(dec_t *D, char *err, size_t errn);
+
 /* Decodes one packet. Returns frames produced (>= 0) or DEC_EOF / DEC_ERR.
  * After the final frames are returned D->eof is set. */
 static int dec_step(dec_t *D, char *err, size_t errn)
 {
+    if (D->video)
+        return dec_step_video(D, err, errn);
     D->nout = 0;
     if (D->eof)
         return DEC_EOF;
@@ -384,8 +544,180 @@ static int dec_step(dec_t *D, char *err, size_t errn)
     return D->nout;
 }
 
+/* ---- video files ---- */
+
+#define AUDIO_GAP_MAX 1.5  /* sound this far behind the picture: missing, fill with silence */
+#define AUDIO_JITTER  0.04 /* timestamp wobble tolerated before correcting */
+
+/* silence up to media time t */
+static void pad_to(dec_t *D, double t)
+{
+    int n = (int)((t - D->apos) * D->out_rate);
+    if (n <= 0)
+        return;
+    n = MIN(n, D->out_rate * 10);
+    cvt_reserve(D, D->nout + n);
+    memset(D->cvt + (size_t)D->nout * 2, 0, (size_t)n * 2 * sizeof(int16_t));
+    D->nout += n;
+    D->apos += (double)n / D->out_rate;
+    D->resync = 0;
+}
+
+/* decoded sound of a video: placed at its timestamp */
+static int video_audio_frame(dec_t *D, AVFrame *f)
+{
+    int64_t ts = f->best_effort_timestamp;
+    double t = ts != AV_NOPTS_VALUE ? ts * av_q2d(D->atb) - D->t0 : D->apos;
+    int before = D->nout;
+    if (dec_convert(D, f) < 0)
+        return -1;
+    int got = D->nout - before;
+    double tol = D->resync ? 0.002 : AUDIO_JITTER;
+    double diff = t - D->apos;
+    if (diff < -tol) { /* overlaps what is already out (or before the seek target): trim */
+        int drop = MIN(got, (int)(-diff * D->out_rate + 0.5));
+        memmove(D->cvt + (size_t)before * 2, D->cvt + (size_t)(before + drop) * 2,
+                (size_t)(got - drop) * 2 * sizeof(int16_t));
+        got -= drop;
+        D->nout = before + got;
+    } else if (diff > tol) { /* gap: silence first */
+        int n = MIN((int)(diff * D->out_rate + 0.5), D->out_rate * 10);
+        cvt_reserve(D, D->nout + n);
+        memmove(D->cvt + (size_t)(before + n) * 2, D->cvt + (size_t)before * 2, (size_t)got * 2 * sizeof(int16_t));
+        memset(D->cvt + (size_t)before * 2, 0, (size_t)n * 2 * sizeof(int16_t));
+        got += n;
+        D->nout = before + got;
+    }
+    if (got > 0) {
+        D->apos += (double)got / D->out_rate;
+        D->resync = 0;
+    }
+    return 0;
+}
+
+static double ts_sec(int64_t ts, AVRational tb, double t0)
+{
+    return ts * av_q2d(tb) - t0;
+}
+
+static void sub_decode(dec_t *D, AVPacket *pkt)
+{
+    AVSubtitle sub;
+    int got = 0;
+    if (avcodec_decode_subtitle2(D->scc, &sub, &got, pkt) < 0 || !got)
+        return;
+    int64_t pts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+    if (pts != AV_NOPTS_VALUE) {
+        double base = ts_sec(pts, D->stb, D->t0);
+        double a = base + sub.start_display_time / 1000.0;
+        double b = sub.end_display_time && sub.end_display_time != UINT32_MAX
+                       ? base + sub.end_display_time / 1000.0
+                       : pkt->duration > 0 ? base + pkt->duration * av_q2d(D->stb) : a + 4.0;
+        for (unsigned i = 0; i < sub.num_rects; i++) {
+            AVSubtitleRect *r = sub.rects[i];
+            if (r->ass)
+                sub_add_ass(D->subidx, a, b, r->ass);
+            else if (r->text)
+                sub_add(D->subidx, a, b, r->text);
+        }
+    }
+    avsubtitle_free(&sub);
+}
+
+static int dec_step_video(dec_t *D, char *err, size_t errn)
+{
+    D->nout = 0;
+    if (D->eof)
+        return DEC_EOF;
+    int r;
+    if (!D->flushing) {
+        r = av_read_frame(D->fmt, D->pkt);
+        if (r < 0) {
+            if (r == AVERROR(EAGAIN))
+                return 0;
+            int ioerr = D->fmt->pb && D->fmt->pb->error && D->fmt->pb->error != AVERROR_EOF;
+            if (ioerr) {
+                av_strerror(D->fmt->pb->error, err, errn);
+                return DEC_ERR;
+            }
+            if (D->cc)
+                avcodec_send_packet(D->cc, NULL);
+            D->flushing = 1;
+            video_set_eof(D->gen);
+        } else {
+            AVPacket *p = D->pkt;
+            if (p->stream_index == D->vidx) {
+                int64_t ts = p->pts != AV_NOPTS_VALUE ? p->pts : p->dts;
+                video_feed(p, D->gen);
+                if (ts != AV_NOPTS_VALUE) {
+                    double end = ts_sec(ts + (p->duration > 0 ? p->duration : 0), D->vtb, D->t0);
+                    if (end > D->vmax)
+                        D->vmax = end;
+                }
+                /* keep the clock running where there is no sound */
+                if (!D->cc)
+                    pad_to(D, D->vmax);
+                else if (D->vmax - D->apos > AUDIO_GAP_MAX)
+                    pad_to(D, D->vmax - AUDIO_GAP_MAX);
+            } else if (p->stream_index == D->sidx && D->cc) {
+                r = avcodec_send_packet(D->cc, p);
+                if (r < 0 && r != AVERROR(EAGAIN) && ++D->errors > 200) {
+                    snprintf(err, errn, "too many decoding errors");
+                    av_packet_unref(p);
+                    return DEC_ERR;
+                }
+            } else if (p->stream_index == D->subidx && D->scc) {
+                sub_decode(D, p);
+            }
+            av_packet_unref(p);
+        }
+    }
+    r = D->flushing ? AVERROR_EOF : AVERROR(EAGAIN);
+    if (D->cc) {
+        while ((r = avcodec_receive_frame(D->cc, D->frm)) == 0) {
+            D->errors = 0;
+            int c = video_audio_frame(D, D->frm);
+            av_frame_unref(D->frm);
+            if (c < 0) {
+                snprintf(err, errn, "unsupported sample format");
+                return DEC_ERR;
+            }
+        }
+    }
+    if (r == AVERROR_EOF || (D->flushing && r != AVERROR(EAGAIN))) {
+        int before = D->nout;
+        dec_drain_resampler(D);
+        D->apos += (double)(D->nout - before) / D->out_rate;
+        pad_to(D, D->vmax); /* sound shorter than the picture */
+        D->eof = 1;
+    }
+    return D->nout;
+}
+
+/* exact seek: from the keyframe before pos; video.c and the sound trimming
+ * drop what lies before pos */
+static void dec_seek_video(dec_t *D, double pos)
+{
+    int64_t ts = (int64_t)((pos + D->t0) * AV_TIME_BASE);
+    if (avformat_seek_file(D->fmt, -1, INT64_MIN, ts, ts, 0) < 0)
+        av_seek_frame(D->fmt, -1, ts, AVSEEK_FLAG_BACKWARD);
+    if (D->cc)
+        avcodec_flush_buffers(D->cc);
+    if (D->scc)
+        avcodec_flush_buffers(D->scc);
+    swr_free(&D->swr);
+    D->in_fmt = -1;
+    D->flushing = D->eof = D->errors = 0;
+    D->apos = D->vmax = pos;
+    D->resync = 1;
+}
+
 static void dec_seek(dec_t *D, double pos)
 {
+    if (D->video) {
+        dec_seek_video(D, pos);
+        return;
+    }
     if (!D->fmt)
         return;
     int64_t ts = (int64_t)(pos * AV_TIME_BASE);
@@ -412,6 +744,8 @@ static struct {
     int cmd;
     char *cmd_path;
     double cmd_pos;
+    int cmd_video; /* CMD_PLAY of a video file, with cmd_vopts */
+    video_opts_t cmd_vopts;
     uint32_t gen;
 
     int16_t *ring;
@@ -423,7 +757,9 @@ static struct {
     double base_pos;
     uint64_t frames_out;
     long delay;
+    int64_t upd_us; /* when frames_out/delay were measured (clock interpolation) */
     audio_status_t st;
+    media_tracks_t tracks;
 
     uint32_t *art;
     int art_w, art_h;
@@ -457,12 +793,20 @@ static void notify(unsigned ev) /* locked */
     }
 }
 
+static int64_t now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
 static void ring_flush(void) /* locked */
 {
     A.rd = A.fill = 0;
     A.dec_eof = 0;
     A.frames_out = 0;
     A.delay = 0;
+    A.upd_us = 0;
     A.gen++;
     pthread_cond_broadcast(&A.cv);
 }
@@ -521,6 +865,8 @@ static void *dec_main(void *arg)
             int cmd = A.cmd;
             char *path = A.cmd_path;
             double pos = A.cmd_pos;
+            int vmode = A.cmd_video;
+            video_opts_t vo = A.cmd_vopts;
             A.cmd = CMD_NONE;
             A.cmd_path = NULL;
             pthread_mutex_unlock(&A.lk);
@@ -557,8 +903,10 @@ static void *dec_main(void *arg)
             } else if (cmd == CMD_PLAY) {
                 dec_close(&D);
                 open_info_t oi;
+                media_tracks_t tr;
+                memset(&tr, 0, sizeof tr);
                 err[0] = 0;
-                int r = dec_open(&D, path, &oi, err, sizeof err);
+                int r = dec_open(&D, path, &oi, err, sizeof err, vmode ? &vo : NULL, &tr);
                 if (r == 0 && pos > 0.25)
                     dec_seek(&D, pos);
                 pthread_mutex_lock(&A.lk);
@@ -590,6 +938,17 @@ static void *dec_main(void *arg)
                     A.art_w = oi.art_w;
                     A.art_h = oi.art_h;
                     A.art_serial = A.st.serial;
+                    if (D.video) {
+                        AVStream *vs = D.fmt->streams[D.vidx];
+                        AVRational fr = vs->avg_frame_rate.num > 0 && vs->avg_frame_rate.den > 0
+                                            ? vs->avg_frame_rate
+                                            : vs->r_frame_rate;
+                        double drop = A.cmd == CMD_SEEK ? A.cmd_pos : pos > 0.25 ? pos : 0;
+                        A.tracks = tr;
+                        video_begin(vs->codecpar, vs->time_base.num, vs->time_base.den, D.t0,
+                                    fr.num > 0 && fr.den > 0 ? av_q2d(fr) : 0, media_stream_rotation(vs), A.gen,
+                                    drop, vo.hw);
+                    }
                     notify(AEV_META);
                 }
             } else if (cmd == CMD_STOP) {
@@ -646,6 +1005,7 @@ static void *dec_main(void *arg)
                 continue;
             }
             uint32_t g = A.gen;
+            D.gen = g;
             pthread_mutex_unlock(&A.lk);
             err[0] = 0;
             int n = dec_step(&D, err, sizeof err);
@@ -874,6 +1234,7 @@ static void *out_main(void *arg)
         if (g == A.gen) {
             A.frames_out += n - (size_t)(left > 0 ? left : 0);
             A.delay = (long)d;
+            A.upd_us = now_us();
         }
     }
     pthread_mutex_unlock(&A.lk);
@@ -908,6 +1269,7 @@ void audio_shutdown(void)
     if (!A.started)
         return;
     pthread_mutex_lock(&A.lk);
+    video_close(); /* unblocks a decoder waiting for room in the picture queue */
     A.quit = 1;
     A.gen++;
     pthread_cond_broadcast(&A.cv);
@@ -917,15 +1279,19 @@ void audio_shutdown(void)
     A.started = 0;
 }
 
-void audio_play(const char *path, double start, int paused)
+static void play_cmd(const char *path, double start, int paused, const video_opts_t *vo)
 {
     pthread_mutex_lock(&A.lk);
     free(A.cmd_path);
     A.cmd_path = xstrdup(path);
     A.cmd = CMD_PLAY;
     A.cmd_pos = start > 0 ? start : 0;
+    A.cmd_video = vo != NULL;
+    if (vo)
+        A.cmd_vopts = *vo;
     A.paused = paused;
     ring_flush();
+    video_close();
     A.st.serial++;
     A.st.state = AS_LOADING;
     str_copy(A.st.path, sizeof A.st.path, path);
@@ -933,8 +1299,29 @@ void audio_play(const char *path, double start, int paused)
     A.st.dur = 0;
     A.st.rate = A.st.channels = A.st.bitrate = 0;
     A.st.live = 0;
+    A.st.video = vo != NULL;
+    memset(&A.tracks, 0, sizeof A.tracks);
+    A.tracks.cur_audio = A.tracks.cur_sub = -1;
     A.base_pos = A.cmd_pos;
     pthread_cond_broadcast(&A.cv);
+    pthread_mutex_unlock(&A.lk);
+}
+
+void audio_play(const char *path, double start, int paused)
+{
+    play_cmd(path, start, paused, NULL);
+}
+
+void audio_play_video(const char *path, double start, int paused, const video_opts_t *o)
+{
+    video_opts_t d = { -1, -1, 1 };
+    play_cmd(path, start, paused, o ? o : &d);
+}
+
+void audio_get_tracks(media_tracks_t *t)
+{
+    pthread_mutex_lock(&A.lk);
+    *t = A.tracks;
     pthread_mutex_unlock(&A.lk);
 }
 
@@ -947,6 +1334,8 @@ void audio_play_capture(const char *pcm, const char *label)
     A.cmd_pos = 0;
     A.paused = 0;
     ring_flush();
+    video_close();
+    A.st.video = 0;
     A.st.serial++;
     A.st.state = AS_LOADING;
     A.st.live = 1;
@@ -970,8 +1359,10 @@ void audio_stop(void)
     A.cmd_path = NULL;
     A.cmd = CMD_STOP;
     ring_flush();
+    video_close();
     A.st.state = AS_STOPPED;
     A.st.live = 0;
+    A.st.video = 0;
     A.paused = 0;
     A.base_pos = 0;
     pthread_cond_broadcast(&A.cv);
@@ -1009,6 +1400,8 @@ void audio_seek(double pos)
         A.cmd = CMD_SEEK;
         A.cmd_pos = pos;
         ring_flush();
+        if (A.st.video)
+            video_flush(A.gen, pos);
         A.base_pos = pos;
     }
     pthread_cond_broadcast(&A.cv);
@@ -1065,6 +1458,26 @@ void audio_get_status(audio_status_t *st)
         st->pos = A.base_pos;
     }
     pthread_mutex_unlock(&A.lk);
+}
+
+double audio_clock(void)
+{
+    pthread_mutex_lock(&A.lk);
+    double p = A.base_pos;
+    if ((A.st.state == AS_PLAYING || A.st.state == AS_PAUSED) && A.rate > 0) {
+        long played = (long)A.frames_out - A.delay;
+        if (played > 0) {
+            p += (double)played / A.rate;
+            /* time since the last measurement, at most one output chunk */
+            if (A.st.state == AS_PLAYING && !A.paused && A.upd_us) {
+                double dt = (now_us() - A.upd_us) / 1e6;
+                if (dt > 0)
+                    p += MIN(dt, (double)CHUNK_FRAMES / A.rate);
+            }
+        }
+    }
+    pthread_mutex_unlock(&A.lk);
+    return p;
 }
 
 int audio_event_fd(void)
@@ -1189,7 +1602,7 @@ int audio_decode_test(const char *path)
     char err[128] = "";
     int ret = 1;
     int64_t t0 = now_ms();
-    if (dec_open(&D, path, &oi, err, sizeof err) < 0) {
+    if (dec_open(&D, path, &oi, err, sizeof err, NULL, NULL) < 0) {
         printf("FAIL %s: %s\n", path, err);
         goto out;
     }

@@ -38,5 +38,10 @@ void draw_alpha_mask(surface_t *s, const uint8_t *mask, int mw, int mh, int pitc
 
 /* Area-averaging resize (malloc'd result, caller frees). */
 uint32_t *image_scale(const uint32_t *src, int sw, int sh, int dw, int dh);
+/* Rotates w x h pixels clockwise by 90/180/270 degrees into dst (h x w for
+ * 90/270). Any other angle copies. */
+void px_rotate(const uint32_t *src, int w, int h, int rot, uint32_t *dst);
+/* Copies a w x h picture (stride sstride) to (dx, dy), clipped to the surface. */
+void draw_pixels(surface_t *s, const uint32_t *src, int w, int h, int sstride, int dx, int dy);
 
 #endif

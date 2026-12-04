@@ -46,17 +46,17 @@ BR2_PACKAGE_FFMPEG=y
 # BR2_PACKAGE_FFMPEG_AVRESAMPLE is not set
 # BR2_PACKAGE_FFMPEG_POSTPROC is not set
 BR2_PACKAGE_FFMPEG_SWSCALE=y
-BR2_PACKAGE_FFMPEG_ENCODERS=""
-BR2_PACKAGE_FFMPEG_DECODERS="mp3 mp3float mp2 flac vorbis opus aac aac_fixed alac pcm_s16le pcm_s16be pcm_s24le pcm_s24be pcm_s32le pcm_f32le pcm_u8 pcm_alaw pcm_mulaw adpcm_ms mjpeg png"
+BR2_PACKAGE_FFMPEG_ENCODERS="mjpeg"
+BR2_PACKAGE_FFMPEG_DECODERS="mp3 mp3float mp2 flac vorbis opus aac aac_fixed alac pcm_s16le pcm_s16be pcm_s24le pcm_s24be pcm_s32le pcm_f32le pcm_u8 pcm_alaw pcm_mulaw adpcm_ms mjpeg png h264 hevc vp8 vp9 mpeg4 msmpeg4v3 mpeg2video mpeg1video h264_v4l2m2m ac3 eac3 dca subrip ass ssa mov_text webvtt text"
 BR2_PACKAGE_FFMPEG_MUXERS=""
-BR2_PACKAGE_FFMPEG_DEMUXERS="mp3 flac ogg wav mov aac"
-BR2_PACKAGE_FFMPEG_PARSERS="mpegaudio flac vorbis opus aac mjpeg png"
-BR2_PACKAGE_FFMPEG_BSFS=""
+BR2_PACKAGE_FFMPEG_DEMUXERS="mp3 flac ogg wav mov aac matroska avi mpegts mpegps"
+BR2_PACKAGE_FFMPEG_PARSERS="mpegaudio flac vorbis opus aac mjpeg png h264 hevc vp8 vp9 mpeg4video mpegvideo ac3 dca"
+BR2_PACKAGE_FFMPEG_BSFS="h264_mp4toannexb hevc_mp4toannexb vp9_superframe_split"
 BR2_PACKAGE_FFMPEG_PROTOCOLS="file"
 BR2_PACKAGE_FFMPEG_FILTERS=""
 # BR2_PACKAGE_FFMPEG_INDEVS is not set
 # BR2_PACKAGE_FFMPEG_OUTDEVS is not set
-BR2_PACKAGE_FFMPEG_EXTRACONF="--disable-avdevice --disable-avfilter --disable-network --disable-doc --disable-debug --enable-swresample --disable-hwaccels"
+BR2_PACKAGE_FFMPEG_EXTRACONF="--disable-avdevice --disable-avfilter --disable-network --disable-doc --disable-debug --enable-swresample --disable-hwaccels --enable-v4l2-m2m"
 BR2_PACKAGE_TINYMUSIC=y
 
 # ---------------------------------------------------------------- Bluetooth

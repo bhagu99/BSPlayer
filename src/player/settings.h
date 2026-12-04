@@ -22,7 +22,16 @@ typedef struct {
     int eq_gains[EQ_BANDS];
     char theme[32]; /* theme id, see theme.c */
     int touch_orient; /* 0..7: rotation / mirroring of touch coordinates */
+    /* video defaults (Settings → Video) */
+    int v_resume;   /* VRESUME_*: ask before continuing a video */
+    int v_next;     /* play the next video in the folder */
+    int v_subs;     /* 0 off, 1..3: subtitles when available, small/medium/large */
+    int v_fit;      /* VFIT_* (video.h): fit, fill, stretch */
+    int v_hw;       /* hardware decoding: 1 auto, 0 off */
+    int v_delay_ms; /* Bluetooth audio delay: -1 auto, else 0..500 ms */
 } settings_t;
+
+enum { VRESUME_ASK, VRESUME_CONTINUE, VRESUME_RESTART };
 
 void settings_defaults(settings_t *s);
 int settings_load(settings_t *s, const char *file);

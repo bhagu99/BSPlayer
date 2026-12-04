@@ -25,16 +25,16 @@ Orange Pi: U-Boot ─────► mainline Linux 6.18 LTS (64-bit)  ─┘
 
 ## 1. Quick start (users)
 
-1. Download `BSPlayer-<version>-RPi3B.img.gz` (e.g. `BSPlayer-1.4.0-RPi3B.img.gz`) from the
+1. Download `BSPlayer-<version>-RPi3B.img.gz` (e.g. `BSPlayer-1.5.0-RPi3B.img.gz`) from the
    latest GitHub release (or the Actions artifact). Older releases are named `TinyMusicOS-...`.
-2. Check it: `sha256sum -c BSPlayer-1.4.0-RPi3B.img.gz.sha256`
+2. Check it: `sha256sum -c BSPlayer-1.5.0-RPi3B.img.gz.sha256`
 3. Flash it to a microSD card (≥ 1 GB):
    * **Raspberry Pi Imager**: *Choose OS → Use custom* → select the `.img.gz` → *Write*.
      Skip the "OS customisation" step; it does not apply.
    * **balenaEtcher**: *Flash from file* → `.img.gz` → select card → *Flash*.
    * **Linux / macOS**:
      ```sh
-     gunzip -c BSPlayer-1.4.0-RPi3B.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+     gunzip -c BSPlayer-1.5.0-RPi3B.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
      ```
 4. Put the card in the Pi. Connect the HDMI display, speakers (3.5 mm jack or HDMI), a USB
    keyboard and/or mouse, and a USB drive with music. Power on.
@@ -71,6 +71,12 @@ Differences from the Raspberry Pi:
 * Audio: MP3, FLAC (up to 24-bit/192 kHz, resampled to 44.1/48 kHz), Ogg Vorbis, Opus, WAV,
   AAC/ALAC in `.m4a`, plus `.m3u`/`.m3u8` playlists.
 * Album art: embedded pictures, or `cover.jpg` / `folder.jpg` / `front.png` … in the album folder.
+* Video (new in 1.5.0): MP4, MKV, MOV, WEBM, AVI, TS, MPG, 3GP with H.264, HEVC, VP8, VP9,
+  MPEG-4 or MPEG-2 pictures and AAC, MP3, AC-3, E-AC-3, DTS, Opus or Vorbis sound. Subtitles from
+  `.srt` files next to the video (`Movie.srt`, `Movie.en.srt`, …) or text subtitles inside the file.
+  On the Raspberry Pi 3B, H.264 up to 1080p30 is decoded by the GPU; other formats are decoded
+  in software and play smoothly up to about 720p (480p for VP9). BSPlayer warns before playing
+  a video that is too demanding.
 
 ### Keyboard
 
@@ -81,7 +87,7 @@ Differences from the Raspberry Pi:
 | ↑ / ↓ | Volume up / down | Esc | Back to the music library |
 | Shift + → / ← (or `.` `,`) | Seek ±10 s | Enter | Play / open selection |
 | Shift + ↑ / ↓, PgUp/PgDn, Home/End | Move in lists | Backspace | Folder up |
-| 1 – 9, 0, Tab | Switch view (0 = Settings) | A | Add selection to the queue |
+| 1 – 9, 0, Tab | Switch view (3 = Videos, 0 = Settings) | A | Add selection to the queue |
 | X | Stop | Del | Remove from queue / delete playlist |
 | M | Mute | P (Queue view) | Save queue as a playlist |
 | O | Cycle audio output | C (Queue view) | Clear the queue |
@@ -98,11 +104,31 @@ anywhere) turns the equalizer on/off, P steps through the presets and 0 resets t
 Shift+←/→ still seeks. With the mouse, drag a slider, click a preset, or use the wheel on
 the selected band.
 
+### Videos
+Open **Videos** (key 3): a grid of thumbnails of every video on the connected drives. The chips
+on top filter by folder (F cycles them) or show **Continue watching**. The arrow keys move
+through the grid and Enter plays. Starting a video pauses the music; it stays paused, at the
+same position, when the video ends.
+
+| Key (while a video plays) | Action | Key | Action |
+|---|---|---|---|
+| Space | Play / pause | ← / → | Back 10 s / forward 30 s |
+| ↑ / ↓, +/− | Volume | N / P | Next / previous video in the folder |
+| A | Next audio track | S | Next subtitles (or off) |
+| F | Fit / fill / stretch the picture | O or Tab | Options (audio track, subtitles, picture, audio delay) |
+| Enter | Show / hide the controls | Esc, Backspace, X | Back to the Videos grid |
+
+Touch and mouse: tap the picture to show or hide the controls, double-tap the left or right
+third to seek 10 s back or 30 s forward, drag the progress bar to seek. A video you stop
+before the end continues from there next time (BSPlayer asks first; see *Settings → Videos:
+resume*). At the end, the next video in the same folder starts after a 5-second countdown.
+Thumbnails are cached on the settings partition (at most 4 MB).
+
 In the **Themes** view, the arrow keys (or a click, or the mouse wheel) move through the theme
 cards and apply each theme instantly.
 
 ### Bluetooth
-Open **Bluetooth** (key 7) in the menu.
+Open **Bluetooth** (key 8) in the menu.
 
 * **Play from your phone (Bluetooth speaker mode):** tap *Make visible to phones*, then pick
   **BSPlayer** in your phone's Bluetooth settings. It stays visible for 3 minutes. BSPlayer shows a
@@ -168,10 +194,10 @@ The images are layout previews; CI renders real screenshots of every theme
 
 ### Views
 Now Playing (art, title, artist, album, format, duration, up next) · Library (all tracks) ·
-Folders (browse drives) · Queue · Playlists · Devices (connected storage) · Equalizer
+Videos (thumbnail grid) · Folders (browse drives) · Queue · Playlists · Devices (connected storage) · Equalizer
 (10 bands from 31 Hz to 16 kHz, ±12 dB, presets: Flat, Bass boost, Treble, Vocal, Rock, Pop,
 Jazz, Classical, Electronic, Loudness) · Themes · Settings (audio output 3.5 mm/HDMI/USB, arrow-key
-mode, rescan, restart, shut down, system info).
+mode, video options, rescan, restart, shut down, system info).
 
 The player remembers volume, shuffle, repeat, output, the queue and the **exact position** in
 the current track, plus the equalizer curve and the theme. After a power cut or reboot it resumes as soon as

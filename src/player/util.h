@@ -47,7 +47,12 @@ int mkdir_p(const char *path);
 int read_small_file(const char *path, char *buf, size_t n);
 
 int is_audio_file(const char *name);
+int is_video_file(const char *name);
 int is_playlist_file(const char *name);
+/* "eng" / "en" -> "English"; unknown codes are returned as given (NULL/"" -> "") */
+const char *lang_name(const char *code);
+/* 64-bit FNV-1a hash (cache file names) */
+uint64_t hash64(const void *data, size_t n, uint64_t seed);
 /* "/m/01_My_Song.flac" -> "01 My Song" (malloc'd) */
 char *title_from_filename(const char *path);
 

@@ -6,7 +6,10 @@
  * on screen. */
 #include "app.h"
 #include "input.h"
+#include "media.h"
 #include "util.h"
+#include "video.h"
+#include "videopos.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -50,9 +53,9 @@ static font_t *F(int bold, int size)
     return font_get(bold, S((float)size));
 }
 
-static const char *view_names[V_COUNT] = { "Now Playing", "Library",   "Folders",   "Queue",
-                                            "Playlists",   "Devices",   "Bluetooth", "Equalizer",
-                                            "Themes",      "Settings" };
+static const char *view_names[V_COUNT] = { "Now Playing", "Library",   "Videos",    "Folders",
+                                            "Queue",       "Playlists", "Devices",   "Bluetooth",
+                                            "Equalizer",   "Themes",    "Settings" };
 
 /* ---------------- hit regions ---------------- */
 
@@ -113,6 +116,64 @@ static void text_center(surface_t *s, int bold, int size, int cx, int y, uint32_
     if (maxw > 0 && w > maxw)
         w = maxw;
     text(s, bold, size, cx - w / 2, y, c, t, maxw);
+}
+
+#define WRAP_LEN 320
+
+/* breaks t into lines no wider than maxw (at spaces and newlines) */
+static int wrap_lines(int bold, int size, const char *t, int maxw, char (*out)[WRAP_LEN], int maxl)
+{
+    int n = 0;
+    const char *p = t;
+    while (*p && n < maxl) {
+        const char *e = strchr(p, '\n');
+        const char *pend = e ? e : p + strlen(p);
+        char line[WRAP_LEN] = "";
+        size_t ll = 0;
+        const char *q = p;
+        while (q < pend && n < maxl) {
+            while (q < pend && *q == ' ')
+                q++;
+            const char *ws = q;
+            while (q < pend && *q != ' ')
+                q++;
+            int wl = (int)(q - ws);
+            if (!wl)
+                break;
+            char trial[WRAP_LEN];
+            if (ll)
+                snprintf(trial, sizeof trial, "%s %.*s", line, wl, ws);
+            else
+                snprintf(trial, sizeof trial, "%.*s", wl, ws);
+            if (ll && text_w(bold, size, trial) > maxw) {
+                str_copy(out[n++], WRAP_LEN, line);
+                snprintf(line, sizeof line, "%.*s", wl, ws);
+            } else {
+                str_copy(line, sizeof line, trial);
+            }
+            ll = strlen(line);
+        }
+        if (ll && n < maxl)
+            str_copy(out[n++], WRAP_LEN, line);
+        p = e ? e + 1 : pend;
+    }
+    return n;
+}
+
+/* wrapped text; centred on x when center is set. Returns the height used. */
+static int text_wrap(surface_t *s, int bold, int size, int x, int y, uint32_t c, const char *t, int maxw, int maxl,
+                     int center)
+{
+    char lines[6][WRAP_LEN];
+    int n = wrap_lines(bold, size, t, maxw, lines, MIN(maxl, 6));
+    int lh = text_h(bold, size) + S(2);
+    for (int i = 0; i < n; i++) {
+        if (center)
+            text_center(s, bold, size, x, y + i * lh, c, lines[i], maxw);
+        else
+            text(s, bold, size, x, y + i * lh, c, lines[i], maxw);
+    }
+    return n * lh;
 }
 
 /* ---------------- icons ---------------- */
@@ -269,19 +330,24 @@ static void draw_sidebar(surface_t *s)
         }
         text(s, act, 19, S(32), y + (ih - text_h(act, 19)) / 2, act ? C_TEXT : C_DIM, view_names[v],
              w - S(80));
-        char k[4];
-        snprintf(k, sizeof k, "%d", (v + 1) % 10); /* keys 1-9, then 0 */
-        text_right(s, 0, 14, w - S(28), y + (ih - text_h(0, 14)) / 2, C_FAINT, k);
+        char k[4] = ""; /* keys 1-9 for the first nine views, 0 = Settings */
+        if (v < 9)
+            snprintf(k, sizeof k, "%d", v + 1);
+        else if (v == V_SETTINGS)
+            str_copy(k, sizeof k, "0");
+        if (k[0])
+            text_right(s, 0, 14, w - S(28), y + (ih - text_h(0, 14)) / 2, C_FAINT, k);
         hit_add(0, y, w, ih, A_VIEW, v, HIT_CONTENT);
         y += ih + S(4);
     }
 
-    int nv = 0, nt, scanning = 0;
+    int nv = 0, nt, nvid = 0, scanning = 0;
     lib_lock();
     nt = L.ntracks;
     for (int i = 0; i < MAX_VOLUMES; i++)
         if (L.vols[i].used) {
             nv++;
+            nvid += L.vols[i].nvideos;
             if (L.vols[i].scanning || L.vols[i].needs_scan)
                 scanning = 1;
         }
@@ -291,7 +357,10 @@ static void draw_sidebar(surface_t *s)
     char line[96];
     int fy = h - S(96);
     draw_rect(s, S(20), fy - S(12), w - S(40), MAX(1, S(1)), C_LINE);
-    snprintf(line, sizeof line, "%d storage %s \xC2\xB7 %d tracks", nv, nv == 1 ? "device" : "devices", nt);
+    if (nvid)
+        snprintf(line, sizeof line, "%d tracks \xC2\xB7 %d videos", nt - nvid, nvid);
+    else
+        snprintf(line, sizeof line, "%d storage %s \xC2\xB7 %d tracks", nv, nv == 1 ? "device" : "devices", nt);
     text(s, 0, 14, S(24), fy, C_DIM, line, w - S(40));
     if (scanning)
         text(s, 0, 14, S(24), fy + S(22), C_ACCENT, "Scanning music\xE2\x80\xA6", w - S(40));
@@ -459,6 +528,8 @@ static void row_device(surface_t *s, int i, int x, int y, int w, int h, int sel)
     snprintf(sub, sizeof sub, "%s \xC2\xB7 %s", v.fstype, v.dev);
     if (v.scanning || v.needs_scan)
         snprintf(right, sizeof right, "scanning\xE2\x80\xA6 %d", v.ntracks);
+    else if (v.nvideos)
+        snprintf(right, sizeof right, "%d tracks \xC2\xB7 %d videos", v.ntracks - v.nvideos, v.nvideos);
     else
         snprintf(right, sizeof right, "%d tracks", v.ntracks);
     row_text(s, x + S(14), y, w - S(14), h, v.name, sub, right, 0, sel, C_TEXT);
@@ -491,8 +562,44 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
         row_text(s, x, y, w, h, "Touch orientation", NULL,
                  touch_orient_names[CLAMP(G.set.touch_orient, 0, 7)], 0, sel, C_TEXT);
         break;
+    case SET_V_RESUME: {
+        static const char *const n[3] = { "ask", "continue", "start over" };
+        row_text(s, x, y, w, h, "Videos: resume where you stopped", NULL, n[CLAMP(G.set.v_resume, 0, 2)], 0, sel,
+                 C_TEXT);
+        break;
+    }
+    case SET_V_NEXT:
+        row_text(s, x, y, w, h, "Videos: play the next one in the folder", NULL,
+                 G.set.v_next ? "on (5 s countdown)" : "off", 0, sel, C_TEXT);
+        break;
+    case SET_V_SUBS: {
+        static const char *const n[4] = { "off", "small", "medium", "large" };
+        row_text(s, x, y, w, h, "Videos: subtitles", NULL, n[CLAMP(G.set.v_subs, 0, 3)], 0, sel, C_TEXT);
+        break;
+    }
+    case SET_V_FIT: {
+        static const char *const n[VFIT_COUNT] = { "fit (black bars)", "fill (crop)", "stretch" };
+        row_text(s, x, y, w, h, "Videos: picture", NULL, n[CLAMP(G.set.v_fit, 0, VFIT_COUNT - 1)], 0, sel, C_TEXT);
+        break;
+    }
+    case SET_V_HW:
+        row_text(s, x, y, w, h, "Videos: hardware decoding", NULL,
+                 !G.set.v_hw                  ? "off"
+                 : video_hw_h264_available() ? "on (H.264)"
+                                             : "on (no hardware decoder found)",
+                 0, sel, C_TEXT);
+        break;
+    case SET_V_DELAY: {
+        char d[32];
+        if (G.set.v_delay_ms < 0)
+            str_copy(d, sizeof d, "automatic");
+        else
+            snprintf(d, sizeof d, "%d ms", G.set.v_delay_ms);
+        row_text(s, x, y, w, h, "Videos: Bluetooth audio delay", NULL, d, 0, sel, C_TEXT);
+        break;
+    }
     case SET_RESCAN:
-        row_text(s, x, y, w, h, "Rescan music library", NULL, "F5", 0, sel, C_TEXT);
+        row_text(s, x, y, w, h, "Rescan music and videos", NULL, "F5", 0, sel, C_TEXT);
         break;
     case SET_DIAG:
         row_text(s, x, y, w, h, "Save diagnostics report", NULL, "bsplayer-report.txt on USB drive / SD card", 0, sel,
@@ -644,7 +751,7 @@ static void draw_now(surface_t *s, int x, int y, int w, int h)
         draw_art(s, x + (w - S(200)) / 2, y + h / 2 - S(170), S(200), 1);
         text_center(s, 1, 26, x + w / 2, y + h / 2 + S(50), C_TEXT, "Nothing playing", w);
         text_center(s, 0, 18, x + w / 2, y + h / 2 + S(92), C_DIM,
-                    "Open Library (2) or Folders (3) and press Enter to play", w);
+                    "Open Library (2) or Folders (4) and press Enter to play", w);
         return;
     }
     int art = MIN(h - S(40), w * 42 / 100);
@@ -934,6 +1041,193 @@ static void draw_themes(surface_t *s, int x, int y, int w, int h)
     }
 }
 
+/* ---------------- Videos ---------------- */
+
+/* decoded thumbnails, scaled to the grid cell (least recently used goes first) */
+typedef struct {
+    char *file;
+    int w, h;
+    uint32_t *px;
+    int64_t used;
+} thumb_cache_t;
+static thumb_cache_t tcache[48];
+
+static const uint32_t *thumb_get(const track_t *t, int w, int h)
+{
+    const char *file = t->thumb;
+    if (!file || w <= 0 || h <= 0)
+        return NULL;
+    int64_t now = now_ms();
+    int victim = 0;
+    for (int i = 0; i < (int)ARRAY_LEN(tcache); i++) {
+        thumb_cache_t *c = &tcache[i];
+        if (c->file && c->w == w && c->h == h && !strcmp(c->file, file)) {
+            c->used = now;
+            return c->px;
+        }
+        if (!tcache[victim].file)
+            continue;
+        if (!c->file || c->used < tcache[victim].used)
+            victim = i;
+    }
+    uint32_t *px = NULL;
+    int iw = 0, ih = 0;
+    if (media_load_image_file(file, 1024, &px, &iw, &ih) < 0 || !px || iw <= 0 || ih <= 0) {
+        free(px);
+        return NULL;
+    }
+    /* centre-crop to the cell's shape, then scale */
+    int cw = iw, chh = ih;
+    if ((int64_t)iw * h > (int64_t)ih * w)
+        cw = (int)((int64_t)ih * w / h);
+    else
+        chh = (int)((int64_t)iw * h / w);
+    cw = MAX(cw, 1);
+    chh = MAX(chh, 1);
+    uint32_t *crop = xmalloc((size_t)cw * chh * 4);
+    int ox = (iw - cw) / 2, oy = (ih - chh) / 2;
+    for (int y = 0; y < chh; y++)
+        memcpy(crop + (size_t)y * cw, px + (size_t)(y + oy) * iw + ox, (size_t)cw * 4);
+    free(px);
+    uint32_t *sc = image_scale(crop, cw, chh, w, h);
+    free(crop);
+    thumb_cache_t *c = &tcache[victim];
+    free(c->file);
+    free(c->px);
+    c->file = xstrdup(file);
+    c->w = w;
+    c->h = h;
+    c->px = sc;
+    c->used = now;
+    return sc;
+}
+
+static void video_meta(const track_t *t, char *buf, size_t n)
+{
+    char dur[16] = "", res[16] = "";
+    if (t->duration > 0)
+        fmt_time(dur, sizeof dur, t->duration);
+    int lo = MIN(t->width, t->height);
+    if (lo >= 2000)
+        str_copy(res, sizeof res, "4K");
+    else if (lo > 0)
+        snprintf(res, sizeof res, "%dp", lo);
+    snprintf(buf, n, "%s%s%s", res, res[0] && dur[0] ? " \xC2\xB7 " : "", dur);
+}
+
+static void draw_videos(surface_t *s, int x, int y, int w, int h)
+{
+    /* folder chips */
+    int chh = S(36), cx = x, cy = y;
+    char lab[160];
+    for (int c = 0; c <= G.nchips + 1; c++) {
+        if (c == 0)
+            snprintf(lab, sizeof lab, "All  %d", G.vidn);
+        else if (c <= G.nchips)
+            str_copy(lab, sizeof lab, G.chips[c - 1]);
+        else
+            str_copy(lab, sizeof lab, "Continue watching");
+        int act = c == G.vchip;
+        int cw = MIN(text_w(act, 15, lab) + S(30), S(260));
+        if (cx + cw > x + w - S(16))
+            break; /* F still reaches the hidden ones */
+        draw_rrect(s, cx, cy, cw, chh, chh / 2, act ? C_ROW_SEL : C_PANEL);
+        text_center(s, act, 15, cx + cw / 2, cy + (chh - text_h(act, 15)) / 2, act ? C_ACCENT : C_DIM, lab,
+                    cw - S(24));
+        hit_add(cx, cy, cw, chh, A_V_CHIP, c, HIT_CONTENT);
+        cx += cw + S(8);
+    }
+
+    int gy = y + chh + S(18), gh = y + h - gy;
+    list_t *l = &G.lists[V_VIDEOS];
+    int n = G.vfn;
+    if (n <= 0) {
+        l->sel = l->top = 0;
+        int ty = gy + gh / 3;
+        if (G.vchip == G.nchips + 1) {
+            text_center(s, 1, 22, x + w / 2, ty, C_DIM, "Nothing to continue", w - S(40));
+            text_center(s, 0, 17, x + w / 2, ty + S(40), C_FAINT,
+                        "Videos you stop before the end appear here", w - S(40));
+        } else {
+            text_center(s, 1, 22, x + w / 2, ty, C_DIM, "No videos found", w - S(40));
+            text_center(s, 0, 17, x + w / 2, ty + S(40), C_FAINT,
+                        "Copy MP4, MKV, MOV, WEBM or AVI files to a USB drive or the MUSIC partition", w - S(40));
+        }
+        return;
+    }
+    int gw = w - S(16), gap = S(18);
+    int cols = gw >= S(1150) ? 5 : gw >= S(850) ? 4 : gw >= S(560) ? 3 : 2;
+    int cw = (gw - gap * (cols - 1)) / cols;
+    int th = cw * 9 / 16, cap = S(58);
+    int rh = th + cap + gap;
+    int rows = (n + cols - 1) / cols, vis = MAX(1, gh / rh);
+    G.vid_cols = cols;
+    G.vid_row_h = rh;
+    l->visible = vis * cols;
+    l->sel = CLAMP(l->sel, 0, n - 1);
+    int srow = l->sel / cols;
+    if (!l->free_scroll) {
+        if (srow < l->top)
+            l->top = srow;
+        if (srow >= l->top + vis)
+            l->top = srow - vis + 1;
+    }
+    l->top = CLAMP(l->top, 0, MAX(0, rows - vis));
+
+    gfx_clip(s, x - S(6), gy - S(6), w + S(6), gh + S(6));
+    for (int r = l->top; r < rows && r <= l->top + vis; r++) {
+        for (int c = 0; c < cols; c++) {
+            int k = r * cols + c;
+            if (k >= n)
+                break;
+            const track_t *t = G.vidv[G.vf[k]];
+            int px = x + c * (cw + gap), py = gy + (r - l->top) * rh;
+            int sel = k == l->sel;
+            if (sel)
+                draw_rrect(s, px - S(4), py - S(4), cw + S(8), th + S(8), S(12), C_ACCENT);
+            const uint32_t *img = thumb_get(t, cw, th);
+            if (img) {
+                draw_image(s, img, cw, th, px, py);
+            } else {
+                draw_rrect(s, px, py, cw, th, S(9), C_PANEL2);
+                icon_play(s, (float)(px + cw / 2), (float)(py + th / 2), (float)S(26), C_FAINT);
+            }
+            /* how far it was watched */
+            double vd = 0, vp = vpos_get(t->path, &vd);
+            if (vd <= 0)
+                vd = t->duration;
+            if (vp > 0 && vd > 0) {
+                int bw = (int)(cw * CLAMP(vp / vd, 0.02, 1.0));
+                draw_rect(s, px, py + th - S(5), cw, S(5), 0xA0000000u);
+                draw_rect(s, px, py + th - S(5), bw, S(5), C_ACCENT);
+            }
+            if (t->duration > 0) {
+                char d[16];
+                fmt_time(d, sizeof d, t->duration);
+                int dw = text_w(1, 13, d) + S(14), dh = S(22);
+                int dx = px + cw - dw - S(8), dy = py + th - dh - S(12);
+                draw_rrect(s, dx, dy, dw, dh, S(5), 0xC0000000u);
+                text_center(s, 1, 13, dx + dw / 2, dy + (dh - text_h(1, 13)) / 2, 0xFFFFFFFFu, d, 0);
+            }
+            int ty = py + th + S(8);
+            text(s, sel, 16, px + S(2), ty, sel ? C_TEXT : C_DIM, track_title(t), cw - S(4));
+            char meta[64];
+            video_meta(t, meta, sizeof meta);
+            const char *folder = G.vtop[G.vf[k]];
+            char sub[200];
+            snprintf(sub, sizeof sub, "%s%s%s", folder, folder[0] && meta[0] ? " \xC2\xB7 " : "", meta);
+            text(s, 0, 13, px + S(2), ty + S(24), C_FAINT, sub, cw - S(4));
+            hit_add(px, py, cw, th + cap, A_LIST, k, HIT_CONTENT);
+        }
+    }
+    gfx_unclip(s);
+    if (rows > vis) {
+        int sh = MAX(S(30), gh * vis / rows);
+        int sy = gy + (int)((int64_t)(gh - sh) * l->top / MAX(1, rows - vis));
+        draw_rrect(s, x + w - S(6), sy, S(4), sh, S(2), C_FAINT);
+    }
+}
+
 static void draw_view(surface_t *s, int x, int w, int ch)
 {
     char sub[256];
@@ -955,6 +1249,14 @@ static void draw_view(surface_t *s, int x, int w, int ch)
         draw_header(s, x, w, "Library", sub);
         draw_list(s, V_LIBRARY, G.libn, x, ly, w, lh, row_library, "No music found yet",
                   "Connect a USB drive or copy music to the SD card's MUSIC partition");
+        break;
+    }
+    case V_VIDEOS: {
+        int pending = lib_thumbs_pending() && !L.thumbs_paused;
+        snprintf(sub, sizeof sub, "%d videos%s \xC2\xB7 Enter play \xC2\xB7 F folder", G.vfn,
+                 pending ? " (making thumbnails\xE2\x80\xA6)" : "");
+        draw_header(s, x, w, "Videos", sub);
+        draw_videos(s, x, ly, w, lh);
         break;
     }
     case V_FOLDERS:
@@ -1215,9 +1517,28 @@ static void draw_dialog(surface_t *s)
         yes = "Clear";
         danger = 1;
         break;
+    case DLG_RESUME: {
+        char ts[32];
+        fmt_time(ts, sizeof ts, G.vp.pending_pos);
+        title = "Continue watching?";
+        snprintf(m, sizeof m, "\xE2\x80\x9C%s\xE2\x80\x9D stopped at %s.", G.dialog_arg, ts);
+        msg = m;
+        yes = "Resume";
+        no = "Start over";
+        break;
+    }
+    case DLG_HEAVY:
+        title = "This video may stutter";
+        snprintf(m, sizeof m, "%s", G.dialog_arg);
+        msg = m;
+        yes = "Play anyway";
+        break;
     }
     text(s, 1, 28, bx + S(32), by + S(28), C_TEXT, title, bw - S(64));
-    text(s, 0, 17, bx + S(32), by + S(82), C_DIM, msg, bw - S(64));
+    if (code[0])
+        text(s, 0, 17, bx + S(32), by + S(82), C_DIM, msg, bw - S(64));
+    else
+        text_wrap(s, 0, 17, bx + S(32), by + S(82), C_DIM, msg, bw - S(64), 2, 0);
     if (code[0]) { /* the pairing code, large: compare it with the phone */
         char spaced[32];
         size_t n = strlen(code);
@@ -1251,17 +1572,351 @@ int ui_row_h(void)
     return MAX(1, S(ROW_H));
 }
 
-void ui_render(int full)
+static void frame_begin(surface_t *s)
 {
-    surface_t *s = gfx_surface();
-    if (!s)
-        return;
     W = s->w;
     H = s->h;
     TH = &themes[CLAMP(G.theme_idx, 0, nthemes - 1)];
     SC = MIN(H / 720.0f, W / 1000.0f);
     if (SC < 0.6f) /* small panels (480x320): keep text and touch targets usable */
         SC = 0.6f;
+}
+
+/* ---------------- fullscreen video ---------------- */
+
+/* darkening towards the top or bottom edge, for text over the picture */
+static void shade(surface_t *s, int y, int h, int down, int max_alpha)
+{
+    int bands = 12;
+    for (int b = 0; b < bands; b++) {
+        int y0 = y + h * b / bands, y1 = y + h * (b + 1) / bands;
+        int a = max_alpha * (down ? b + 1 : bands - b) / bands;
+        draw_rect(s, 0, y0, W, y1 - y0, (uint32_t)a << 24);
+    }
+}
+
+static void vbutton(surface_t *s, int x, int y, int w, int h, const char *label, int action, int arg, int on)
+{
+    draw_rrect(s, x, y, w, h, h / 2, on ? C_ACCENT : 0x70000000u | (TH->sel & 0xFFFFFF));
+    text_center(s, 1, 15, x + w / 2, y + (h - text_h(1, 15)) / 2, on ? C_DARK : 0xFFFFFFFFu, label, w - S(16));
+    hit_add(x, y, w, h, action, arg, HIT_CONTENT);
+}
+
+static void draw_subtitles(surface_t *s, int bottom)
+{
+    vplay_t *v = &G.vp;
+    if (v->subch <= 0 || v->subch >= v->nsubch)
+        return;
+    char t[1024];
+    if (!sub_text_at(v->subch_src[v->subch], video_clock(), t, sizeof t) || !t[0])
+        return;
+    static const int sizes[4] = { 34, 26, 34, 44 };
+    int sz = sizes[CLAMP(G.set.v_subs, 0, 3)];
+    char lines[4][WRAP_LEN];
+    int n = wrap_lines(1, sz, t, W * 82 / 100, lines, 4);
+    int lh = text_h(1, sz) + S(8);
+    int y = bottom - n * lh;
+    for (int i = 0; i < n; i++, y += lh) {
+        int tw = MIN(text_w(1, sz, lines[i]), W * 82 / 100);
+        int bx = (W - tw) / 2 - S(12);
+        draw_rrect(s, bx, y - S(2), tw + S(24), lh, S(8), 0xA8000000u);
+        text_center(s, 1, sz, W / 2, y + (lh - text_h(1, sz)) / 2 - S(2), 0xFFFFFFFFu, lines[i], W * 82 / 100);
+    }
+}
+
+typedef struct {
+    int header; /* section title (not focusable) */
+    char label[64], right[48];
+    int action, arg, checked;
+} sheet_row_t;
+
+static void draw_sheet(surface_t *s)
+{
+    vplay_t *v = &G.vp;
+    sheet_row_t rows[64];
+    int nr = 0;
+#define SHEET_ROW(hdr, lab, rt, act, ar, chk)                                                                   \
+    do {                                                                                                        \
+        if (nr < (int)ARRAY_LEN(rows)) {                                                                        \
+            sheet_row_t *r_ = &rows[nr++];                                                                      \
+            r_->header = hdr;                                                                                   \
+            str_copy(r_->label, sizeof r_->label, lab);                                                         \
+            str_copy(r_->right, sizeof r_->right, rt);                                                          \
+            r_->action = act;                                                                                   \
+            r_->arg = ar;                                                                                       \
+            r_->checked = chk;                                                                                  \
+        }                                                                                                       \
+    } while (0)
+    SHEET_ROW(1, "Audio track", "", 0, 0, 0);
+    if (!v->tracks.n_audio)
+        SHEET_ROW(1, "   no sound", "", 0, 0, 0);
+    for (int k = 0; k < v->tracks.n_audio; k++)
+        SHEET_ROW(0, v->tracks.audio_label[k], "", A_V_SHEET_AUDIO, k, v->tracks.audio_idx[k] == v->tracks.cur_audio);
+    SHEET_ROW(1, "Subtitles", "", 0, 0, 0);
+    for (int c = 0; c < v->nsubch; c++)
+        SHEET_ROW(0, v->subch_label[c], v->subch_stream[c] < 0 && c ? ".srt file" : "", A_V_SHEET_SUB, c, c == v->subch);
+    SHEET_ROW(1, "Picture", "", 0, 0, 0);
+    static const char *const fits[VFIT_COUNT] = { "Fit (black bars)", "Fill (crop)", "Stretch" };
+    for (int f = 0; f < VFIT_COUNT; f++)
+        SHEET_ROW(0, fits[f], "", A_V_SHEET_FIT, f, f == v->fit);
+    SHEET_ROW(1, "Audio delay", "", 0, 0, 0);
+    char d[48];
+    if (v->delay_ms < 0)
+        snprintf(d, sizeof d, "auto");
+    else
+        snprintf(d, sizeof d, "%d ms", v->delay_ms);
+    SHEET_ROW(0, "\xE2\x88\x92   \xE2\x86\x90  delay  \xE2\x86\x92   +", d, A_V_DELAY, 0, 0);
+    SHEET_ROW(0, "Automatic delay", "", A_V_DELAY_AUTO, 0, v->delay_ms < 0);
+    SHEET_ROW(0, "Close", "Esc", A_V_SHEET_CLOSE, 0, 0);
+#undef SHEET_ROW
+
+    /* focusable items, for the keyboard */
+    v->sheet_n = 0;
+    for (int i = 0; i < nr; i++)
+        if (!rows[i].header && v->sheet_n < SHEET_MAX) {
+            v->sheet_item[v->sheet_n].action = rows[i].action;
+            v->sheet_item[v->sheet_n].arg = rows[i].arg;
+            v->sheet_n++;
+        }
+    v->sheet_sel = CLAMP(v->sheet_sel, 0, MAX(v->sheet_n - 1, 0));
+    int selrow = 0;
+    for (int i = 0, k = 0; i < nr; i++)
+        if (!rows[i].header && k++ == v->sheet_sel)
+            selrow = i;
+
+    int pw = MIN(S(440), W * 9 / 10), px = W - pw;
+    draw_rect(s, px, 0, pw, H, 0xF0000000u | (TH->panel & 0xFFFFFF));
+    draw_rect(s, px, 0, MAX(1, S(1)), H, C_LINE);
+    hit_add(px, 0, pw, H, A_NONE, 0, HIT_CONTENT); /* taps on the sheet's background stay there */
+    text(s, 1, 24, px + S(26), S(22), C_TEXT, "Options", pw - S(52));
+    int top = S(70), ih = S(44), hh = S(38);
+    int y = 0, sel_y = 0, total = 0;
+    for (int i = 0; i < nr; i++) {
+        if (i == selrow)
+            sel_y = total;
+        total += rows[i].header ? hh : ih;
+    }
+    int avail = H - top - S(20), off = 0;
+    if (total > avail && sel_y + ih > avail)
+        off = MIN(sel_y + ih - avail + S(10), total - avail);
+    gfx_clip(s, px, top, pw, avail);
+    y = top - off;
+    for (int i = 0; i < nr; i++) {
+        sheet_row_t *r = &rows[i];
+        if (r->header) {
+            text(s, 1, 14, px + S(26), y + hh - text_h(1, 14) - S(6), C_ACCENT, r->label, pw - S(52));
+            y += hh;
+            continue;
+        }
+        int focus = i == selrow;
+        if (focus)
+            draw_rrect(s, px + S(12), y + S(2), pw - S(24), ih - S(4), S(10), C_ROW_SEL);
+        if (r->checked)
+            text(s, 1, 17, px + S(26), y + (ih - text_h(1, 17)) / 2, C_ACCENT, "\xE2\x9C\x93", 0);
+        if (r->action == A_V_DELAY) { /* - value + */
+            int bw = S(56);
+            text_center(s, 1, 22, px + S(26) + S(20), y + (ih - text_h(1, 22)) / 2, C_TEXT, "\xE2\x88\x92", 0);
+            text_center(s, 1, 17, px + pw / 2, y + (ih - text_h(1, 17)) / 2, C_TEXT, r->right, 0);
+            text_center(s, 1, 22, px + pw - S(26) - S(20), y + (ih - text_h(1, 22)) / 2, C_TEXT, "+", 0);
+            hit_add(px + S(12), y, bw, ih, A_V_DELAY, -1, HIT_CONTENT);
+            hit_add(px + pw - S(12) - bw, y, bw, ih, A_V_DELAY, 1, HIT_CONTENT);
+        } else {
+            int rw = r->right[0] ? text_w(0, 14, r->right) + S(20) : 0;
+            text(s, focus || r->checked, 17, px + S(56), y + (ih - text_h(1, 17)) / 2, C_TEXT, r->label,
+                 pw - S(80) - rw);
+            if (rw)
+                text_right(s, 0, 14, px + pw - S(26), y + (ih - text_h(0, 14)) / 2, C_FAINT, r->right);
+            hit_add(px, y, pw, ih, r->action, r->arg, HIT_CONTENT);
+        }
+        y += ih;
+    }
+    gfx_unclip(s);
+}
+
+static void draw_upnext(surface_t *s)
+{
+    vplay_t *v = &G.vp;
+    if (v->upnext < 0 || v->upnext >= G.vidn)
+        return;
+    const track_t *t = G.vidv[v->upnext];
+    int pw = MIN(S(460), W - S(40)), tw = S(160), th = tw * 9 / 16;
+    int ph = th + S(110), px = W - pw - S(30), py = H - ph - S(40);
+    draw_rrect(s, px, py, pw, ph, S(16), 0xE8000000u | (TH->panel2 & 0xFFFFFF));
+    int secs = (int)((v->upnext_at - now_ms() + 999) / 1000);
+    char hdr[48];
+    snprintf(hdr, sizeof hdr, "Up next in %d", MAX(secs, 0));
+    text(s, 1, 15, px + S(20), py + S(16), C_ACCENT, hdr, pw - S(40));
+    int iy = py + S(46);
+    const uint32_t *img = thumb_get(t, tw, th);
+    if (img)
+        draw_image(s, img, tw, th, px + S(20), iy);
+    else
+        draw_rrect(s, px + S(20), iy, tw, th, S(8), C_PANEL);
+    int tx = px + S(20) + tw + S(16);
+    text_wrap(s, 1, 17, tx, iy, C_TEXT, track_title(t), px + pw - tx - S(20), 2, 0);
+    char meta[64];
+    video_meta(t, meta, sizeof meta);
+    text(s, 0, 14, tx, iy + S(56), C_DIM, meta, px + pw - tx - S(20));
+    int bh = S(40), by = py + ph - bh - S(14), bw = (pw - S(52)) / 2;
+    vbutton(s, px + S(20), by, bw, bh, "Cancel", A_V_UPNEXT, 0, 0);
+    vbutton(s, px + S(32) + bw, by, bw, bh, "Play now", A_V_UPNEXT, 1, 1);
+}
+
+static void draw_video_controls(surface_t *s)
+{
+    vplay_t *v = &G.vp;
+    shade(s, 0, S(120), 0, 0xB0);
+    int bh = S(176);
+    shade(s, H - bh, bh, 1, 0xC8);
+    /* top: back, title, options */
+    int top = S(22), btn = S(40);
+    int backw = text_w(1, 15, "\xE2\x80\xB9  Back") + S(36);
+    vbutton(s, S(24), top, backw, btn, "\xE2\x80\xB9  Back", A_V_BACK, 0, 0);
+    int optw = text_w(1, 15, "Options") + S(40);
+    vbutton(s, W - optw - S(24), top, optw, btn, "Options", A_V_OPTIONS, 0, v->sheet);
+    int tx = S(24) + backw + S(20);
+    text(s, 1, 22, tx, top + (btn - text_h(1, 22)) / 2, 0xFFFFFFFFu, v->title, W - tx - optw - S(70));
+
+    /* seek strip */
+    double dur = G.as.dur > 0 ? G.as.dur : v->dur, pos = G.as.pos;
+    if (G.drag == A_V_STRIP && dur > 0)
+        pos = G.drag_frac * dur;
+    int sx0 = S(120), sx1 = W - S(120), sy = H - S(128);
+    char tp[16], td[16];
+    fmt_time(tp, sizeof tp, pos);
+    fmt_time(td, sizeof td, dur > 0 ? dur : -1);
+    text_right(s, 0, 15, sx0 - S(16), sy - text_h(0, 15) / 2, 0xFFFFFFFFu, tp);
+    text(s, 0, 15, sx1 + S(16), sy - text_h(0, 15) / 2, 0xFFDDDDDDu, td, 0);
+    int bw = sx1 - sx0;
+    draw_rrect(s, sx0, sy - S(3), bw, S(6), S(3), 0x60FFFFFFu);
+    if (dur > 0 && bw > 0) {
+        int fw = (int)(bw * CLAMP(pos / dur, 0.0, 1.0));
+        draw_rrect(s, sx0, sy - S(3), MAX(fw, S(6)), S(6), S(3), C_ACCENT);
+        draw_circle(s, (float)(sx0 + fw), (float)sy, (float)S(9), 0xFFFFFFFFu);
+    }
+    hit_add(sx0 - S(10), sy - S(22), bw + S(20), S(44), A_V_STRIP, 0, HIT_CONTENT);
+
+    /* transport */
+    int cy = H - S(62), cx = W / 2, st = S(84), bs = S(56);
+    int playing = G.as.state == AS_PLAYING || G.as.state == AS_LOADING;
+    icon_skip(s, (float)(cx - 2 * st), (float)cy, (float)S(20), -1, 0xFFFFFFFFu);
+    hit_add(cx - 2 * st - bs / 2, cy - bs / 2, bs, bs, A_V_PREV, 0, HIT_CONTENT);
+    text_center(s, 1, 17, cx - st, cy - text_h(1, 17) / 2, 0xFFFFFFFFu, "\xE2\x88\x92" "10", 0);
+    hit_add(cx - st - bs / 2, cy - bs / 2, bs, bs, A_V_REW, 0, HIT_CONTENT);
+    draw_circle(s, (float)cx, (float)cy, (float)S(30), C_ACCENT);
+    if (playing)
+        icon_pause(s, (float)cx, (float)cy, (float)S(22), C_DARK);
+    else
+        icon_play(s, (float)cx + S(2), (float)cy, (float)S(24), C_DARK);
+    hit_add(cx - S(34), cy - S(34), S(68), S(68), A_V_PLAY, 0, HIT_CONTENT);
+    text_center(s, 1, 17, cx + st, cy - text_h(1, 17) / 2, 0xFFFFFFFFu, "+30", 0);
+    hit_add(cx + st - bs / 2, cy - bs / 2, bs, bs, A_V_FWD, 0, HIT_CONTENT);
+    icon_skip(s, (float)(cx + 2 * st), (float)cy, (float)S(20), 1, 0xFFFFFFFFu);
+    hit_add(cx + 2 * st - bs / 2, cy - bs / 2, bs, bs, A_V_NEXT, 0, HIT_CONTENT);
+
+    /* left: what is playing; right: audio track, subtitles, volume */
+    vinfo_t vi;
+    video_get_info(&vi);
+    char info[96] = "";
+    if (vi.width > 0) {
+        int lo = MIN(vi.width, vi.height);
+        snprintf(info, sizeof info, "%dp \xC2\xB7 %s%s", lo, vi.codec, vi.hw ? " \xC2\xB7 hardware" : "");
+    }
+    if (W >= S(1000))
+        text(s, 0, 14, S(28), cy - text_h(0, 14) / 2, 0xFFCCCCCCu, info, cx - 2 * st - S(80));
+    int rx = W - S(24);
+    char vol[16];
+    snprintf(vol, sizeof vol, G.set.muted ? "muted" : "%d%%", G.set.volume);
+    int vw = text_w(1, 15, vol) + S(30);
+    rx -= vw;
+    text_center(s, 1, 15, rx + vw / 2, cy - text_h(1, 15) / 2, 0xFFFFFFFFu, vol, 0);
+    if (v->nsubch > 1 && W >= S(900)) {
+        char cc[64];
+        snprintf(cc, sizeof cc, "CC  %s", v->subch_label[v->subch]);
+        int w2 = MIN(text_w(1, 15, cc) + S(32), S(200));
+        rx -= w2 + S(10);
+        vbutton(s, rx, cy - S(20), w2, S(40), cc, A_V_SUBS, 0, v->subch > 0);
+    }
+    if (v->tracks.n_audio > 1 && W >= S(900)) {
+        const char *al = "Audio";
+        for (int k = 0; k < v->tracks.n_audio; k++)
+            if (v->tracks.audio_idx[k] == v->tracks.cur_audio)
+                al = v->tracks.audio_lang[k];
+        int w2 = MIN(text_w(1, 15, al) + S(32), S(180));
+        rx -= w2 + S(10);
+        vbutton(s, rx, cy - S(20), w2, S(40), al, A_V_ATRACK, 0, 0);
+    }
+}
+
+void ui_render_video(int dirty)
+{
+    (void)dirty;
+    surface_t *s = gfx_surface();
+    if (!s)
+        return;
+    frame_begin(s);
+    vplay_t *v = &G.vp;
+    audio_get_status(&G.as);
+    gfx_unclip(s);
+    hits_clear(HIT_CONTENT);
+    hits_clear(HIT_BAR);
+    hits_clear(HIT_DIALOG);
+
+    vframe_t f;
+    if (video_current(&f) && f.px && f.w > 0 && f.h > 0) {
+        int dx = (W - f.w) / 2, dy = (H - f.h) / 2;
+        if (dy > 0) { /* black bars only where the picture is not */
+            draw_rect(s, 0, 0, W, dy, 0xFF000000u);
+            draw_rect(s, 0, dy + f.h, W, H - dy - f.h, 0xFF000000u);
+        }
+        if (dx > 0) {
+            draw_rect(s, 0, MAX(dy, 0), dx, MIN(f.h, H), 0xFF000000u);
+            draw_rect(s, dx + f.w, MAX(dy, 0), W - dx - f.w, MIN(f.h, H), 0xFF000000u);
+        }
+        draw_pixels(s, f.px, f.w, f.h, f.w, dx, dy);
+    } else {
+        draw_rect(s, 0, 0, W, H, 0xFF000000u);
+        vinfo_t vi;
+        video_get_info(&vi);
+        const char *msg = vi.failed                    ? "This picture format cannot be decoded"
+                          : G.as.state == AS_ERROR     ? "Cannot play this video"
+                          : G.as.state == AS_LOADING || G.as.state == AS_PLAYING ? "Loading\xE2\x80\xA6"
+                                                                                  : "";
+        text_center(s, 0, 20, W / 2, H / 2 - text_h(0, 20) / 2, 0xFFAAAAAAu, msg, W - S(40));
+    }
+    hit_add(0, 0, W, H, A_V_PICTURE, 0, HIT_CONTENT);
+
+    int paused = G.as.state == AS_PAUSED;
+    int ctl = v->controls || paused || v->upnext >= 0;
+    draw_subtitles(s, ctl ? H - S(190) : H - S(56));
+    if (ctl)
+        draw_video_controls(s);
+    if (paused && !v->sheet && !G.dialog) {
+        int r = S(46);
+        draw_circle(s, (float)(W / 2), (float)(H / 2), (float)r, 0x90000000u);
+        icon_pause(s, (float)(W / 2), (float)(H / 2), (float)S(30), 0xFFFFFFFFu);
+    }
+    if (v->bubble[0]) {
+        int bw = text_w(1, 22, v->bubble) + S(48), bh = S(58);
+        int bx = (W - bw) / 2, by = H / 2 - bh / 2 - (paused ? S(90) : 0);
+        draw_rrect(s, bx, by, bw, bh, bh / 2, 0xB0000000u);
+        text_center(s, 1, 22, W / 2, by + (bh - text_h(1, 22)) / 2, 0xFFFFFFFFu, v->bubble, bw);
+    }
+    draw_upnext(s);
+    if (v->sheet)
+        draw_sheet(s);
+    draw_toast(s, 0, W);
+    if (G.dialog)
+        draw_dialog(s);
+    gfx_present(0, 0, W, H);
+}
+
+void ui_render(int full)
+{
+    surface_t *s = gfx_surface();
+    if (!s)
+        return;
+    frame_begin(s);
     if (live_bt()) { /* show the phone's track info (AVRCP) */
         str_copy(G.as.album, sizeof G.as.album, BT.album);
         G.as.dur = BT.duration_ms / 1000.0;

@@ -9,8 +9,14 @@
 #include <strings.h>
 #include <sys/stat.h>
 
+#include <math.h>
+
+#include "gfx.h"
+
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/display.h>
+#include <libavutil/imgutils.h>
 #include <libavutil/log.h>
 #include <libswscale/swscale.h>
 
@@ -76,6 +82,273 @@ int media_probe(const char *path, media_info_t *mi)
     mi->duration = (int)(d + 0.5);
     avformat_close_input(&fmt);
     return 0;
+}
+
+int media_video_stream(AVFormatContext *fmt)
+{
+    int best = -1;
+    int64_t best_score = -1;
+    for (unsigned i = 0; i < fmt->nb_streams; i++) {
+        AVStream *st = fmt->streams[i];
+        if (st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO || (st->disposition & AV_DISPOSITION_ATTACHED_PIC))
+            continue;
+        if (st->codecpar->codec_id == AV_CODEC_ID_MJPEG || st->codecpar->codec_id == AV_CODEC_ID_PNG) {
+            /* cover art stored as a one-frame stream (no attached-pic flag) */
+            if (st->nb_frames == 1)
+                continue;
+        }
+        int64_t score = (int64_t)st->codecpar->width * st->codecpar->height;
+        if (st->disposition & AV_DISPOSITION_DEFAULT)
+            score += (int64_t)1 << 40;
+        if (score > best_score) {
+            best_score = score;
+            best = (int)i;
+        }
+    }
+    return best;
+}
+
+int media_stream_rotation(AVStream *st)
+{
+    const int32_t *m = NULL;
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(60, 30, 100)
+    const AVPacketSideData *sd = av_packet_side_data_get(st->codecpar->coded_side_data,
+                                                         st->codecpar->nb_coded_side_data,
+                                                         AV_PKT_DATA_DISPLAYMATRIX);
+    if (sd && sd->size >= 9 * sizeof(int32_t))
+        m = (const int32_t *)sd->data;
+#else
+    m = (const int32_t *)av_stream_get_side_data(st, AV_PKT_DATA_DISPLAYMATRIX, NULL);
+#endif
+    if (!m)
+        return 0;
+    double r = -av_display_rotation_get(m);
+    if (isnan(r))
+        return 0;
+    int d = (int)lround(r / 90.0) * 90;
+    d %= 360;
+    if (d < 0)
+        d += 360;
+    return d;
+}
+
+int media_probe_video(const char *path, media_info_t *mi)
+{
+    memset(mi, 0, sizeof *mi);
+    AVFormatContext *fmt = NULL;
+    if (avformat_open_input(&fmt, path, NULL, NULL) < 0)
+        return -1;
+    int vi = media_video_stream(fmt);
+    double d = media_duration(fmt, vi);
+    if (vi < 0 || fmt->streams[vi]->codecpar->width <= 0 || d <= 0) {
+        /* MPEG-TS, AVI, ...: the header does not say everything */
+        if (avformat_find_stream_info(fmt, NULL) >= 0) {
+            vi = media_video_stream(fmt);
+            d = media_duration(fmt, vi);
+        }
+    }
+    if (vi < 0) {
+        avformat_close_input(&fmt);
+        return -1;
+    }
+    AVStream *st = fmt->streams[vi];
+    media_fill_tags(fmt, vi, mi);
+    mi->duration = (int)(d + 0.5);
+    mi->is_video = 1;
+    mi->width = st->codecpar->width;
+    mi->height = st->codecpar->height;
+    AVRational fr = st->avg_frame_rate.num > 0 && st->avg_frame_rate.den > 0 ? st->avg_frame_rate : st->r_frame_rate;
+    mi->fps = fr.num > 0 && fr.den > 0 ? av_q2d(fr) : 0;
+    if (mi->fps > 1000)
+        mi->fps = 0;
+    mi->rotation = media_stream_rotation(st);
+    const AVCodecDescriptor *cd = avcodec_descriptor_get(st->codecpar->codec_id);
+    str_copy(mi->vcodec, sizeof mi->vcodec, cd ? cd->name : "unknown");
+    avformat_close_input(&fmt);
+    return 0;
+}
+
+/* ---------------- video thumbnails ---------------- */
+
+/* next decoded picture of stream vi (after a seek) */
+static int decode_one(AVFormatContext *fmt, AVCodecContext *cc, int vi, AVPacket *pkt, AVFrame *f)
+{
+    for (int n = 0; n < 900; n++) {
+        int r = av_read_frame(fmt, pkt);
+        if (r < 0) {
+            avcodec_send_packet(cc, NULL);
+            return avcodec_receive_frame(cc, f) == 0 ? 0 : -1;
+        }
+        if (pkt->stream_index != vi) {
+            av_packet_unref(pkt);
+            continue;
+        }
+        avcodec_send_packet(cc, pkt);
+        av_packet_unref(pkt);
+        if (avcodec_receive_frame(cc, f) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+/* frame -> tw x th 0xFFRRGGBB, upright and cropped to fill */
+static uint32_t *thumb_pixels(const AVFrame *f, AVRational sar, int rot, int tw, int th)
+{
+    double dw = f->width, dh = f->height;
+    if (sar.num > 0 && sar.den > 0)
+        dw = dw * sar.num / sar.den;
+    int quarter = rot == 90 || rot == 270;
+    if (quarter) {
+        double t = dw;
+        dw = dh;
+        dh = t;
+    }
+    double s = MAX(tw / dw, th / dh);
+    int sw = MAX(tw, (int)ceil(dw * s)), sh = MAX(th, (int)ceil(dh * s));
+    int cw = quarter ? sh : sw, ch = quarter ? sw : sh; /* size before rotation */
+    struct SwsContext *sws = sws_getContext(f->width, f->height, (enum AVPixelFormat)f->format, cw, ch,
+                                            AV_PIX_FMT_BGRA, SWS_BICUBIC, NULL, NULL, NULL);
+    if (!sws)
+        return NULL;
+    uint32_t *a = malloc((size_t)cw * ch * 4), *b = malloc((size_t)sw * sh * 4), *out = NULL;
+    if (a && b) {
+        uint8_t *dst[4] = { (uint8_t *)a, NULL, NULL, NULL };
+        int dls[4] = { cw * 4, 0, 0, 0 };
+        sws_scale(sws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, dst, dls);
+        const uint32_t *up = a;
+        if (rot) {
+            px_rotate(a, cw, ch, rot, b);
+            up = b;
+        }
+        out = malloc((size_t)tw * th * 4);
+        if (out) {
+            int ox = (sw - tw) / 2, oy = (sh - th) / 2;
+            for (int y = 0; y < th; y++)
+                for (int x = 0; x < tw; x++)
+                    out[(size_t)y * tw + x] = 0xFF000000u | up[(size_t)(y + oy) * sw + x + ox];
+        }
+    }
+    free(a);
+    free(b);
+    sws_freeContext(sws);
+    return out;
+}
+
+static int mean_luma(const uint32_t *px, int n)
+{
+    uint64_t sum = 0;
+    int k = 0;
+    for (int i = 0; i < n; i += 7, k++) {
+        uint32_t p = px[i];
+        sum += (((p >> 16) & 255) * 3 + ((p >> 8) & 255) * 6 + (p & 255)) / 10;
+    }
+    return k ? (int)(sum / (uint64_t)k) : 0;
+}
+
+static int write_jpeg(const uint32_t *px, int w, int h, const char *out)
+{
+    const AVCodec *enc = avcodec_find_encoder(AV_CODEC_ID_MJPEG);
+    if (!enc)
+        return -1;
+    int ret = -1;
+    AVCodecContext *ec = avcodec_alloc_context3(enc);
+    AVFrame *f = av_frame_alloc();
+    AVPacket *pkt = av_packet_alloc();
+    struct SwsContext *sws = NULL;
+    if (!ec || !f || !pkt)
+        goto done;
+    ec->width = w;
+    ec->height = h;
+    ec->pix_fmt = AV_PIX_FMT_YUVJ420P;
+    ec->time_base = (AVRational){ 1, 25 };
+    ec->flags |= AV_CODEC_FLAG_QSCALE;
+    ec->global_quality = FF_QP2LAMBDA * 5;
+    if (avcodec_open2(ec, enc, NULL) < 0)
+        goto done;
+    f->format = AV_PIX_FMT_YUVJ420P;
+    f->width = w;
+    f->height = h;
+    if (av_frame_get_buffer(f, 0) < 0)
+        goto done;
+    sws = sws_getContext(w, h, AV_PIX_FMT_BGRA, w, h, AV_PIX_FMT_YUVJ420P, SWS_BICUBIC, NULL, NULL, NULL);
+    if (!sws)
+        goto done;
+    const uint8_t *src[4] = { (const uint8_t *)px, NULL, NULL, NULL };
+    int sls[4] = { w * 4, 0, 0, 0 };
+    sws_scale(sws, src, sls, 0, h, f->data, f->linesize);
+    f->pts = 0;
+    f->quality = ec->global_quality;
+    if (avcodec_send_frame(ec, f) < 0)
+        goto done;
+    avcodec_send_frame(ec, NULL);
+    if (avcodec_receive_packet(ec, pkt) == 0 && pkt->size > 0)
+        ret = write_file_atomic(out, pkt->data, (size_t)pkt->size);
+done:
+    sws_freeContext(sws);
+    av_packet_free(&pkt);
+    av_frame_free(&f);
+    avcodec_free_context(&ec);
+    return ret;
+}
+
+int media_video_thumb(const char *path, double dur, int tw, int th, const char *out)
+{
+    if (!avcodec_find_encoder(AV_CODEC_ID_MJPEG))
+        return -1;
+    AVFormatContext *fmt = NULL;
+    if (avformat_open_input(&fmt, path, NULL, NULL) < 0)
+        return -1;
+    int ret = -1;
+    AVCodecContext *cc = NULL;
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *f = av_frame_alloc();
+    uint32_t *px = NULL;
+    int vi = media_video_stream(fmt);
+    if (vi < 0 && avformat_find_stream_info(fmt, NULL) >= 0)
+        vi = media_video_stream(fmt);
+    if (vi < 0 || !pkt || !f)
+        goto done;
+    AVStream *st = fmt->streams[vi];
+    for (unsigned i = 0; i < fmt->nb_streams; i++)
+        if ((int)i != vi)
+            fmt->streams[i]->discard = AVDISCARD_ALL;
+    const AVCodec *dec = avcodec_find_decoder(st->codecpar->codec_id);
+    if (!dec || !(cc = avcodec_alloc_context3(dec)) || avcodec_parameters_to_context(cc, st->codecpar) < 0)
+        goto done;
+    cc->pkt_timebase = st->time_base;
+    cc->thread_count = 1; /* background job; one frame needed */
+    if (avcodec_open2(cc, dec, NULL) < 0)
+        goto done;
+    int rot = media_stream_rotation(st);
+    double t0 = fmt->start_time != AV_NOPTS_VALUE ? fmt->start_time / (double)AV_TIME_BASE : 0;
+    static const double frac[] = { 0.10, 0.30, 0.50 };
+    for (int k = 0; k < 3; k++) {
+        double at = dur > 0 ? MIN(dur * frac[k], 90.0 + 120.0 * k) : 4.0 * k;
+        int64_t ts = (int64_t)((at + t0) * AV_TIME_BASE);
+        if (at > 0 && avformat_seek_file(fmt, -1, INT64_MIN, ts, ts, 0) < 0)
+            av_seek_frame(fmt, -1, ts, AVSEEK_FLAG_BACKWARD);
+        avcodec_flush_buffers(cc);
+        if (decode_one(fmt, cc, vi, pkt, f) < 0)
+            continue;
+        AVRational sar = f->sample_aspect_ratio.num ? f->sample_aspect_ratio : st->sample_aspect_ratio;
+        uint32_t *p = thumb_pixels(f, sar, rot, tw, th);
+        av_frame_unref(f);
+        if (!p)
+            continue;
+        free(px);
+        px = p;
+        if (mean_luma(px, tw * th) >= 28) /* not a black title card */
+            break;
+    }
+    if (px)
+        ret = write_jpeg(px, tw, th, out);
+done:
+    free(px);
+    av_frame_free(&f);
+    av_packet_free(&pkt);
+    avcodec_free_context(&cc);
+    avformat_close_input(&fmt);
+    return ret;
 }
 
 int media_decode_image(const uint8_t *data, size_t size, int maxdim, uint32_t **px, int *w,
@@ -188,6 +461,17 @@ static int load_file(const char *path, uint8_t **data, size_t *size)
     *data = buf;
     *size = n;
     return 0;
+}
+
+int media_load_image_file(const char *path, int maxdim, uint32_t **px, int *w, int *h)
+{
+    uint8_t *data;
+    size_t size;
+    if (load_file(path, &data, &size) < 0)
+        return -1;
+    int r = media_decode_image(data, size, maxdim, px, w, h);
+    free(data);
+    return r;
 }
 
 static int folder_art(const char *path, int maxdim, uint32_t **px, int *w, int *h)

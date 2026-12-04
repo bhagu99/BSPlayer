@@ -11,11 +11,12 @@ boot_delay=0
 disable_splash=1
 avoid_warnings=1
 
-# memory: KMS uses CMA on the Linux side, the firmware only needs a little
-gpu_mem=64
+# memory: KMS uses CMA on the Linux side; the firmware needs 128 MB for the
+# hardware H.264 video decoder
+gpu_mem=128
 
 # display: full KMS driver (DRM/KMS dumb buffers), up to 1920x1080
-dtoverlay=vc4-kms-v3d,cma-64
+dtoverlay=vc4-kms-v3d,cma-128
 max_framebuffers=2
 disable_overscan=1
 # the official Raspberry Pi 7" DSI touch display is detected automatically
