@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <pthread.h>
 #include <unistd.h>
 
 #include <drm/drm.h>
@@ -33,6 +34,7 @@ static struct {
     int pitch, bpp;
     int roff, goff, boff; /* fbdev 32 bpp channel offsets */
     uint32_t fb_id, crtc_id, conn_id, handle;
+    int crtc_idx;
     int cur_x, cur_y, cur_vis, cur_drawn, cur_dx, cur_dy, cur_scale;
 } X = { .fd = -1 };
 
@@ -46,6 +48,9 @@ static int xioctl(int fd, unsigned long req, void *arg)
 }
 
 /* ---------------- DRM ---------------- */
+
+static void kms_probe(void);
+static void vlayer_cursor(int visible);
 
 static int pick_mode(const struct drm_mode_modeinfo *m, int n)
 {
@@ -198,6 +203,10 @@ static int drm_try(const char *dev)
         X.boff = 0;
         X.fb_id = fb.fb_id;
         X.crtc_id = crtc;
+        X.crtc_idx = 0;
+        for (uint32_t c = 0; c < ncrtc; c++)
+            if (crtcs[c] == crtc)
+                X.crtc_idx = (int)c;
         X.conn_id = conns[i];
         X.handle = cd.handle;
         X.s.w = mode.hdisplay;
@@ -206,6 +215,7 @@ static int drm_try(const char *dev)
         LOG("gfx: DRM %s connector %u, mode %s (%ux%u@%u)", dev, conns[i], mode.name,
             mode.hdisplay, mode.vdisplay, mode.vrefresh);
         ok = 1;
+        kms_probe();
         break;
     rmfb:
         xioctl(fd, DRM_IOCTL_MODE_RMFB, &fb.fb_id);
@@ -316,8 +326,12 @@ int gfx_init(int mem_w, int mem_h)
     return 0;
 }
 
+static void vlayer_shutdown(void);
+
 void gfx_shutdown(void)
 {
+    if (X.backend == BK_DRM)
+        vlayer_shutdown();
     if (X.map)
         munmap(X.map, X.map_size);
     if (X.fd >= 0)
@@ -355,6 +369,8 @@ static inline void front_put(int x, int y, uint32_t c)
     if (X.bpp == 32) {
         uint32_t v = ((uint32_t)((c >> 16) & 255) << X.roff) | ((uint32_t)((c >> 8) & 255) << X.goff) |
                      ((uint32_t)(c & 255) << X.boff);
+        if (X.backend == BK_DRM)
+            v |= 0xFF000000u; /* opaque on the video overlay */
         ((uint32_t *)row)[x] = v;
     } else {
         uint16_t v = (uint16_t)((((c >> 19) & 31) << 11) | (((c >> 10) & 63) << 5) | ((c >> 3) & 31));
@@ -439,8 +455,560 @@ void gfx_set_cursor(int x, int y, int visible)
     X.cur_x = x;
     X.cur_y = y;
     X.cur_vis = visible;
+    vlayer_cursor(visible);
     if (visible && !X.cur_drawn)
         cursor_draw();
+}
+
+/* ---------------- KMS planes: the video layer ----------------
+ *
+ * While a video plays, the picture goes on an overlay plane as YUV and the
+ * display controller scales it (no per-pixel work for the processor), and
+ * the shadow surface (controls, subtitles, cursor) goes on a second overlay
+ * plane above it, as premultiplied ARGB with transparent pixels. The normal
+ * (primary) plane is switched off, which leaves black around the picture. */
+
+#define FOURCC(a, b, c, d) ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
+#define FMT_YUV420 FOURCC('Y', 'U', '1', '2')
+#define FMT_NV12   FOURCC('N', 'V', '1', '2')
+#define FMT_ARGB   FOURCC('A', 'R', '2', '4')
+enum { PT_OVERLAY = 0, PT_PRIMARY = 1, PT_CURSOR = 2 }; /* the "type" property */
+
+enum {
+    P_FB_ID, P_CRTC_ID, P_SRC_X, P_SRC_Y, P_SRC_W, P_SRC_H, P_CRTC_X, P_CRTC_Y, P_CRTC_W, P_CRTC_H,
+    P_ZPOS, P_ENC, P_RANGE, P_TYPE, P_COUNT
+};
+static const char *const pnames[P_COUNT] = { "FB_ID",  "CRTC_ID", "SRC_X",  "SRC_Y",  "SRC_W",
+                                             "SRC_H",  "CRTC_X",  "CRTC_Y", "CRTC_W", "CRTC_H",
+                                             "zpos",   "COLOR_ENCODING", "COLOR_RANGE", "type" };
+
+typedef struct {
+    uint32_t id;
+    uint32_t prop[P_COUNT];
+    uint64_t val[P_COUNT];
+    int64_t zmin, zmax;
+    int zmut;
+    int64_t enc601, enc709, limited; /* enum values, -1 = not offered */
+} kplane_t;
+
+#define MAX_CAND 6
+
+static struct {
+    pthread_mutex_t lk; /* vfmt is read by the video thread */
+    uint32_t vfmt;
+    kplane_t pri, vid[MAX_CAND], osd[MAX_CAND];
+    int nvid, nosd;
+    int vi, oi;      /* the planes in use */
+    int64_t vz, oz;  /* zpos to set, -1 = leave as is */
+    int active, osd_on, pri_off;
+    vbuf_t osdb;
+    uint8_t *pri_map;
+    int pri_pitch;
+    vbuf_t last; /* the picture on screen (for cursor changes) */
+    int last_ok, ls[4], ld[4], last709;
+} K = { .lk = PTHREAD_MUTEX_INITIALIZER };
+
+static int prop_info(int fd, uint32_t id, struct drm_mode_get_property *gp, uint64_t *vals, int nv,
+                     struct drm_mode_property_enum *en, int ne)
+{
+    memset(gp, 0, sizeof *gp);
+    gp->prop_id = id;
+    if (xioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, gp) < 0)
+        return -1;
+    uint32_t cv = gp->count_values, ce = gp->count_enum_blobs;
+    if (cv > (uint32_t)nv || ce > (uint32_t)ne) {
+        gp->count_values = gp->count_enum_blobs = 0;
+        return 0; /* name and flags only */
+    }
+    gp->values_ptr = (uintptr_t)vals;
+    gp->enum_blob_ptr = (uintptr_t)en;
+    return xioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, gp);
+}
+
+static int plane_props(int fd, kplane_t *p)
+{
+    struct drm_mode_obj_get_properties op;
+    memset(&op, 0, sizeof op);
+    op.obj_id = p->id;
+    op.obj_type = DRM_MODE_OBJECT_PLANE;
+    if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op) < 0 || !op.count_props)
+        return -1;
+    uint32_t n = op.count_props;
+    uint32_t *ids = xcalloc(n, 4);
+    uint64_t *vals = xcalloc(n, 8);
+    op.props_ptr = (uintptr_t)ids;
+    op.prop_values_ptr = (uintptr_t)vals;
+    if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op) < 0) {
+        free(ids);
+        free(vals);
+        return -1;
+    }
+    n = MIN(n, op.count_props);
+    p->enc601 = p->enc709 = p->limited = -1;
+    for (uint32_t i = 0; i < n; i++) {
+        struct drm_mode_get_property gp;
+        uint64_t pv[16];
+        struct drm_mode_property_enum en[16];
+        if (prop_info(fd, ids[i], &gp, pv, 16, en, 16) < 0)
+            continue;
+        for (int k = 0; k < P_COUNT; k++) {
+            if (strcmp(gp.name, pnames[k]))
+                continue;
+            p->prop[k] = ids[i];
+            p->val[k] = vals[i];
+            if (k == P_ZPOS) {
+                p->zmut = !(gp.flags & DRM_MODE_PROP_IMMUTABLE);
+                p->zmin = p->zmax = (int64_t)vals[i];
+                if (gp.count_values >= 2) {
+                    p->zmin = (int64_t)pv[0];
+                    p->zmax = (int64_t)pv[1];
+                }
+            }
+            for (uint32_t e = 0; e < gp.count_enum_blobs && (k == P_ENC || k == P_RANGE); e++) {
+                if (k == P_ENC && strstr(en[e].name, "601"))
+                    p->enc601 = (int64_t)en[e].value;
+                else if (k == P_ENC && strstr(en[e].name, "709"))
+                    p->enc709 = (int64_t)en[e].value;
+                else if (k == P_RANGE && strstr(en[e].name, "limited"))
+                    p->limited = (int64_t)en[e].value;
+            }
+        }
+    }
+    free(ids);
+    free(vals);
+    int need[] = { P_FB_ID, P_CRTC_ID, P_SRC_X, P_SRC_Y, P_SRC_W, P_SRC_H, P_CRTC_X, P_CRTC_Y, P_CRTC_W, P_CRTC_H, P_TYPE };
+    for (size_t k = 0; k < ARRAY_LEN(need); k++)
+        if (!p->prop[need[k]])
+            return -1;
+    return 0;
+}
+
+static void kms_probe(void)
+{
+    int fd = X.fd;
+    pthread_mutex_lock(&K.lk);
+    K.vfmt = 0;
+    K.nvid = K.nosd = 0;
+    pthread_mutex_unlock(&K.lk);
+    if (getenv("TINYMUSIC_NO_VLAYER")) {
+        LOG("gfx: video layer turned off (TINYMUSIC_NO_VLAYER)");
+        return;
+    }
+    struct drm_set_client_cap cap = { DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1 };
+    if (xioctl(fd, DRM_IOCTL_SET_CLIENT_CAP, &cap) < 0)
+        return;
+    cap.capability = DRM_CLIENT_CAP_ATOMIC;
+    if (xioctl(fd, DRM_IOCTL_SET_CLIENT_CAP, &cap) < 0) {
+        LOG("gfx: no atomic modesetting, videos are drawn by the processor");
+        return;
+    }
+    struct drm_mode_get_plane_res pr;
+    memset(&pr, 0, sizeof pr);
+    if (xioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr) < 0 || !pr.count_planes)
+        return;
+    uint32_t np = pr.count_planes;
+    uint32_t *ids = xcalloc(np, 4);
+    pr.plane_id_ptr = (uintptr_t)ids;
+    if (xioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr) < 0)
+        np = 0;
+    np = MIN(np, pr.count_planes);
+    kplane_t pri, vid[MAX_CAND], osd[MAX_CAND];
+    int nvid = 0, nosd = 0, yu12 = 0;
+    int vyu[MAX_CAND];
+    memset(&pri, 0, sizeof pri);
+    for (uint32_t i = 0; i < np; i++) {
+        struct drm_mode_get_plane gp;
+        memset(&gp, 0, sizeof gp);
+        gp.plane_id = ids[i];
+        if (xioctl(fd, DRM_IOCTL_MODE_GETPLANE, &gp) < 0 || !(gp.possible_crtcs & (1u << X.crtc_idx)))
+            continue;
+        uint32_t nf = gp.count_format_types;
+        uint32_t *fmts = xcalloc(nf + 1, 4);
+        gp.format_type_ptr = (uintptr_t)fmts;
+        int has_yu12 = 0, has_nv12 = 0, has_argb = 0;
+        if (xioctl(fd, DRM_IOCTL_MODE_GETPLANE, &gp) == 0)
+            for (uint32_t f = 0; f < MIN(nf, gp.count_format_types); f++) {
+                has_yu12 |= fmts[f] == FMT_YUV420;
+                has_nv12 |= fmts[f] == FMT_NV12;
+                has_argb |= fmts[f] == FMT_ARGB;
+            }
+        free(fmts);
+        kplane_t p;
+        memset(&p, 0, sizeof p);
+        p.id = ids[i];
+        if (plane_props(fd, &p) < 0)
+            continue;
+        int type = (int)p.val[P_TYPE];
+        if (type == PT_PRIMARY) {
+            if (!pri.id || p.val[P_CRTC_ID] == X.crtc_id)
+                pri = p;
+        } else if (type == PT_OVERLAY) {
+            /* the same plane may be a candidate for both */
+            if ((has_yu12 || has_nv12) && nvid < MAX_CAND) {
+                vyu[nvid] = has_yu12;
+                yu12 |= has_yu12;
+                vid[nvid++] = p;
+            }
+            if (has_argb && nosd < MAX_CAND)
+                osd[nosd++] = p;
+        }
+    }
+    free(ids);
+    /* one picture format for all: YUV420 (what the decoders give) where offered */
+    int nv = 0;
+    for (int i = 0; i < nvid; i++)
+        if (!yu12 || vyu[i])
+            vid[nv++] = vid[i];
+    nvid = nv;
+    if (!pri.id || !nvid || !nosd) {
+        LOG("gfx: no overlay planes for video (%d YUV, %d ARGB), videos are drawn by the processor", nvid, nosd);
+        return;
+    }
+    pthread_mutex_lock(&K.lk);
+    K.pri = pri;
+    memcpy(K.vid, vid, sizeof vid);
+    memcpy(K.osd, osd, sizeof osd);
+    K.nvid = nvid;
+    K.nosd = nosd;
+    K.vfmt = yu12 ? FMT_YUV420 : FMT_NV12;
+    pthread_mutex_unlock(&K.lk);
+    LOG("gfx: video layer available: %d video plane(s) (%s), %d overlay plane(s)", nvid, yu12 ? "YUV420" : "NV12",
+        nosd);
+}
+
+uint32_t gfx_vlayer_format(void)
+{
+    pthread_mutex_lock(&K.lk);
+    uint32_t f = K.vfmt;
+    pthread_mutex_unlock(&K.lk);
+    return f;
+}
+
+int gfx_vlayer_active(void)
+{
+    return K.active;
+}
+
+static int dumb_create(int w, int h, int bpp, vbuf_t *b)
+{
+    memset(b, 0, sizeof *b);
+    struct drm_mode_create_dumb cd;
+    memset(&cd, 0, sizeof cd);
+    cd.width = (uint32_t)w;
+    cd.height = (uint32_t)h;
+    cd.bpp = (uint32_t)bpp;
+    if (X.fd < 0 || xioctl(X.fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd) < 0)
+        return -1;
+    b->handle = cd.handle;
+    b->size = cd.size;
+    b->pitch[0] = (int)cd.pitch;
+    struct drm_mode_map_dumb md;
+    memset(&md, 0, sizeof md);
+    md.handle = cd.handle;
+    if (xioctl(X.fd, DRM_IOCTL_MODE_MAP_DUMB, &md) == 0) {
+        void *m = mmap(NULL, cd.size, PROT_READ | PROT_WRITE, MAP_SHARED, X.fd, (off_t)md.offset);
+        if (m != MAP_FAILED) {
+            b->map = m;
+            return 0;
+        }
+    }
+    struct drm_mode_destroy_dumb dd = { .handle = cd.handle };
+    xioctl(X.fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
+    memset(b, 0, sizeof *b);
+    return -1;
+}
+
+void gfx_vbuf_destroy(vbuf_t *b)
+{
+    if (!b->handle)
+        return;
+    if (b->fb_id)
+        xioctl(X.fd, DRM_IOCTL_MODE_RMFB, &b->fb_id);
+    if (b->map)
+        munmap(b->map, b->size);
+    struct drm_mode_destroy_dumb dd = { .handle = b->handle };
+    xioctl(X.fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
+    memset(b, 0, sizeof *b);
+}
+
+static int add_fb(vbuf_t *b, int w, int h, uint32_t fmt, const uint32_t *pitches, const uint32_t *offsets, int n)
+{
+    struct drm_mode_fb_cmd2 f;
+    memset(&f, 0, sizeof f);
+    f.width = (uint32_t)w;
+    f.height = (uint32_t)h;
+    f.pixel_format = fmt;
+    for (int i = 0; i < n; i++) {
+        f.handles[i] = b->handle;
+        f.pitches[i] = pitches[i];
+        f.offsets[i] = offsets[i];
+        b->plane[i] = b->map + offsets[i];
+        b->pitch[i] = (int)pitches[i];
+    }
+    if (xioctl(X.fd, DRM_IOCTL_MODE_ADDFB2, &f) < 0)
+        return -1;
+    b->fb_id = f.fb_id;
+    b->fourcc = fmt;
+    b->w = w;
+    b->h = h;
+    return 0;
+}
+
+int gfx_vbuf_create(vbuf_t *b, int w, int h)
+{
+    uint32_t fmt = gfx_vlayer_format();
+    memset(b, 0, sizeof *b);
+    if (!fmt || w < 2 || h < 2)
+        return -1;
+    w = (w + 1) & ~1;
+    h = (h + 1) & ~1;
+    /* one 8-bit buffer for all planes; 64-pixel aligned rows */
+    if (dumb_create((w + 63) & ~63, h * 3 / 2, 8, b) < 0)
+        return -1;
+    uint32_t p = (uint32_t)b->pitch[0], ysz = p * (uint32_t)h;
+    uint32_t pitches[3] = { p, p / 2, p / 2 }, offsets[3] = { 0, ysz, ysz + p / 2 * (uint32_t)(h / 2) };
+    int n = 3;
+    if (fmt == FMT_NV12) {
+        pitches[1] = p;
+        n = 2;
+    }
+    if (add_fb(b, w, h, fmt, pitches, offsets, n) < 0) {
+        LOG("gfx: video picture buffer %dx%d refused: %s", w, h, strerror(errno));
+        gfx_vbuf_destroy(b);
+        return -1;
+    }
+    /* black until the first picture */
+    memset(b->map, 16, ysz);
+    memset(b->map + ysz, 128, b->size - ysz);
+    return 0;
+}
+
+/* ---- atomic requests */
+
+typedef struct {
+    uint32_t obj[8], cnt[8], prop[96];
+    uint64_t val[96];
+    uint32_t nobj, nprop;
+} areq_t;
+
+static void areq_add(areq_t *r, uint32_t obj, uint32_t prop, uint64_t val)
+{
+    if (!prop || r->nprop >= ARRAY_LEN(r->prop))
+        return;
+    if (!r->nobj || r->obj[r->nobj - 1] != obj) {
+        if (r->nobj >= ARRAY_LEN(r->obj))
+            return;
+        r->obj[r->nobj] = obj;
+        r->cnt[r->nobj++] = 0;
+    }
+    r->cnt[r->nobj - 1]++;
+    r->prop[r->nprop] = prop;
+    r->val[r->nprop++] = val;
+}
+
+static int areq_commit(const areq_t *r, uint32_t flags)
+{
+    struct drm_mode_atomic a;
+    memset(&a, 0, sizeof a);
+    a.flags = flags;
+    a.count_objs = r->nobj;
+    a.objs_ptr = (uintptr_t)r->obj;
+    a.count_props_ptr = (uintptr_t)r->cnt;
+    a.props_ptr = (uintptr_t)r->prop;
+    a.prop_values_ptr = (uintptr_t)r->val;
+    return xioctl(X.fd, DRM_IOCTL_MODE_ATOMIC, &a);
+}
+
+static void plane_on(areq_t *r, const kplane_t *p, uint32_t fb, const int *s, const int *d)
+{
+    areq_add(r, p->id, p->prop[P_FB_ID], fb);
+    areq_add(r, p->id, p->prop[P_CRTC_ID], X.crtc_id);
+    areq_add(r, p->id, p->prop[P_SRC_X], (uint64_t)s[0] << 16);
+    areq_add(r, p->id, p->prop[P_SRC_Y], (uint64_t)s[1] << 16);
+    areq_add(r, p->id, p->prop[P_SRC_W], (uint64_t)s[2] << 16);
+    areq_add(r, p->id, p->prop[P_SRC_H], (uint64_t)s[3] << 16);
+    areq_add(r, p->id, p->prop[P_CRTC_X], (uint64_t)(uint32_t)d[0]);
+    areq_add(r, p->id, p->prop[P_CRTC_Y], (uint64_t)(uint32_t)d[1]);
+    areq_add(r, p->id, p->prop[P_CRTC_W], (uint64_t)d[2]);
+    areq_add(r, p->id, p->prop[P_CRTC_H], (uint64_t)d[3]);
+}
+
+static void plane_off(areq_t *r, const kplane_t *p)
+{
+    areq_add(r, p->id, p->prop[P_FB_ID], 0);
+    areq_add(r, p->id, p->prop[P_CRTC_ID], 0);
+}
+
+/* zpos for video below overlay (and above the primary when it stays on) */
+static int pick_z(const kplane_t *v, const kplane_t *o, int keep_pri, int64_t *vz, int64_t *oz)
+{
+    int64_t pz = K.pri.prop[P_ZPOS] ? (int64_t)K.pri.val[P_ZPOS] : -1;
+    *vz = *oz = -1;
+    if (!v->prop[P_ZPOS] || !o->prop[P_ZPOS]) /* no zpos: planes stack in id order */
+        return v->id < o->id && (!keep_pri || K.pri.id < v->id) ? 0 : -1;
+    int64_t a = (int64_t)v->val[P_ZPOS], b = (int64_t)o->val[P_ZPOS];
+    if (v->zmut)
+        a = MAX(v->zmin, keep_pri ? pz + 1 : v->zmin);
+    if (o->zmut)
+        b = MAX(o->zmin, a + 1);
+    if (a > v->zmax || b > o->zmax || b <= a || (keep_pri && a <= pz))
+        return -1;
+    *vz = v->zmut ? a : -1;
+    *oz = o->zmut ? b : -1;
+    return 0;
+}
+
+static void video_req(areq_t *r, const kplane_t *v, const kplane_t *o, const vbuf_t *b, const int *s, const int *d,
+                      int bt709, int osd, int64_t vz, int64_t oz)
+{
+    if (b) {
+        plane_on(r, v, b->fb_id, s, d);
+        if (v->prop[P_ENC] && (bt709 ? v->enc709 : v->enc601) >= 0)
+            areq_add(r, v->id, v->prop[P_ENC], (uint64_t)(bt709 ? v->enc709 : v->enc601));
+        if (v->prop[P_RANGE] && v->limited >= 0)
+            areq_add(r, v->id, v->prop[P_RANGE], (uint64_t)v->limited);
+        if (vz >= 0)
+            areq_add(r, v->id, v->prop[P_ZPOS], (uint64_t)vz);
+    } else {
+        plane_off(r, v);
+    }
+    if (osd) {
+        int full[4] = { 0, 0, X.s.w, X.s.h };
+        plane_on(r, o, K.osdb.fb_id, full, full);
+        if (oz >= 0)
+            areq_add(r, o->id, o->prop[P_ZPOS], (uint64_t)oz);
+    } else {
+        plane_off(r, o);
+    }
+}
+
+static int vlayer_enter(const vbuf_t *b, const int *s, const int *d, int bt709)
+{
+    if (!K.osdb.fb_id) {
+        if (dumb_create(X.s.w, X.s.h, 32, &K.osdb) < 0)
+            return -1;
+        uint32_t pitch = (uint32_t)K.osdb.pitch[0], off = 0;
+        if (add_fb(&K.osdb, X.s.w, X.s.h, FMT_ARGB, &pitch, &off, 1) < 0) {
+            gfx_vbuf_destroy(&K.osdb);
+            return -1;
+        }
+    }
+    memset(K.osdb.map, 0, K.osdb.size);
+    for (int keep = 0; keep < 2; keep++)
+        for (int vi = 0; vi < K.nvid; vi++)
+            for (int oi = 0; oi < K.nosd; oi++) {
+                const kplane_t *v = &K.vid[vi], *o = &K.osd[oi];
+                int64_t vz, oz;
+                if (v->id == o->id || pick_z(v, o, keep, &vz, &oz) < 0)
+                    continue;
+                areq_t r;
+                memset(&r, 0, sizeof r);
+                video_req(&r, v, o, b, s, d, bt709, 1, vz, oz);
+                if (!keep)
+                    plane_off(&r, &K.pri);
+                if (areq_commit(&r, DRM_MODE_ATOMIC_TEST_ONLY) < 0)
+                    continue;
+                K.vi = vi;
+                K.oi = oi;
+                K.vz = vz;
+                K.oz = oz;
+                K.pri_off = !keep;
+                if (keep) /* the primary plane stays under the picture: black */
+                    memset(X.map, 0, X.map_size);
+                else if (areq_commit(&r, 0) < 0)
+                    continue;
+                K.pri_map = X.map;
+                K.pri_pitch = X.pitch;
+                X.map = K.osdb.map;
+                X.pitch = K.osdb.pitch[0];
+                X.cur_drawn = 0;
+                K.active = 1;
+                LOG("gfx: video layer on: picture plane %u, overlay plane %u%s", v->id, o->id,
+                    keep ? " (main plane kept)" : "");
+                return 0;
+            }
+    LOG("gfx: the display refused the video planes (%s), videos are drawn by the processor", strerror(errno));
+    pthread_mutex_lock(&K.lk);
+    K.vfmt = 0; /* do not try again */
+    pthread_mutex_unlock(&K.lk);
+    return -1;
+}
+
+static int vlayer_commit(const vbuf_t *b, const int *s, const int *d, int bt709, int osd)
+{
+    areq_t r;
+    memset(&r, 0, sizeof r);
+    video_req(&r, &K.vid[K.vi], &K.osd[K.oi], b, s, d, bt709, osd, K.vz, K.oz);
+    if (areq_commit(&r, 0) < 0)
+        return -1;
+    K.osd_on = osd;
+    K.last_ok = b != NULL;
+    if (b) {
+        K.last = *b;
+        memcpy(K.ls, s, sizeof K.ls);
+        memcpy(K.ld, d, sizeof K.ld);
+        K.last709 = bt709;
+    }
+    return 0;
+}
+
+int gfx_vlayer_show(const vbuf_t *b, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int bt709,
+                    int osd)
+{
+    if (X.backend != BK_DRM || !gfx_vlayer_format() || (b && (sw < 1 || sh < 1 || dw < 1 || dh < 1)))
+        return -1;
+    int s[4] = { sx, sy, sw, sh }, d[4] = { dx, dy, dw, dh };
+    if (!K.active) {
+        if (!b || vlayer_enter(b, s, d, bt709) < 0)
+            return -1;
+    }
+    if (X.cur_vis)
+        osd = 1;
+    if (vlayer_commit(b, s, d, bt709, osd) < 0) {
+        LOG("gfx: video layer update refused: %s", strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+void gfx_vlayer_hide(void)
+{
+    if (!K.active)
+        return;
+    X.map = K.pri_map;
+    X.pitch = K.pri_pitch;
+    X.cur_drawn = 0;
+    K.active = 0;
+    copy_rect(0, 0, X.s.w, X.s.h); /* what the caller drew for the normal screen */
+    areq_t r;
+    memset(&r, 0, sizeof r);
+    plane_off(&r, &K.vid[K.vi]);
+    plane_off(&r, &K.osd[K.oi]);
+    if (K.pri_off) {
+        int full[4] = { 0, 0, X.s.w, X.s.h };
+        plane_on(&r, &K.pri, X.fb_id, full, full);
+    }
+    if (areq_commit(&r, 0) < 0)
+        LOG("gfx: leaving the video layer failed: %s", strerror(errno));
+    K.osd_on = 0;
+    K.last_ok = 0;
+}
+
+/* the cursor lives on the overlay plane: it must be on while the cursor shows */
+static void vlayer_cursor(int visible)
+{
+    if (K.active && visible && !K.osd_on)
+        vlayer_commit(K.last_ok ? &K.last : NULL, K.ls, K.ld, K.last709, 1);
+}
+
+static void vlayer_shutdown(void)
+{
+    gfx_vlayer_hide();
+    gfx_vbuf_destroy(&K.osdb);
+    pthread_mutex_lock(&K.lk);
+    K.vfmt = 0;
+    K.nvid = K.nosd = 0;
+    pthread_mutex_unlock(&K.lk);
 }
 
 int gfx_save_ppm(const char *path)
@@ -487,7 +1055,9 @@ static inline uint32_t blend(uint32_t d, uint32_t s, unsigned a)
     unsigned a2 = a + (a >> 7); /* 0..256 */
     uint32_t rb = (((s & 0xFF00FF) * a2 + (d & 0xFF00FF) * (256 - a2)) >> 8) & 0xFF00FF;
     uint32_t g = (((s & 0x00FF00) * a2 + (d & 0x00FF00) * (256 - a2)) >> 8) & 0x00FF00;
-    return rb | g;
+    /* coverage, for the video overlay (premultiplied ARGB; ignored on XRGB) */
+    uint32_t oa = a + (((d >> 24) * (256 - a2)) >> 8);
+    return rb | g | (oa << 24);
 }
 
 static inline void put_px(surface_t *s, int x, int y, uint32_t c, unsigned a)
@@ -495,7 +1065,7 @@ static inline void put_px(surface_t *s, int x, int y, uint32_t c, unsigned a)
     if (x < s->cx0 || y < s->cy0 || x >= s->cx1 || y >= s->cy1 || !a)
         return;
     uint32_t *p = s->px + (size_t)y * s->stride + x;
-    *p = a >= 255 ? (c & 0xFFFFFF) : blend(*p, c, a);
+    *p = a >= 255 ? (c | 0xFF000000u) : blend(*p, c, a);
 }
 
 void draw_rect(surface_t *s, int x, int y, int w, int h, uint32_t c)
@@ -510,7 +1080,7 @@ void draw_rect(surface_t *s, int x, int y, int w, int h, uint32_t c)
     for (int j = y0; j < y1; j++) {
         uint32_t *p = s->px + (size_t)j * s->stride;
         if (a == 255) {
-            uint32_t v = c & 0xFFFFFF;
+            uint32_t v = c | 0xFF000000u;
             for (int i = x0; i < x1; i++)
                 p[i] = v;
         } else {
@@ -518,6 +1088,14 @@ void draw_rect(surface_t *s, int x, int y, int w, int h, uint32_t c)
                 p[i] = blend(p[i], c, a);
         }
     }
+}
+
+void draw_clear(surface_t *s, int x, int y, int w, int h)
+{
+    int x0 = MAX(x, s->cx0), y0 = MAX(y, s->cy0);
+    int x1 = MIN(x + w, s->cx1), y1 = MIN(y + h, s->cy1);
+    for (int j = y0; j < y1; j++)
+        memset(s->px + (size_t)j * s->stride + x0, 0, (size_t)(x1 - x0) * 4);
 }
 
 void draw_rrect(surface_t *s, int x, int y, int w, int h, int r, uint32_t c)
@@ -622,7 +1200,7 @@ void draw_image(surface_t *s, const uint32_t *src, int sw, int sh, int dx, int d
         const uint32_t *sp = src + (size_t)(y - dy) * sw + (x0 - dx);
         uint32_t *dp = s->px + (size_t)y * s->stride + x0;
         for (int x = x0; x < x1; x++)
-            *dp++ = *sp++ & 0xFFFFFF;
+            *dp++ = *sp++ | 0xFF000000u;
     }
 }
 
@@ -682,7 +1260,7 @@ void draw_alpha_mask(surface_t *s, const uint8_t *mask, int mw, int mh, int pitc
                 continue;
             if (ca != 255)
                 a = a * ca / 255;
-            p[x] = a >= 255 ? (c & 0xFFFFFF) : blend(p[x], c, a);
+            p[x] = a >= 255 ? (c | 0xFF000000u) : blend(p[x], c, a);
         }
     }
 }

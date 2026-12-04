@@ -1602,13 +1602,20 @@ static void vbutton(surface_t *s, int x, int y, int w, int h, const char *label,
     hit_add(x, y, w, h, action, arg, HIT_CONTENT);
 }
 
-static void draw_subtitles(surface_t *s, int bottom)
+/* the subtitle to show now ("" = none) */
+static void sub_now(char *t, size_t n)
 {
     vplay_t *v = &G.vp;
-    if (v->subch <= 0 || v->subch >= v->nsubch)
-        return;
+    t[0] = 0;
+    if (v->subch > 0 && v->subch < v->nsubch && !sub_text_at(v->subch_src[v->subch], video_clock(), t, n))
+        t[0] = 0;
+}
+
+static void draw_subtitles(surface_t *s, int bottom)
+{
     char t[1024];
-    if (!sub_text_at(v->subch_src[v->subch], video_clock(), t, sizeof t) || !t[0])
+    sub_now(t, sizeof t);
+    if (!t[0])
         return;
     static const int sizes[4] = { 34, 26, 34, 44 };
     int sz = sizes[CLAMP(G.set.v_subs, 0, 3)];
@@ -1848,44 +1855,10 @@ static void draw_video_controls(surface_t *s)
     }
 }
 
-void ui_render_video(int dirty)
+/* everything drawn over the picture */
+static void draw_video_osd(surface_t *s)
 {
-    (void)dirty;
-    surface_t *s = gfx_surface();
-    if (!s)
-        return;
-    frame_begin(s);
     vplay_t *v = &G.vp;
-    audio_get_status(&G.as);
-    gfx_unclip(s);
-    hits_clear(HIT_CONTENT);
-    hits_clear(HIT_BAR);
-    hits_clear(HIT_DIALOG);
-
-    vframe_t f;
-    if (video_current(&f) && f.px && f.w > 0 && f.h > 0) {
-        int dx = (W - f.w) / 2, dy = (H - f.h) / 2;
-        if (dy > 0) { /* black bars only where the picture is not */
-            draw_rect(s, 0, 0, W, dy, 0xFF000000u);
-            draw_rect(s, 0, dy + f.h, W, H - dy - f.h, 0xFF000000u);
-        }
-        if (dx > 0) {
-            draw_rect(s, 0, MAX(dy, 0), dx, MIN(f.h, H), 0xFF000000u);
-            draw_rect(s, dx + f.w, MAX(dy, 0), W - dx - f.w, MIN(f.h, H), 0xFF000000u);
-        }
-        draw_pixels(s, f.px, f.w, f.h, f.w, dx, dy);
-    } else {
-        draw_rect(s, 0, 0, W, H, 0xFF000000u);
-        vinfo_t vi;
-        video_get_info(&vi);
-        const char *msg = vi.failed                    ? "This picture format cannot be decoded"
-                          : G.as.state == AS_ERROR     ? "Cannot play this video"
-                          : G.as.state == AS_LOADING || G.as.state == AS_PLAYING ? "Loading\xE2\x80\xA6"
-                                                                                  : "";
-        text_center(s, 0, 20, W / 2, H / 2 - text_h(0, 20) / 2, 0xFFAAAAAAu, msg, W - S(40));
-    }
-    hit_add(0, 0, W, H, A_V_PICTURE, 0, HIT_CONTENT);
-
     int paused = G.as.state == AS_PAUSED;
     int ctl = v->controls || paused || v->upnext >= 0;
     draw_subtitles(s, ctl ? H - S(190) : H - S(56));
@@ -1908,6 +1881,105 @@ void ui_render_video(int dirty)
     draw_toast(s, 0, W);
     if (G.dialog)
         draw_dialog(s);
+}
+
+/* video layer: the display controller shows and scales the picture; the
+ * surface only holds what is drawn over it, on a transparent background, and
+ * is redrawn only when that changes */
+static struct {
+    int valid, was_on;
+    char sub[1024];
+} VL;
+
+static int render_video_planes(surface_t *s, const vframe_t *f, int dirty)
+{
+    vplay_t *v = &G.vp;
+    char sub[1024];
+    sub_now(sub, sizeof sub);
+    int paused = G.as.state == AS_PAUSED;
+    int osd = v->controls || paused || v->upnext >= 0 || sub[0] || v->bubble[0] || v->sheet || G.dialog ||
+              (G.toast[0] && now_ms() <= G.toast_until);
+    int redraw = !VL.valid || !gfx_vlayer_active() || (dirty & (DIRTY_FULL | DIRTY_BAR)) || osd != VL.was_on ||
+                 strcmp(sub, VL.sub);
+    if (redraw) {
+        hits_clear(HIT_CONTENT);
+        hits_clear(HIT_BAR);
+        hits_clear(HIT_DIALOG);
+        hit_add(0, 0, W, H, A_V_PICTURE, 0, HIT_CONTENT);
+        if (osd || VL.was_on || !VL.valid) {
+            draw_clear(s, 0, 0, W, H);
+            draw_video_osd(s);
+        } else {
+            redraw = 0; /* nothing over the picture before or now */
+        }
+    }
+    int dx = (W - f->w) / 2, dy = (H - f->h) / 2;
+    if (gfx_vlayer_show(f->vb, f->sx, f->sy, f->sw, f->sh, dx, dy, f->w, f->h, f->bt709, osd) < 0)
+        return -1;
+    video_scanout(f->slot);
+    if (redraw)
+        gfx_present(0, 0, W, H); /* to the overlay plane */
+    VL.valid = 1;
+    VL.was_on = osd;
+    str_copy(VL.sub, sizeof VL.sub, sub);
+    return 0;
+}
+
+/* back to drawing everything on the normal screen */
+static void leave_video_planes(void)
+{
+    if (gfx_vlayer_active()) {
+        gfx_vlayer_hide();
+        video_scanout(-1);
+    }
+    VL.valid = 0;
+}
+
+void ui_render_video(int dirty)
+{
+    surface_t *s = gfx_surface();
+    if (!s)
+        return;
+    frame_begin(s);
+    audio_get_status(&G.as);
+    gfx_unclip(s);
+
+    vframe_t f;
+    int have = video_current(&f);
+    if (have && f.vb) {
+        if (render_video_planes(s, &f, dirty) == 0)
+            return;
+        LOG("ui: video layer failed, drawing the pictures instead");
+        video_set_planes(0);
+        have = 0; /* until the next picture is drawn the old way */
+    }
+    hits_clear(HIT_CONTENT);
+    hits_clear(HIT_BAR);
+    hits_clear(HIT_DIALOG);
+    if (have && f.px && f.w > 0 && f.h > 0) {
+        int dx = (W - f.w) / 2, dy = (H - f.h) / 2;
+        if (dy > 0) { /* black bars only where the picture is not */
+            draw_rect(s, 0, 0, W, dy, 0xFF000000u);
+            draw_rect(s, 0, dy + f.h, W, H - dy - f.h, 0xFF000000u);
+        }
+        if (dx > 0) {
+            draw_rect(s, 0, MAX(dy, 0), dx, MIN(f.h, H), 0xFF000000u);
+            draw_rect(s, dx + f.w, MAX(dy, 0), W - dx - f.w, MIN(f.h, H), 0xFF000000u);
+        }
+        draw_pixels(s, f.px, f.w, f.h, f.w, dx, dy);
+    } else {
+        draw_rect(s, 0, 0, W, H, 0xFF000000u);
+        vinfo_t vi;
+        video_get_info(&vi);
+        const char *msg = vi.failed                    ? "This picture format cannot be decoded"
+                          : G.as.state == AS_ERROR     ? "Cannot play this video"
+                          : G.as.state == AS_LOADING || G.as.state == AS_PLAYING ? "Loading\xE2\x80\xA6"
+                                                                                  : "";
+        text_center(s, 0, 20, W / 2, H / 2 - text_h(0, 20) / 2, 0xFFAAAAAAu, msg, W - S(40));
+    }
+    hit_add(0, 0, W, H, A_V_PICTURE, 0, HIT_CONTENT);
+    draw_video_osd(s);
+    leave_video_planes();
     gfx_present(0, 0, W, H);
 }
 
@@ -1922,7 +1994,7 @@ void ui_render(int full)
         G.as.dur = BT.duration_ms / 1000.0;
         G.as.pos = bt_position_ms() / 1000.0;
     }
-    if (G.dialog)
+    if (G.dialog || gfx_vlayer_active())
         full = 1;
     gfx_unclip(s);
     if (full) {
@@ -1940,6 +2012,7 @@ void ui_render(int full)
     draw_bar(s);
     if (G.dialog)
         draw_dialog(s);
+    leave_video_planes(); /* after a video */
     if (full) {
         gfx_present(0, 0, W, H);
     } else {

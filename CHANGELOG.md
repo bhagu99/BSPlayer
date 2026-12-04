@@ -3,6 +3,23 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.6.0 - 2026-12-04
+
+**Smooth video on the Raspberry Pi 3B.** Videos stuttered and drifted away
+from the sound, even 720p H.264 that the GPU decodes easily: the processor
+then converted and scaled every picture to the screen size and copied it to
+the screen, about 24 MB of work per picture at 1080p.
+
+### Changed
+- **Video pictures go to a hardware video plane.** The decoded picture is
+  handed to the display controller as it is (YUV), and the display hardware
+  scales it to the screen. The processor only copies the decoded picture once.
+- **The controls, subtitles and mouse pointer are on a transparent layer
+  above the picture**, redrawn only when they change (not for every picture).
+- Works on both boards wherever the display offers the planes. Otherwise, or
+  for rotated videos, pictures are drawn by the processor as before. The
+  player log says which is used (`gfx: video layer ...`).
+
 ## 1.5.3 - 2026-12-04
 
 ### Fixed

@@ -15,10 +15,18 @@ struct AVPacket;
 
 enum { VFIT_FIT, VFIT_FILL, VFIT_STRETCH, VFIT_COUNT };
 
+#include "gfx.h"
+
 typedef struct {
     const uint32_t *px; /* 0x??RRGGBB, w x h, valid until the next video_take() */
-    int w, h;
+    int w, h;           /* size on the screen */
     double pts;
+    /* video layer pictures (px NULL): the YUV buffer, the part of it to show
+     * (s*), its colours; slot is passed to video_scanout() once it is shown */
+    const vbuf_t *vb;
+    int sx, sy, sw, sh;
+    int bt709;
+    int slot;
 } vframe_t;
 
 typedef struct {
@@ -53,6 +61,11 @@ double video_clock(void);
  * *wait = seconds until the next picture is due (-1: none queued). */
 int video_take(vframe_t *out, double *wait);
 int video_current(vframe_t *out); /* the picture on screen now */
+/* Pictures for the video layer (YUV in display buffers) instead of pixels. */
+void video_set_planes(int on);
+/* The video layer now shows this picture slot (-1: none): the slot it showed
+ * before may be reused. */
+void video_scanout(int slot);
 void video_get_info(vinfo_t *vi);
 /* H.264 hardware decoder (V4L2 memory-to-memory) present? */
 int video_hw_h264_available(void);

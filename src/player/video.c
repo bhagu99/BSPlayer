@@ -51,8 +51,13 @@ typedef struct {
     uint32_t gen;
     uint32_t *px;
     size_t cap; /* pixels */
-    int w, h;
+    int w, h;   /* on the screen */
     double pts;
+    /* video layer picture */
+    int yuv;
+    vbuf_t vb;
+    int cx, cy, cw, ch; /* part of vb to show */
+    int bt709;
 } slot_t;
 
 typedef struct pnode {
@@ -87,6 +92,8 @@ static struct {
     slot_t slot[NSLOT];
     int rq[NSLOT], rq_head, rq_n; /* ready pictures, in time order */
     int shown;                    /* slot on screen, -1 = none */
+    int scan;                     /* slot the video layer shows, -1 = none */
+    int planes;                   /* make video layer pictures */
 
     int scr_w, scr_h, fit;
     double delay;
@@ -99,6 +106,7 @@ static struct {
     .cv = PTHREAD_COND_INITIALIZER,
     .evfd = -1,
     .shown = -1,
+    .scan = -1,
     .scr_w = 1280,
     .scr_h = 720,
     .tb = { 1, 1000 },
@@ -177,7 +185,7 @@ void video_close(void)
         V.active = 0;
         queue_clear();
         ready_clear();
-        if (V.shown >= 0)
+        if (V.shown >= 0 && V.shown != V.scan) /* the video layer may still show it */
             V.slot[V.shown].state = SL_FREE;
         V.shown = -1;
         avcodec_parameters_free(&V.par);
@@ -303,6 +311,11 @@ typedef struct {
     AVFrame *src, *dst;
     uint32_t *tmp; /* before rotation */
     size_t tmp_cap;
+    /* video layer: other formats -> the plane's YUV format */
+    struct SwsContext *ysws;
+    int ysw, ysh, ysf, ydf;
+    uint8_t *row;
+    size_t row_cap;
 } conv_t;
 
 static int ncpu(void)
@@ -421,6 +434,8 @@ static int convert(conv_t *cv, const AVFrame *f, int cx, int cy, int cw, int ch,
 static void conv_free(conv_t *cv)
 {
     sws_freeContext(cv->sws);
+    sws_freeContext(cv->ysws);
+    free(cv->row);
     av_frame_free(&cv->src);
     av_frame_free(&cv->dst);
     free(cv->tmp);
@@ -502,9 +517,98 @@ static int render_frame(conv_t *cv, const AVFrame *f, int rot, int sw, int sh, i
     return 0;
 }
 
+static void copy_plane(uint8_t *dst, int dp, const uint8_t *src, int sp, int w, int h)
+{
+    for (int y = 0; y < h; y++)
+        memcpy(dst + (size_t)y * dp, src + (size_t)y * sp, (size_t)w);
+}
+
+/* frame (w x h, even) -> the video layer buffer, same size; YUV 4:2:0 frames
+ * are copied, others converted */
+static int copy_yuv(conv_t *cv, const AVFrame *f, vbuf_t *b, int w, int h)
+{
+    int nv12 = b->plane[2] == NULL, fmt = f->format;
+    int cw = w / 2, ch = h / 2;
+    if ((fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUVJ420P || fmt == AV_PIX_FMT_NV12) &&
+        cv->row_cap < (size_t)w) {
+        uint8_t *r = realloc(cv->row, (size_t)w);
+        if (!r)
+            return -1;
+        cv->row = r;
+        cv->row_cap = (size_t)w;
+    }
+    if (fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUVJ420P) {
+        copy_plane(b->plane[0], b->pitch[0], f->data[0], f->linesize[0], w, h);
+        if (!nv12) {
+            copy_plane(b->plane[1], b->pitch[1], f->data[1], f->linesize[1], cw, ch);
+            copy_plane(b->plane[2], b->pitch[2], f->data[2], f->linesize[2], cw, ch);
+            return 0;
+        }
+        for (int y = 0; y < ch; y++) { /* interleave in cached memory, then one copy */
+            const uint8_t *u = f->data[1] + (size_t)y * f->linesize[1], *v = f->data[2] + (size_t)y * f->linesize[2];
+            for (int x = 0; x < cw; x++) {
+                cv->row[2 * x] = u[x];
+                cv->row[2 * x + 1] = v[x];
+            }
+            memcpy(b->plane[1] + (size_t)y * b->pitch[1], cv->row, (size_t)w);
+        }
+        return 0;
+    }
+    if (fmt == AV_PIX_FMT_NV12) {
+        copy_plane(b->plane[0], b->pitch[0], f->data[0], f->linesize[0], w, h);
+        if (nv12) {
+            copy_plane(b->plane[1], b->pitch[1], f->data[1], f->linesize[1], w, ch);
+            return 0;
+        }
+        for (int y = 0; y < ch; y++) {
+            const uint8_t *uv = f->data[1] + (size_t)y * f->linesize[1];
+            for (int x = 0; x < cw; x++) {
+                cv->row[x] = uv[2 * x];
+                cv->row[cw + x] = uv[2 * x + 1];
+            }
+            memcpy(b->plane[1] + (size_t)y * b->pitch[1], cv->row, (size_t)cw);
+            memcpy(b->plane[2] + (size_t)y * b->pitch[2], cv->row + cw, (size_t)cw);
+        }
+        return 0;
+    }
+    int df = nv12 ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
+    if (!cv->ysws || cv->ysw != w || cv->ysh != h || cv->ysf != fmt || cv->ydf != df) {
+        sws_freeContext(cv->ysws);
+        cv->ysws = sws_getContext(w, h, (enum AVPixelFormat)fmt, w, h, (enum AVPixelFormat)df, SWS_FAST_BILINEAR, NULL,
+                                  NULL, NULL);
+        if (!cv->ysws)
+            return -1;
+        cv->ysw = w;
+        cv->ysh = h;
+        cv->ysf = fmt;
+        cv->ydf = df;
+    }
+    uint8_t *dd[4] = { b->plane[0], b->plane[1], b->plane[2], NULL };
+    int dl[4] = { b->pitch[0], b->pitch[1], nv12 ? 0 : b->pitch[2], 0 };
+    return sws_scale(cv->ysws, (const uint8_t *const *)f->data, f->linesize, 0, h, dd, dl) > 0 ? 0 : -1;
+}
+
+/* frame -> video layer picture in slot s (the display controller scales it) */
+static int render_yuv(conv_t *cv, const AVFrame *f, slot_t *s, int sw, int sh, int fit)
+{
+    int w = f->width & ~1, h = f->height & ~1;
+    if (w < 2 || h < 2)
+        return -1;
+    if (s->vb.handle && (s->vb.w != w || s->vb.h != h))
+        gfx_vbuf_destroy(&s->vb);
+    if (!s->vb.handle && gfx_vbuf_create(&s->vb, w, h) < 0)
+        return -1;
+    if (copy_yuv(cv, f, &s->vb, w, h) < 0)
+        return -1;
+    geometry(w, h, f->sample_aspect_ratio, 0, sw, sh, fit, &s->cx, &s->cy, &s->cw, &s->ch, &s->w, &s->h);
+    s->bt709 = f->colorspace == AVCOL_SPC_BT709 || (f->colorspace == AVCOL_SPC_UNSPECIFIED && h > 576);
+    return 0;
+}
+
 typedef struct {
     AVCodecContext *cc;
     conv_t cv;
+    int yuv_failed; /* the video layer buffers could not be made: pixels */
     int hw;
     int skip_level;  /* 0 normal, 1 no loop filter, 2 also skip non-reference pictures */
     int64_t last_conv; /* ms */
@@ -576,10 +680,25 @@ static void handle_frame(vdec_t *d, AVFrame *f, uint32_t gen)
     s->state = SL_FILLING;
     s->gen = gen;
     int sw = V.scr_w, sh = V.scr_h, fit = V.fit, rot = V.rotation;
+    int planes = V.planes && !rot && !d->yuv_failed;
     pthread_mutex_unlock(&V.lk);
 
-    int w = 0, h = 0;
-    int ok = render_frame(&d->cv, f, rot, sw, sh, fit, &s->px, &s->cap, &w, &h) == 0;
+    int w = 0, h = 0, ok = 0;
+    if (planes) {
+        ok = render_yuv(&d->cv, f, s, sw, sh, fit) == 0;
+        if (ok) {
+            w = s->w;
+            h = s->h;
+        } else {
+            LOG("video: no video layer picture for %dx%d %s, drawing pictures instead", f->width, f->height,
+                av_get_pix_fmt_name((enum AVPixelFormat)f->format) ? av_get_pix_fmt_name((enum AVPixelFormat)f->format)
+                                                                   : "?");
+            d->yuv_failed = 1;
+        }
+    }
+    s->yuv = ok;
+    if (!ok)
+        ok = render_frame(&d->cv, f, rot, sw, sh, fit, &s->px, &s->cap, &w, &h) == 0;
     d->last_conv = now_ms();
 
     pthread_mutex_lock(&V.lk);
@@ -642,6 +761,7 @@ static void *video_main(void *arg)
                     LOG("video: no decoder for %s", name);
             }
             d.skip_level = 0;
+            d.yuv_failed = 0;
             d.frames = 0;
             d.last_pts = 0;
             d.last_conv = 0;
@@ -758,9 +878,11 @@ void video_shutdown(void)
     queue_clear();
     for (int i = 0; i < NSLOT; i++) {
         free(V.slot[i].px);
+        gfx_vbuf_destroy(&V.slot[i].vb);
         memset(&V.slot[i], 0, sizeof V.slot[i]);
     }
     V.shown = -1;
+    V.scan = -1;
     V.rq_n = 0;
     avcodec_parameters_free(&V.par);
     pthread_mutex_unlock(&V.lk);
@@ -809,10 +931,41 @@ double video_clock(void)
 
 static void fill_out(vframe_t *out, int s) /* locked */
 {
-    out->px = V.slot[s].px;
-    out->w = V.slot[s].w;
-    out->h = V.slot[s].h;
-    out->pts = V.slot[s].pts;
+    const slot_t *p = &V.slot[s];
+    memset(out, 0, sizeof *out);
+    out->w = p->w;
+    out->h = p->h;
+    out->pts = p->pts;
+    out->slot = s;
+    if (p->yuv) {
+        out->vb = &p->vb;
+        out->sx = p->cx;
+        out->sy = p->cy;
+        out->sw = p->cw;
+        out->sh = p->ch;
+        out->bt709 = p->bt709;
+    } else {
+        out->px = p->px;
+    }
+}
+
+void video_set_planes(int on)
+{
+    pthread_mutex_lock(&V.lk);
+    V.planes = on && gfx_vlayer_format() != 0;
+    pthread_mutex_unlock(&V.lk);
+}
+
+void video_scanout(int slot)
+{
+    pthread_mutex_lock(&V.lk);
+    int old = V.scan;
+    V.scan = slot;
+    if (old >= 0 && old != slot && old != V.shown && V.slot[old].state == SL_SHOWN) {
+        V.slot[old].state = SL_FREE;
+        pthread_cond_broadcast(&V.cv);
+    }
+    pthread_mutex_unlock(&V.lk);
 }
 
 int video_take(vframe_t *out, double *wait)
@@ -831,7 +984,7 @@ int video_take(vframe_t *out, double *wait)
             V.ndropped++;
             continue;
         }
-        if (V.shown >= 0)
+        if (V.shown >= 0 && V.shown != V.scan) /* still on the video layer: freed by video_scanout() */
             V.slot[V.shown].state = SL_FREE;
         V.shown = s;
         V.slot[s].state = SL_SHOWN;
@@ -856,7 +1009,7 @@ int video_take(vframe_t *out, double *wait)
 int video_current(vframe_t *out)
 {
     pthread_mutex_lock(&V.lk);
-    int ok = V.shown >= 0 && V.slot[V.shown].px;
+    int ok = V.shown >= 0 && (V.slot[V.shown].yuv || V.slot[V.shown].px);
     if (ok)
         fill_out(out, V.shown);
     pthread_mutex_unlock(&V.lk);

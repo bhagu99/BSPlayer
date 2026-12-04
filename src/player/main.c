@@ -1090,6 +1090,7 @@ static void video_start(const char *path, double pos)
     int sw, sh;
     video_screen(&sw, &sh);
     video_set_screen(sw, sh, v->fit);
+    video_set_planes(1); /* the display scales the picture, where it can */
     video_apply_delay();
     video_opts_t o = { -1, v->sstream, G.set.v_hw };
     audio_play_video(path, pos, 0, &o);
@@ -3121,6 +3122,8 @@ int main(int argc, char **argv)
             if (wait >= 0 && G.as.state == AS_PLAYING)
                 timeout = MIN(timeout, CLAMP((int)(wait * 1000), 2, 250));
         }
+        if (!G.vp.active && gfx_vlayer_active())
+            G.dirty |= DIRTY_FULL; /* back from a video */
         if (G.dirty && gfx_ready()) {
             if (G.vp.active)
                 ui_render_video(G.dirty);

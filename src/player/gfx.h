@@ -3,6 +3,7 @@
 #ifndef TM_GFX_H
 #define TM_GFX_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct {
@@ -23,6 +24,35 @@ surface_t *gfx_surface(void);
 void gfx_present(int x, int y, int w, int h);
 void gfx_set_cursor(int x, int y, int visible);
 int gfx_save_ppm(const char *path);
+
+/* ---- video layer: a YUV picture on a hardware overlay plane, scaled by the
+ *      display controller, with the shadow surface on a transparent
+ *      (premultiplied ARGB) plane above it. DRM/KMS with atomic planes only. */
+typedef struct {
+    uint32_t fb_id, handle, fourcc;
+    uint8_t *map;
+    size_t size;
+    uint8_t *plane[3]; /* Y, U (or interleaved UV), V */
+    int pitch[3];
+    int w, h;
+} vbuf_t;
+
+/* DRM fourcc of the pictures the video plane takes (YUV420 or NV12), 0 when
+ * there is no usable video plane. Thread-safe. */
+uint32_t gfx_vlayer_format(void);
+/* Picture buffers: any thread. */
+int gfx_vbuf_create(vbuf_t *b, int w, int h);
+void gfx_vbuf_destroy(vbuf_t *b);
+/* Shows (s* = crop of b) at (d*) on the screen, b NULL = no picture, and the
+ * shadow surface above it when osd is set. The first call switches the
+ * display to the video layer. Blocks until the screen shows it; -1 = the
+ * display refused it (the caller goes back to drawing pictures itself). */
+int gfx_vlayer_show(const vbuf_t *b, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int bt709,
+                    int osd);
+void gfx_vlayer_hide(void); /* back to the normal screen */
+int gfx_vlayer_active(void);
+/* makes a region fully transparent (for the video layer's surface) */
+void draw_clear(surface_t *s, int x, int y, int w, int h);
 
 void gfx_clip(surface_t *s, int x, int y, int w, int h);
 void gfx_unclip(surface_t *s);

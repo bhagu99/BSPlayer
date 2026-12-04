@@ -75,8 +75,9 @@ Differences from the Raspberry Pi:
   MPEG-4 or MPEG-2 pictures and AAC, MP3, AC-3, E-AC-3, DTS, Opus or Vorbis sound. Subtitles from
   `.srt` files next to the video (`Movie.srt`, `Movie.en.srt`, …) or text subtitles inside the file.
   On the Raspberry Pi 3B, H.264 up to 1080p30 is decoded by the GPU; other formats are decoded
-  in software and play smoothly up to about 720p (480p for VP9). BSPlayer warns before playing
-  a video that is too demanding.
+  in software and play smoothly up to about 720p (480p for VP9). The picture is shown and scaled
+  by the display hardware (a video plane), not copied by the processor. BSPlayer warns before
+  playing a video that is too demanding.
 
 ### Keyboard
 
