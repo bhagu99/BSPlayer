@@ -7,6 +7,7 @@
 #include "app.h"
 #include "input.h"
 #include "media.h"
+#include "net.h"
 #include "util.h"
 #include "video.h"
 #include "videopos.h"
@@ -53,9 +54,9 @@ static font_t *F(int bold, int size)
     return font_get(bold, S((float)size));
 }
 
-static const char *view_names[V_COUNT] = { "Now Playing", "Library",   "Videos",    "Folders",
-                                            "Queue",       "Playlists", "Devices",   "Bluetooth",
-                                            "Equalizer",   "Themes",    "Settings" };
+static const char *view_names[V_COUNT] = { "Now Playing", "Library",   "Videos",  "YouTube",   "YouTube Music",
+                                            "Folders",     "Queue",     "Playlists", "Devices", "Bluetooth",
+                                            "Network",     "Equalizer", "Themes",    "Settings" };
 
 /* ---------------- hit regions ---------------- */
 
@@ -598,6 +599,28 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
         row_text(s, x, y, w, h, "Videos: Bluetooth audio delay", NULL, d, 0, sel, C_TEXT);
         break;
     }
+    case SET_YT_QUALITY: {
+        char q[48];
+        if (G.set.yt_maxh > 0)
+            snprintf(q, sizeof q, "up to %dp", G.set.yt_maxh);
+        else
+            str_copy(q, sizeof q, "automatic");
+        row_text(s, x, y, w, h, "YouTube: video quality", NULL, q, 0, sel, C_TEXT);
+        break;
+    }
+    case SET_YT_UPDATE: {
+        char v[240];
+        yt_lock();
+        if (YT.update_msg[0])
+            str_copy(v, sizeof v, YT.update_msg);
+        else if (YT.version[0])
+            snprintf(v, sizeof v, "yt-dlp %s Â· Enter: update", YT.version);
+        else
+            str_copy(v, sizeof v, "Enter: download the newest yt-dlp");
+        yt_unlock();
+        row_text(s, x, y, w, h, "YouTube: update support", NULL, v, 0, sel, C_TEXT);
+        break;
+    }
     case SET_RESCAN:
         row_text(s, x, y, w, h, "Rescan music and videos", NULL, "F5", 0, sel, C_TEXT);
         break;
@@ -1052,9 +1075,8 @@ typedef struct {
 } thumb_cache_t;
 static thumb_cache_t tcache[48];
 
-static const uint32_t *thumb_get(const track_t *t, int w, int h)
+static const uint32_t *thumb_file(const char *file, int w, int h)
 {
-    const char *file = t->thumb;
     if (!file || w <= 0 || h <= 0)
         return NULL;
     int64_t now = now_ms();
@@ -1100,6 +1122,11 @@ static const uint32_t *thumb_get(const track_t *t, int w, int h)
     c->px = sc;
     c->used = now;
     return sc;
+}
+
+static const uint32_t *thumb_get(const track_t *t, int w, int h)
+{
+    return thumb_file(t->thumb, w, h);
 }
 
 static void video_meta(const track_t *t, char *buf, size_t n)
@@ -1228,6 +1255,274 @@ static void draw_videos(surface_t *s, int x, int y, int w, int h)
     }
 }
 
+/* ---------------- YouTube ---------------- */
+
+/* the search box at the top of the YouTube views; returns its height */
+static int draw_search(surface_t *s, int x, int y, int w, int kind)
+{
+    int bh = S(46), focus = G.search_focus[kind];
+    const char *q = G.search[kind];
+    int btw = S(130), bw = w - S(16) - btw - S(12);
+    draw_rrect(s, x - 1, y - 1, bw + 2, bh + 2, bh / 2 + 1, focus ? C_ACCENT : C_LINE);
+    draw_rrect(s, x, y, bw, bh, bh / 2, C_PANEL);
+    int tx = x + S(22), ty = y + (bh - text_h(0, 18)) / 2;
+    if (q[0]) {
+        /* the end of a long query stays visible */
+        const char *show = q;
+        while (*show && text_w(0, 18, show) > bw - S(60))
+            show++;
+        int tw = text(s, 0, 18, tx, ty, C_TEXT, show, bw - S(44));
+        if (focus)
+            draw_rect(s, tx + tw + S(2), y + S(11), MAX(S(2), 1), bh - S(22), C_ACCENT);
+    } else {
+        if (focus)
+            draw_rect(s, tx, y + S(11), MAX(S(2), 1), bh - S(22), C_ACCENT);
+        text(s, 0, 18, tx + (focus ? S(8) : 0), ty, C_FAINT,
+             kind == YT_MUSIC ? "Search songs and artists" : "Search YouTube", bw - S(44));
+    }
+    hit_add(x, y, bw, bh, A_SEARCH, kind, HIT_CONTENT);
+    int bx = x + bw + S(12);
+    draw_rrect(s, bx, y, btw, bh, bh / 2, focus && q[0] ? C_ACCENT : C_ROW_SEL);
+    text_center(s, 1, 16, bx + btw / 2, y + (bh - text_h(1, 16)) / 2, focus && q[0] ? C_DARK : C_TEXT, "Search",
+                btw - S(10));
+    hit_add(bx, y, btw, bh, A_SEARCH, kind, HIT_CONTENT);
+    return bh;
+}
+
+/* below the search box when there are no results: why */
+static void yt_empty(surface_t *s, int x, int y, int w, int h, const yt_results_t *r, int kind)
+{
+    const char *a, *b;
+    char e[260];
+    if (!NET.online) {
+        a = "Not connected to the internet";
+        b = NET.nifs ? "Connect a network cable, or join a Wi-Fi network in the Network view"
+                     : "Connect a network cable or a USB Wi-Fi adapter";
+    } else if (r->busy) {
+        a = "Searching\xE2\x80\xA6";
+        b = YT.version[0] ? "" : "Starting YouTube support (the first search takes a little longer)";
+    } else if (r->error[0]) {
+        a = "The search did not work";
+        snprintf(e, sizeof e, "%s", r->error);
+        b = e;
+    } else if (r->query[0]) {
+        a = "Nothing found";
+        b = "Try other words";
+    } else {
+        a = kind == YT_MUSIC ? "Search for songs, artists or albums" : "Search for videos";
+        b = "Type with a USB keyboard, Enter searches \xC2\xB7 / jumps to the search box";
+    }
+    text_center(s, 1, 22, x + w / 2, y + h / 3, C_DIM, a, w - S(40));
+    if (b && *b)
+        text_center(s, 0, 17, x + w / 2, y + h / 3 + S(40), C_FAINT, b, w - S(40));
+}
+
+static void draw_youtube(surface_t *s, int x, int y, int w, int h)
+{
+    int sh = draw_search(s, x, y, w, YT_VIDEO);
+    int gy = y + sh + S(20), gh = y + h - gy;
+    list_t *l = &G.lists[V_YOUTUBE];
+    yt_lock();
+    yt_results_t *r = &YT.res[YT_VIDEO];
+    int n = r->n;
+    if (n <= 0) {
+        l->sel = l->top = 0;
+        yt_empty(s, x, gy, w, gh, r, YT_VIDEO);
+        yt_unlock();
+        return;
+    }
+    int gw = w - S(16), gap = S(18);
+    int cols = gw >= S(1150) ? 5 : gw >= S(850) ? 4 : gw >= S(560) ? 3 : 2;
+    int cw = (gw - gap * (cols - 1)) / cols;
+    int th = cw * 9 / 16, cap = S(58);
+    int rh = th + cap + gap;
+    int rows = (n + cols - 1) / cols, vis = MAX(1, gh / rh);
+    G.yt_cols = cols;
+    G.yt_row_h = rh;
+    l->visible = vis * cols;
+    l->sel = CLAMP(l->sel, 0, n - 1);
+    int srow = l->sel / cols, focus = !G.search_focus[YT_VIDEO];
+    if (!l->free_scroll) {
+        if (srow < l->top)
+            l->top = srow;
+        if (srow >= l->top + vis)
+            l->top = srow - vis + 1;
+    }
+    l->top = CLAMP(l->top, 0, MAX(0, rows - vis));
+    char tb[256];
+    gfx_clip(s, x - S(6), gy - S(6), w + S(6), gh + S(6));
+    for (int rr = l->top; rr < rows && rr <= l->top + vis; rr++) {
+        for (int c = 0; c < cols; c++) {
+            int k = rr * cols + c;
+            if (k >= n)
+                break;
+            const yt_item_t *it = &r->v[k];
+            int px = x + c * (cw + gap), py = gy + (rr - l->top) * rh;
+            int sel = k == l->sel && focus;
+            if (sel)
+                draw_rrect(s, px - S(4), py - S(4), cw + S(8), th + S(8), S(12), C_ACCENT);
+            const uint32_t *img = thumb_file(yt_thumb(it->id, tb, sizeof tb), cw, th);
+            if (img) {
+                draw_image(s, img, cw, th, px, py);
+            } else {
+                draw_rrect(s, px, py, cw, th, S(9), C_PANEL2);
+                icon_play(s, (float)(px + cw / 2), (float)(py + th / 2), (float)S(26), C_FAINT);
+            }
+            char d[16];
+            if (it->dur > 0)
+                fmt_time(d, sizeof d, it->dur);
+            else
+                str_copy(d, sizeof d, "LIVE");
+            int dw = text_w(1, 13, d) + S(14), dh = S(22);
+            int dx = px + cw - dw - S(8), dy = py + th - dh - S(8);
+            draw_rrect(s, dx, dy, dw, dh, S(5), it->dur > 0 ? 0xC0000000u : 0xE0C02020u);
+            text_center(s, 1, 13, dx + dw / 2, dy + (dh - text_h(1, 13)) / 2, 0xFFFFFFFFu, d, 0);
+            int ty = py + th + S(8);
+            text(s, sel, 16, px + S(2), ty, sel ? C_TEXT : C_DIM, it->title, cw - S(4));
+            text(s, 0, 13, px + S(2), ty + S(24), C_FAINT, it->channel, cw - S(4));
+            hit_add(px, py, cw, th + cap, A_LIST, k, HIT_CONTENT);
+        }
+    }
+    gfx_unclip(s);
+    yt_unlock();
+    if (rows > vis) {
+        int bh = MAX(S(30), gh * vis / rows);
+        int by = gy + (int)((int64_t)(gh - bh) * l->top / MAX(1, rows - vis));
+        draw_rrect(s, x + w - S(6), by, S(4), bh, S(2), C_FAINT);
+    }
+}
+
+static void row_ytm(surface_t *s, int i, int x, int y, int w, int h, int sel)
+{
+    /* called inside yt_lock (draw_ytmusic) */
+    const yt_results_t *r = &YT.res[YT_MUSIC];
+    if (i < 0 || i >= r->n)
+        return;
+    const yt_item_t *it = &r->v[i];
+    char d[16] = "", path[32], tb[256];
+    if (it->dur > 0)
+        fmt_time(d, sizeof d, it->dur);
+    snprintf(path, sizeof path, YT_MUSIC_PREFIX "%s", it->id);
+    /* small cover (the middle of the 16:9 thumbnail) */
+    int sz = h - S(12);
+    const uint32_t *img = thumb_file(yt_thumb(it->id, tb, sizeof tb), sz, sz);
+    if (img)
+        draw_image(s, img, sz, sz, x + S(26), y + S(6));
+    else
+        draw_rrect(s, x + S(26), y + S(6), sz, sz, S(6), C_PANEL2);
+    row_text(s, x + sz + S(14), y, w - sz - S(14), h, it->title, it->channel, d, is_active_path(path),
+             sel && !G.search_focus[YT_MUSIC], C_TEXT);
+}
+
+static void draw_ytmusic(surface_t *s, int x, int y, int w, int h)
+{
+    int sh = draw_search(s, x, y, w, YT_MUSIC);
+    int ly = y + sh + S(16), lh = y + h - ly;
+    yt_lock();
+    yt_results_t *r = &YT.res[YT_MUSIC];
+    if (r->n <= 0) {
+        G.lists[V_YTMUSIC].sel = G.lists[V_YTMUSIC].top = 0;
+        yt_empty(s, x, ly, w, lh, r, YT_MUSIC);
+    } else {
+        draw_list(s, V_YTMUSIC, r->n, x, ly, w, lh, row_ytm, NULL, NULL);
+    }
+    yt_unlock();
+}
+
+/* ---------------- Network ---------------- */
+
+static void row_ap(surface_t *s, int i, int x, int y, int w, int h, int sel)
+{
+    if (i < 0 || i >= NET.naps)
+        return;
+    const net_ap_t *a = &NET.aps[i];
+    /* signal: 4 bars from the dBm value */
+    int bars = a->signal >= -55 ? 4 : a->signal >= -65 ? 3 : a->signal >= -75 ? 2 : 1;
+    for (int b = 0; b < 4; b++) {
+        int bh2 = S(6) + b * S(4), bx = x + S(2) + b * S(6);
+        draw_rect(s, bx, y + h / 2 + S(9) - bh2, S(4), bh2, b < bars ? (a->current ? C_ACCENT : C_DIM) : C_LINE);
+    }
+    char sub[96], right[64];
+    int connecting = NET.connecting[0] && !strcmp(NET.connecting, a->ssid);
+    snprintf(sub, sizeof sub, "%s%s", a->secure ? (a->sae_only ? "WPA3" : "secured") : "open",
+             a->saved && !a->current ? " \xC2\xB7 saved" : "");
+    if (a->current)
+        snprintf(right, sizeof right, "connected%s%s", NET.online_ip[0] ? " \xC2\xB7 " : "", NET.online_ip);
+    else if (connecting)
+        str_copy(right, sizeof right, "connecting\xE2\x80\xA6");
+    else
+        str_copy(right, sizeof right, a->saved || !a->secure ? "Connect" : "Enter password");
+    int fw = 0;
+    if (a->saved) { /* Forget button */
+        const char *fl = "Forget";
+        fw = text_w(1, 14, fl) + S(28);
+        int fh = MIN(S(34), h - S(10)), fx = x + w - fw + S(24), fy = y + (h - fh) / 2;
+        draw_rrect(s, fx - 1, fy - 1, fw + 2, fh + 2, fh / 2 + 1, C_DANGER);
+        draw_rrect(s, fx, fy, fw, fh, fh / 2, sel ? C_ROW_SEL : C_BG);
+        text_center(s, 1, 14, fx + fw / 2, fy + (fh - text_h(1, 14)) / 2, C_DANGER, fl, 0);
+        hit_add(fx, fy, fw, fh, A_NET_FORGET, i, HIT_CONTENT);
+        fw += S(12);
+    }
+    row_text(s, x + S(14), y, w - S(14) - fw + S(24) - (fw ? S(12) : 0), h, a->ssid, sub, right, a->current, sel,
+             C_TEXT);
+}
+
+static void draw_network(surface_t *s, int x, int y, int w, int h)
+{
+    /* connection summary, one line per interface */
+    int ly = y + S(4);
+    if (!NET.nifs) {
+        text(s, 1, 18, x, ly, C_DIM, "No network adapter found", w);
+        ly += S(28);
+    }
+    for (int i = 0; i < NET.nifs; i++) {
+        const net_if_t *f = &NET.ifs[i];
+        char line[200];
+        const char *kind = f->wifi ? "Wi-Fi" : "Ethernet";
+        if (f->ip[0])
+            snprintf(line, sizeof line, "%s (%s): connected \xC2\xB7 %s%s%s", kind, f->name, f->ip,
+                     f->wifi && NET.ssid[0] ? " \xC2\xB7 " : "", f->wifi ? NET.ssid : "");
+        else if (f->wifi)
+            snprintf(line, sizeof line, "%s (%s): %s", kind, f->name,
+                     NET.connecting[0] ? "connecting\xE2\x80\xA6" : "not connected \xE2\x80\x94 choose a network below");
+        else
+            snprintf(line, sizeof line, "%s (%s): %s", kind, f->name,
+                     f->carrier ? "cable connected, getting an address\xE2\x80\xA6" : "no cable");
+        draw_circle(s, (float)(x + S(7)), (float)(ly + text_h(0, 17) / 2), (float)S(5),
+                    f->ip[0] ? C_ACCENT : C_FAINT);
+        text(s, 0, 17, x + S(22), ly, f->ip[0] ? C_TEXT : C_DIM, line, w - S(30));
+        ly += S(28);
+        if (ly > y + S(120))
+            break;
+    }
+    char clk[96];
+    if (NET.online && !net_clock_ok())
+        str_copy(clk, sizeof clk, "Getting the time from the internet\xE2\x80\xA6");
+    else
+        clk[0] = 0;
+    if (clk[0]) {
+        text(s, 0, 15, x, ly, C_FAINT, clk, w);
+        ly += S(24);
+    }
+    ly += S(8);
+    if (!NET.wifi_if[0]) {
+        int any_wifi = 0;
+        for (int i = 0; i < NET.nifs; i++)
+            any_wifi |= NET.ifs[i].wifi;
+        text_center(s, 1, 20, x + w / 2, ly + S(60), C_DIM, any_wifi ? "Wi-Fi is starting\xE2\x80\xA6" : "No Wi-Fi adapter",
+                    w - S(40));
+        text_center(s, 0, 16, x + w / 2, ly + S(98), C_FAINT,
+                    any_wifi ? "" : "Use a network cable, or plug in a USB Wi-Fi adapter", w - S(40));
+        return;
+    }
+    pill(s, x, ly, NET.scanning ? "Searching\xE2\x80\xA6" : "Search for Wi-Fi networks",
+         NET.scanning ? PILL_ON : PILL_NORMAL, A_NET_SCAN);
+    ly += S(54);
+    draw_list(s, V_NETWORK, NET.naps, x, ly, w, y + h - ly, row_ap,
+              NET.scanning ? "Searching for Wi-Fi networks\xE2\x80\xA6" : "No Wi-Fi networks found",
+              "Enter or tap: connect \xC2\xB7 Del or Forget: remove a saved network");
+}
+
 static void draw_view(surface_t *s, int x, int w, int ch)
 {
     char sub[256];
@@ -1259,6 +1554,19 @@ static void draw_view(surface_t *s, int x, int w, int ch)
         draw_videos(s, x, ly, w, lh);
         break;
     }
+    case V_YOUTUBE:
+        draw_header(s, x, w, "YouTube", "/ search Â· Enter play Â· A add the sound to the queue");
+        draw_youtube(s, x, ly, w, lh);
+        break;
+    case V_YTMUSIC:
+        draw_header(s, x, w, "YouTube Music", "/ search Â· Enter play Â· A add to queue");
+        draw_ytmusic(s, x, ly, w, lh);
+        break;
+    case V_NETWORK:
+        snprintf(sub, sizeof sub, "%s", NET.online ? "Connected to the internet" : "Ethernet and Wi-Fi Â· for YouTube");
+        draw_header(s, x, w, "Network", sub);
+        draw_network(s, x, ly, w, lh);
+        break;
     case V_FOLDERS:
         snprintf(sub, sizeof sub, "%s", G.cwd ? G.cwd : "Connected storage \xC2\xB7 Enter open \xC2\xB7 Backspace up");
         draw_header(s, x, w, "Folders", sub);
@@ -1450,7 +1758,8 @@ static void draw_dialog(surface_t *s)
 {
     draw_rect(s, 0, 0, W, H, 0xB0000000u);
     const char *code = G.dialog == DLG_BT_PAIR ? BT.prompt.code : "";
-    int bw = S(580), bh = code[0] ? S(320) : S(236);
+    int pass = G.dialog == DLG_WIFI_PASS;
+    int bw = S(580), bh = code[0] || pass ? S(320) : S(236);
     int bx = (W - bw) / 2, by = (H - bh) / 2;
     draw_rrect(s, bx, by, bw, bh, S(18), C_PANEL2);
     const char *title = "", *msg = "", *yes = "OK", *no = "Cancel  (Esc)";
@@ -1527,6 +1836,19 @@ static void draw_dialog(surface_t *s)
         no = "Start over";
         break;
     }
+    case DLG_WIFI_PASS:
+        title = "Wi-Fi password";
+        snprintf(m, sizeof m, "Password for â%sâ:", G.wifi_ssid);
+        msg = m;
+        yes = "Connect";
+        break;
+    case DLG_WIFI_FORGET:
+        title = "Forget this Wi-Fi network?";
+        snprintf(m, sizeof m, "â%sâ and its password are removed.", G.dialog_arg);
+        msg = m;
+        yes = "Forget";
+        danger = 1;
+        break;
     case DLG_HEAVY:
         title = "This video may stutter";
         snprintf(m, sizeof m, "%s", G.dialog_arg);
@@ -1535,7 +1857,7 @@ static void draw_dialog(surface_t *s)
         break;
     }
     text(s, 1, 28, bx + S(32), by + S(28), C_TEXT, title, bw - S(64));
-    if (code[0])
+    if (code[0] || pass)
         text(s, 0, 17, bx + S(32), by + S(82), C_DIM, msg, bw - S(64));
     else
         text_wrap(s, 0, 17, bx + S(32), by + S(82), C_DIM, msg, bw - S(64), 2, 0);
@@ -1548,6 +1870,30 @@ static void draw_dialog(surface_t *s)
             str_copy(spaced, sizeof spaced, code);
         text_center(s, 1, 56, bx + bw / 2, by + S(118), C_ACCENT, spaced, bw - S(40));
     }
+    if (pass) { /* the typed password (dots unless shown) */
+        int fx = bx + S(32), fy = by + S(118), fw = bw - S(64), fh = S(50);
+        draw_rrect(s, fx - 1, fy - 1, fw + 2, fh + 2, S(10) + 1, C_ACCENT);
+        draw_rrect(s, fx, fy, fw, fh, S(10), C_BG);
+        char shown[400];
+        size_t n = 0;
+        if (G.wifi_show)
+            str_copy(shown, sizeof shown, G.wifi_pass);
+        else {
+            for (const char *p = G.wifi_pass; *p && n + 3 < sizeof shown; p++)
+                if (((unsigned char)*p & 0xC0) != 0x80) {
+                    memcpy(shown + n, "â¢", 3); /* bullet */
+                    n += 3;
+                }
+            shown[n] = 0;
+        }
+        const char *vis = shown;
+        while (*vis && text_w(0, 20, vis) > fw - S(40))
+            vis++;
+        int tw = text(s, 0, 20, fx + S(16), fy + (fh - text_h(0, 20)) / 2, C_TEXT, vis, fw - S(32));
+        draw_rect(s, fx + S(18) + tw, fy + S(12), MAX(S(2), 1), fh - S(24), C_ACCENT);
+        const char *hint = G.wifi_show ? "Tab: hide the password" : "Tab: show the password";
+        text(s, 0, 14, fx, fy + fh + S(10), C_FAINT, hint, fw);
+    }
     int btw = S(200), bth = S(54), bty = by + bh - bth - S(28);
     int nx = bx + bw - S(32) - btw * 2 - S(16), yx = bx + bw - S(32) - btw;
     draw_rrect(s, nx, bty, btw, bth, S(12), C_ROW_SEL);
@@ -1555,7 +1901,13 @@ static void draw_dialog(surface_t *s)
     draw_rrect(s, yx, bty, btw, bth, S(12), danger ? C_DANGER : C_ACCENT);
     text_center(s, 1, 19, yx + btw / 2, bty + (bth - text_h(1, 19)) / 2, C_DARK, yes, btw);
     /* hit testing walks the list backwards: the catcher must come first */
+    hits_clear(HIT_DIALOG);
     hit_add(0, 0, W, H, A_NONE, 0, HIT_DIALOG); /* swallow clicks elsewhere */
+    if (pass) {
+        int fx = bx + S(32), fy = by + S(118), fh = S(50);
+        hit_add(fx, fy + fh + S(4), text_w(0, 14, "Tab: hide the password") + S(10), S(28), A_WIFI_SHOW, 0,
+                HIT_DIALOG);
+    }
     hit_add(nx, bty, btw, bth, A_DLG_NO, 0, HIT_DIALOG);
     hit_add(yx, bty, btw, bth, A_DLG_YES, 0, HIT_DIALOG);
 }

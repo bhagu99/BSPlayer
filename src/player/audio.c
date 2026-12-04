@@ -15,6 +15,7 @@
 #include "media.h"
 #include "util.h"
 #include "video.h"
+#include "yt.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -182,6 +183,7 @@ static snd_pcm_t *capture_open(const char *name, int *rate, char *err, size_t er
 
 typedef struct {
     AVFormatContext *fmt;
+    AVFormatContext *afmt; /* YouTube video: the sound is a separate stream (sidx is in afmt) */
     AVCodecContext *cc;
     SwrContext *swr;
     AVPacket *pkt;
@@ -203,6 +205,8 @@ typedef struct {
     AVCodecContext *scc; /* text subtitle decoder */
     AVRational atb, vtb, stb;
     double t0;           /* file start time: position 0 */
+    double at0;          /* start time of the sound stream (t0, or afmt's) */
+    int v_eof, a_eof;    /* two inputs: which one has ended */
     double apos;         /* media time at the end of the sound produced so far */
     double vmax;         /* end of the last picture packet */
     int resync;          /* align the next sound exactly to apos (after open/seek) */
@@ -235,6 +239,8 @@ static void dec_close(dec_t *D)
     avcodec_free_context(&D->cc);
     avcodec_free_context(&D->scc);
     avformat_close_input(&D->fmt);
+    avformat_close_input(&D->afmt);
+    D->v_eof = D->a_eof = 0;
     D->video = 0;
     D->sidx = D->vidx = D->subidx = -1;
     layout_uninit(&D->in_layout);
@@ -328,20 +334,83 @@ static int open_stream_decoder(AVFormatContext *fmt, int idx, AVCodecContext **o
     return 0;
 }
 
+static int dec_cancel(void);
+
+static int interrupt_cb(void *ud)
+{
+    (void)ud;
+    return dec_cancel();
+}
+
+/* opens a file or a stream URL; streams can be interrupted by a new command */
+static int open_input(AVFormatContext **fmt, const char *url, char *err, size_t errn)
+{
+    AVDictionary *opt = NULL;
+    *fmt = avformat_alloc_context();
+    if (!*fmt) {
+        snprintf(err, errn, "out of memory");
+        return -1;
+    }
+    if (str_starts_with(url, "http:")) {
+        (*fmt)->interrupt_callback.callback = interrupt_cb;
+        av_dict_set(&opt, "timeout", "30000000", 0); /* us */
+        av_dict_set(&opt, "reconnect", "1", 0);
+    }
+    int r = avformat_open_input(fmt, url, NULL, &opt);
+    av_dict_free(&opt);
+    if (r < 0) {
+        av_strerror(r, err, errn);
+        *fmt = NULL;
+        return -1;
+    }
+    return 0;
+}
+
 /* vo != NULL: a video file (tr receives its streams) */
 static int dec_open(dec_t *D, const char *path, open_info_t *oi, char *err, size_t errn, const video_opts_t *vo,
                     media_tracks_t *tr)
 {
     memset(oi, 0, sizeof *oi);
     D->sidx = D->vidx = D->subidx = -1;
-    int r = avformat_open_input(&D->fmt, path, NULL, NULL);
-    if (r < 0) {
-        av_strerror(r, err, errn);
-        D->fmt = NULL;
-        return -1;
+    D->v_eof = D->a_eof = 0;
+
+    /* YouTube: ask the helper for the stream(s) first (takes seconds) */
+    char ytid[16], ytitle[200] = "";
+    int ytvideo = 0, is_yt = yt_path_id(path, ytid, sizeof ytid, &ytvideo);
+    char *vurl = NULL, *aurl = NULL;
+    const char *src = path;
+    if (is_yt) {
+        vurl = xmalloc(4096);
+        aurl = xmalloc(4096);
+        int want_video = ytvideo && vo;
+        if (yt_resolve(ytid, want_video, vo && vo->maxh > 0 ? vo->maxh : 1080, vurl, aurl, 4096, ytitle,
+                       sizeof ytitle, err, errn, dec_cancel) < 0) {
+            free(vurl);
+            free(aurl);
+            return -1;
+        }
+        src = want_video ? vurl : aurl;
+        if (!*src) {
+            snprintf(err, errn, "no stream");
+            free(vurl);
+            free(aurl);
+            return -1;
+        }
     }
+    int r = open_input(&D->fmt, src, err, errn);
+    if (r == 0 && is_yt && vo && ytvideo && aurl[0] && strcmp(aurl, src) &&
+        open_input(&D->afmt, aurl, err, errn) < 0) {
+        LOG("audio: YouTube sound stream failed (%s), playing the picture only", err);
+        D->afmt = NULL;
+    }
+    free(vurl);
+    free(aurl);
+    if (r < 0)
+        return -1;
     if (avformat_find_stream_info(D->fmt, NULL) < 0)
         LOG("audio: no stream info for %s (continuing)", path);
+    if (D->afmt && avformat_find_stream_info(D->afmt, NULL) < 0)
+        LOG("audio: no stream info for the sound of %s (continuing)", path);
 
     tm_codec_t *codec = NULL;
     if (vo) {
@@ -353,12 +422,18 @@ static int dec_open(dec_t *D, const char *path, open_info_t *oi, char *err, size
         }
         memset(tr, 0, sizeof *tr);
         list_tracks(D->fmt, tr);
-        for (int k = 0; k < tr->n_audio; k++)
-            if (tr->audio_idx[k] == vo->astream)
-                D->sidx = vo->astream;
-        if (D->sidx < 0)
-            D->sidx = av_find_best_stream(D->fmt, AVMEDIA_TYPE_AUDIO, -1, D->vidx, NULL, 0);
-        if (D->sidx >= 0 && (r = open_stream_decoder(D->fmt, D->sidx, &D->cc)) < 0) {
+        AVFormatContext *afc = D->afmt ? D->afmt : D->fmt;
+        if (D->afmt) { /* one sound stream, no choice */
+            tr->n_audio = 0;
+            D->sidx = av_find_best_stream(D->afmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+        } else {
+            for (int k = 0; k < tr->n_audio; k++)
+                if (tr->audio_idx[k] == vo->astream)
+                    D->sidx = vo->astream;
+            if (D->sidx < 0)
+                D->sidx = av_find_best_stream(D->fmt, AVMEDIA_TYPE_AUDIO, -1, D->vidx, NULL, 0);
+        }
+        if (D->sidx >= 0 && (r = open_stream_decoder(afc, D->sidx, &D->cc)) < 0) {
             LOG("audio: cannot decode the sound of %s, playing the picture only", path);
             D->sidx = -1;
         }
@@ -382,10 +457,13 @@ static int dec_open(dec_t *D, const char *path, open_info_t *oi, char *err, size
         tr->height = vp->height;
         D->vtb = D->fmt->streams[D->vidx]->time_base;
         if (D->sidx >= 0)
-            D->atb = D->fmt->streams[D->sidx]->time_base;
+            D->atb = afc->streams[D->sidx]->time_base;
         if (D->subidx >= 0)
             D->stb = D->fmt->streams[D->subidx]->time_base;
         D->t0 = D->fmt->start_time != AV_NOPTS_VALUE ? D->fmt->start_time / (double)AV_TIME_BASE : 0;
+        D->at0 = D->t0;
+        if (D->afmt && D->afmt->start_time != AV_NOPTS_VALUE)
+            D->at0 = D->afmt->start_time / (double)AV_TIME_BASE;
         D->apos = D->vmax = 0;
         D->resync = 1;
         if (D->cc)
@@ -409,8 +487,12 @@ static int dec_open(dec_t *D, const char *path, open_info_t *oi, char *err, size
         }
     }
     for (unsigned i = 0; i < D->fmt->nb_streams; i++)
-        if ((int)i != D->sidx && (int)i != D->vidx && (int)i != D->subidx)
+        if ((D->afmt || (int)i != D->sidx) && (int)i != D->vidx && (int)i != D->subidx)
             D->fmt->streams[i]->discard = AVDISCARD_ALL;
+    if (D->afmt)
+        for (unsigned i = 0; i < D->afmt->nb_streams; i++)
+            if ((int)i != D->sidx)
+                D->afmt->streams[i]->discard = AVDISCARD_ALL;
 
     /* a video without sound still runs the sound clock (on silence) */
     D->out_rate = D->cc ? pick_out_rate(D->cc->sample_rate > 0 ? D->cc->sample_rate : 44100) : 48000;
@@ -426,7 +508,14 @@ static int dec_open(dec_t *D, const char *path, open_info_t *oi, char *err, size
         oi->channels = codec_channels(D->cc);
         oi->bitrate = (int)(D->fmt->bit_rate > 0 ? D->fmt->bit_rate : D->cc->bit_rate);
     }
-    if (!D->video && media_load_art(D->fmt, path, ART_MAX_DIM, &oi->art, &oi->art_w, &oi->art_h) < 0)
+    if (is_yt) { /* the title from YouTube; the thumbnail as cover */
+        if (!oi->tags.title[0])
+            str_copy(oi->tags.title, sizeof oi->tags.title, ytitle);
+        char tb[256];
+        const char *thumb = D->video ? NULL : yt_thumb(ytid, tb, sizeof tb);
+        if (!thumb || media_load_image_file(thumb, ART_MAX_DIM, &oi->art, &oi->art_w, &oi->art_h) < 0)
+            oi->art = NULL;
+    } else if (!D->video && media_load_art(D->fmt, path, ART_MAX_DIM, &oi->art, &oi->art_w, &oi->art_h) < 0)
         oi->art = NULL;
     return 0;
 fail:
@@ -567,7 +656,7 @@ static void pad_to(dec_t *D, double t)
 static int video_audio_frame(dec_t *D, AVFrame *f)
 {
     int64_t ts = f->best_effort_timestamp;
-    double t = ts != AV_NOPTS_VALUE ? ts * av_q2d(D->atb) - D->t0 : D->apos;
+    double t = ts != AV_NOPTS_VALUE ? ts * av_q2d(D->atb) - D->at0 : D->apos;
     int before = D->nout;
     if (dec_convert(D, f) < 0)
         return -1;
@@ -631,22 +720,33 @@ static int dec_step_video(dec_t *D, char *err, size_t errn)
         return DEC_EOF;
     int r;
     if (!D->flushing) {
-        r = av_read_frame(D->fmt, D->pkt);
+        /* two inputs (YouTube): read the sound while it is behind the picture */
+        int from_audio = D->afmt && !D->a_eof && (D->v_eof || D->apos <= D->vmax);
+        AVFormatContext *src = from_audio ? D->afmt : D->fmt;
+        r = av_read_frame(src, D->pkt);
         if (r < 0) {
             if (r == AVERROR(EAGAIN))
                 return 0;
-            int ioerr = D->fmt->pb && D->fmt->pb->error && D->fmt->pb->error != AVERROR_EOF;
+            int ioerr = src->pb && src->pb->error && src->pb->error != AVERROR_EOF;
             if (ioerr) {
-                av_strerror(D->fmt->pb->error, err, errn);
+                av_strerror(src->pb->error, err, errn);
                 return DEC_ERR;
             }
-            if (D->cc)
-                avcodec_send_packet(D->cc, NULL);
-            D->flushing = 1;
-            video_set_eof(D->gen);
+            if (from_audio) {
+                if (D->cc)
+                    avcodec_send_packet(D->cc, NULL);
+                D->a_eof = 1;
+            } else {
+                D->v_eof = 1;
+                video_set_eof(D->gen);
+                if (!D->afmt && D->cc)
+                    avcodec_send_packet(D->cc, NULL);
+            }
+            if (D->v_eof && (!D->afmt || D->a_eof))
+                D->flushing = 1;
         } else {
             AVPacket *p = D->pkt;
-            if (p->stream_index == D->vidx) {
+            if (!from_audio && p->stream_index == D->vidx) {
                 int64_t ts = p->pts != AV_NOPTS_VALUE ? p->pts : p->dts;
                 video_feed(p, D->gen);
                 if (ts != AV_NOPTS_VALUE) {
@@ -655,18 +755,18 @@ static int dec_step_video(dec_t *D, char *err, size_t errn)
                         D->vmax = end;
                 }
                 /* keep the clock running where there is no sound */
-                if (!D->cc)
+                if (!D->cc || (D->afmt && D->a_eof))
                     pad_to(D, D->vmax);
-                else if (D->vmax - D->apos > AUDIO_GAP_MAX)
+                else if (!D->afmt && D->vmax - D->apos > AUDIO_GAP_MAX)
                     pad_to(D, D->vmax - AUDIO_GAP_MAX);
-            } else if (p->stream_index == D->sidx && D->cc) {
+            } else if ((from_audio || !D->afmt) && p->stream_index == D->sidx && D->cc) {
                 r = avcodec_send_packet(D->cc, p);
                 if (r < 0 && r != AVERROR(EAGAIN) && ++D->errors > 200) {
                     snprintf(err, errn, "too many decoding errors");
                     av_packet_unref(p);
                     return DEC_ERR;
                 }
-            } else if (p->stream_index == D->subidx && D->scc) {
+            } else if (!from_audio && p->stream_index == D->subidx && D->scc) {
                 sub_decode(D, p);
             }
             av_packet_unref(p);
@@ -684,7 +784,7 @@ static int dec_step_video(dec_t *D, char *err, size_t errn)
             }
         }
     }
-    if (r == AVERROR_EOF || (D->flushing && r != AVERROR(EAGAIN))) {
+    if (D->flushing && r != AVERROR(EAGAIN)) { /* the sound decoder is drained */
         int before = D->nout;
         dec_drain_resampler(D);
         D->apos += (double)(D->nout - before) / D->out_rate;
@@ -701,6 +801,12 @@ static void dec_seek_video(dec_t *D, double pos)
     int64_t ts = (int64_t)((pos + D->t0) * AV_TIME_BASE);
     if (avformat_seek_file(D->fmt, -1, INT64_MIN, ts, ts, 0) < 0)
         av_seek_frame(D->fmt, -1, ts, AVSEEK_FLAG_BACKWARD);
+    if (D->afmt) {
+        int64_t ats = (int64_t)((pos + D->at0) * AV_TIME_BASE);
+        if (avformat_seek_file(D->afmt, -1, INT64_MIN, ats, ats, 0) < 0)
+            av_seek_frame(D->afmt, -1, ats, AVSEEK_FLAG_BACKWARD);
+    }
+    D->v_eof = D->a_eof = 0;
     if (D->cc)
         avcodec_flush_buffers(D->cc);
     if (D->scc)
@@ -783,6 +889,13 @@ static struct {
     .gain_f = 1.0f,
     .rate = 44100,
 };
+
+/* a newer command waits: a slow open (YouTube) is given up */
+static int dec_cancel(void)
+{
+    int c = __atomic_load_n(&A.cmd, __ATOMIC_RELAXED);
+    return c == CMD_PLAY || c == CMD_STOP || c == CMD_CAPTURE || A.quit;
+}
 
 static void notify(unsigned ev) /* locked */
 {

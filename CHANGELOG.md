@@ -3,6 +3,41 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.7.0 - 2026-12-05
+
+**YouTube and YouTube Music.** BSPlayer can now search and play YouTube, over
+a network cable or Wi-Fi.
+
+### Added
+- **YouTube** view (key 4): search with a USB keyboard, a grid of results with
+  thumbnails, and videos play fullscreen in the same player as your own videos
+  (seeking, resume where you stopped, Bluetooth audio delay). A adds just the
+  sound of a video to the music queue.
+- **YouTube Music** view (key 5): search songs and artists. Enter plays the song
+  and queues the other results after it; A adds a song to the queue. The queue,
+  playlists, shuffle, repeat, the equalizer and Bluetooth speakers work as for
+  your own music.
+- **Network** view: Ethernet status, and Wi-Fi networks to join with a password
+  (saved on the card). Raspberry Pi 3B: built-in Ethernet and Wi-Fi. Orange Pi
+  5 Plus: both Ethernet ports, and USB Wi-Fi adapters. USB Ethernet adapters
+  and common USB Wi-Fi adapters (Realtek, MediaTek, Ralink) work on both.
+- Settings: **YouTube video quality** (automatic: 720p on the Pi 3B, 1080p on
+  the Orange Pi) and **Update YouTube support** (downloads the newest yt-dlp
+  when YouTube changes its site).
+- The time is set from the internet.
+
+### Changed
+- The view keys: 4 = YouTube, 5 = YouTube Music, 6 = Folders, 7 = Queue,
+  8 = Playlists, 9 = Devices. Bluetooth, Network, Equalizer and Themes are in
+  the menu (Tab steps through all views).
+- The images are larger (Python 3.11, QuickJS and yt-dlp for YouTube, Wi-Fi
+  firmware).
+
+### How it works
+A small helper (`ythelper.py`, Python) uses yt-dlp to search YouTube and find
+the streams, and passes them to the player over a local connection. Nothing on
+the player can be reached from the network.
+
 ## 1.6.2 - 2026-12-05
 
 ### Fixed

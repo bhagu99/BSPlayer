@@ -1,1 +1,2 @@
 source "$BR2_EXTERNAL_TINYMUSICOS_PATH/package/tinymusic/Config.in"
+source "$BR2_EXTERNAL_TINYMUSICOS_PATH/package/yt-dlp/Config.in"

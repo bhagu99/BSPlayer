@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""BSPlayer YouTube helper.
+
+Started by the player (src/player/yt.c) and kept running, so yt-dlp is
+imported once (Python start-up alone takes seconds on a Raspberry Pi 3).
+
+Protocol: one request per line on stdin, replies on stdout. Fields are
+separated by tabs; tabs and newlines inside values are replaced by spaces.
+
+  -> search  REQ KIND QUERY        KIND: video | music
+  <- item    REQ ID TITLE CHANNEL DURATION_S
+  <- end     REQ ok | error MESSAGE
+  <- thumb   ID FILE               (later: thumbnail downloaded)
+
+  -> resolve REQ ID MODE MAXH      MODE: audio | video
+  <- url     REQ VIDEO_URL|- AUDIO_URL|- TITLE CHANNEL DURATION_S
+  <- end     REQ error MESSAGE     (only on failure)
+
+  -> update  REQ                   download the newest yt-dlp to /data
+  <- end     REQ ok VERSION | error MESSAGE
+
+  <- ready   PORT YTDLP_VERSION    (once, at start-up)
+
+The stream URLs handed to the player point at a small HTTP server in this
+process (127.0.0.1). It fetches the real stream from YouTube in pieces (a
+whole-file request gets throttled) and supports seeking (Range requests),
+so FFmpeg only needs plain HTTP.
+"""
+
+import os
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+DATA_YTDLP = '/data/tinymusic/yt-dlp'           # updated copy (Settings)
+SYSTEM_YTDLP = '/usr/lib/tinymusic/yt-dlp'      # copy in the image
+THUMB_DIR = '/tmp/tinymusic-yt/thumbs'
+CACHE_DIR = '/tmp/tinymusic-yt/cache'
+CHUNK = 4 * 1024 * 1024                         # bytes per request to YouTube
+SEARCH_N = 30
+UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
+
+
+def _version_of(path):
+    """version string of a yt-dlp zipapp, '' if unreadable"""
+    try:
+        import zipfile
+        with zipfile.ZipFile(path) as z:
+            src = z.read('yt_dlp/version.py').decode('utf-8', 'replace')
+        for line in src.splitlines():
+            if line.startswith('__version__'):
+                return line.split('=', 1)[1].strip().strip('\'"')
+    except Exception:
+        pass
+    return ''
+
+
+def _pick_ytdlp():
+    """the newer of the image's yt-dlp and the updated one on /data"""
+    best, best_v = None, ''
+    for p in (os.environ.get('BSP_YTDLP', ''), DATA_YTDLP, SYSTEM_YTDLP):
+        if p and os.path.isfile(p):
+            v = _version_of(p)
+            if v and v > best_v:
+                best, best_v = p, v
+    return best
+
+
+_path = _pick_ytdlp()
+if _path:
+    sys.path.insert(0, _path)
+try:
+    import yt_dlp
+    from yt_dlp.version import __version__ as YTDLP_VERSION
+except Exception as e:  # no usable yt-dlp: still answer, with errors
+    yt_dlp = None
+    YTDLP_VERSION = 'missing (%s)' % e
+
+_out_lock = threading.Lock()
+
+
+def clean(v):
+    s = '' if v is None else str(v)
+    return s.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
+
+
+def send(*fields):
+    line = '\t'.join(clean(f) for f in fields) + '\n'
+    with _out_lock:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+
+def log(msg):
+    sys.stderr.write('ythelper: %s\n' % msg)
+    sys.stderr.flush()
+
+
+def wait_for_clock():
+    """HTTPS needs the right time: the Pi has no clock, wait for NTP"""
+    for _ in range(40):
+        if time.time() > 1735689600:   # 2025-01-01
+            return
+        time.sleep(0.5)
+    raise RuntimeError('the clock is not set yet (no time from the internet)')
+
+
+def ydl_params(**extra):
+    p = {
+        'quiet': True,
+        'no_warnings': True,
+        'noprogress': True,
+        'skip_download': True,
+        'noplaylist': True,
+        'cachedir': CACHE_DIR,
+        'socket_timeout': 20,
+        'logger': _Quiet(),
+    }
+    rt = os.environ.get('BSP_JS_RUNTIME', 'quickjs')
+    if rt:
+        p['js_runtimes'] = {rt: {}}
+    p.update(extra)
+    return p
+
+
+class _Quiet:
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        log('yt-dlp: ' + msg)
+
+    def error(self, msg):
+        log('yt-dlp: ' + msg)
+
+
+def friendly(e):
+    s = str(e)
+    for prefix in ('ERROR: ', '[youtube] '):
+        if s.startswith(prefix):
+            s = s[len(prefix):]
+    low = s.lower()
+    if 'name or service not known' in low or 'temporary failure in name resolution' in low \
+            or 'network is unreachable' in low or 'no address associated' in low:
+        return 'no internet connection'
+    if 'certificate' in low:
+        return 'secure connection failed (is the clock right?)'
+    if 'sign in to confirm your age' in low or 'age-restricted' in low:
+        return 'this video is age-restricted'
+    if 'private video' in low:
+        return 'this video is private'
+    if 'video unavailable' in low:
+        return 'this video is not available'
+    return s[:200]
+
+
+# ------------------------------------------------------------------ thumbnails
+
+_thumb_pool = ThreadPoolExecutor(max_workers=4)
+
+
+def fetch_thumb(vid, url):
+    os.makedirs(THUMB_DIR, exist_ok=True)
+    path = os.path.join(THUMB_DIR, vid + '.jpg')
+    if not os.path.exists(path):
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': UA})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = r.read(2 * 1024 * 1024)
+            tmp = path + '.tmp'
+            with open(tmp, 'wb') as f:
+                f.write(data)
+            os.replace(tmp, path)
+        except Exception as e:
+            log('thumbnail %s: %s' % (vid, e))
+            return
+    send('thumb', vid, path)
+
+
+def thumb_url(entry):
+    vid = entry.get('id')
+    # medium quality 320x180 (always 16:9): enough for a grid cell
+    if vid:
+        return 'https://i.ytimg.com/vi/%s/mqdefault.jpg' % vid
+    return None
+
+
+# ------------------------------------------------------------------ requests
+
+def do_search(req, kind, query):
+    if yt_dlp is None:
+        raise RuntimeError('yt-dlp is not installed')
+    wait_for_clock()
+    if kind == 'music':
+        url = 'https://music.youtube.com/search?q=%s#songs' % urllib.parse.quote_plus(query)
+    else:
+        url = 'ytsearch%d:%s' % (SEARCH_N, query)
+    with yt_dlp.YoutubeDL(ydl_params(extract_flat='in_playlist', playlistend=SEARCH_N)) as ydl:
+        info = ydl.extract_info(url, download=False)
+    seen = set()
+    thumbs = []
+    for e in (info or {}).get('entries') or []:
+        if not e:
+            continue
+        vid = e.get('id')
+        if not vid or vid in seen or len(vid) != 11:   # videos only (no channels/playlists)
+            continue
+        seen.add(vid)
+        channel = e.get('channel') or e.get('uploader') or ''
+        artists = e.get('artists')
+        if kind == 'music' and artists:
+            channel = ', '.join(a for a in artists if a)
+        dur = e.get('duration')
+        send('item', req, vid, e.get('title') or vid, channel, int(dur) if dur else 0)
+        u = thumb_url(e)
+        if u:
+            thumbs.append((vid, u))
+    send('end', req, 'ok')
+    for vid, u in thumbs:
+        _thumb_pool.submit(fetch_thumb, vid, u)
+
+
+def do_resolve(req, vid, mode, maxh):
+    if yt_dlp is None:
+        raise RuntimeError('yt-dlp is not installed')
+    wait_for_clock()
+    try:
+        h = max(144, int(maxh))
+    except ValueError:
+        h = 720
+    if mode == 'audio':
+        fmt = 'bestaudio[ext=m4a]/bestaudio[acodec=opus]/bestaudio/best'
+    else:
+        # H.264 (the Raspberry Pi decodes it in hardware) + AAC sound
+        fmt = ('bestvideo[vcodec^=avc1][height<=%d][fps<=30]+bestaudio[ext=m4a]/'
+               'bestvideo[vcodec^=avc1][height<=%d]+bestaudio[ext=m4a]/'
+               'bestvideo[height<=%d]+bestaudio/best[height<=%d]/best' % (h, h, h, h))
+    url = 'https://www.youtube.com/watch?v=' + vid
+    with yt_dlp.YoutubeDL(ydl_params(format=fmt)) as ydl:
+        info = ydl.extract_info(url, download=False)
+    fmts = info.get('requested_formats') or [info]
+    vurl = aurl = '-'
+    for f in fmts:
+        has_v = f.get('vcodec') not in (None, 'none')
+        has_a = f.get('acodec') not in (None, 'none')
+        u = PROXY.register(f.get('url'), f.get('http_headers') or info.get('http_headers') or {},
+                           f.get('filesize'))
+        if mode == 'audio':
+            aurl = u
+            break
+        if has_v and vurl == '-':
+            vurl = u
+        elif has_a and aurl == '-':
+            aurl = u
+    if mode == 'video' and vurl == '-':
+        raise RuntimeError('no playable picture format')
+    if mode == 'audio' and aurl == '-':
+        raise RuntimeError('no playable sound format')
+    dur = info.get('duration')
+    channel = info.get('artist') or info.get('channel') or info.get('uploader') or ''
+    send('url', req, vurl, aurl, info.get('track') or info.get('title') or vid, channel,
+         int(dur) if dur else 0)
+
+
+def do_update(req):
+    wait_for_clock()
+    api = 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest'
+    import json
+    r = urllib.request.Request(api, headers={'User-Agent': 'bsplayer', 'Accept': 'application/vnd.github+json'})
+    with urllib.request.urlopen(r, timeout=30) as f:
+        rel = json.load(f)
+    tag = rel.get('tag_name', '')
+    url = None
+    sums = None
+    for a in rel.get('assets', []):
+        if a.get('name') == 'yt-dlp':
+            url = a.get('browser_download_url')
+        elif a.get('name') == 'SHA2-256SUMS':
+            sums = a.get('browser_download_url')
+    if not url or not sums:
+        raise RuntimeError('release %s has no yt-dlp file' % tag)
+    if tag <= YTDLP_VERSION:
+        send('end', req, 'ok', '%s (already the newest)' % YTDLP_VERSION)
+        return
+    with urllib.request.urlopen(urllib.request.Request(sums, headers={'User-Agent': 'bsplayer'}), timeout=30) as f:
+        want = None
+        for line in f.read().decode('utf-8', 'replace').splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1].lstrip('*') == 'yt-dlp':
+                want = parts[0].lower()
+    if not want:
+        raise RuntimeError('no checksum for yt-dlp')
+    with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'bsplayer'}), timeout=120) as f:
+        data = f.read(64 * 1024 * 1024)
+    import hashlib
+    if hashlib.sha256(data).hexdigest() != want:
+        raise RuntimeError('download damaged (checksum mismatch)')
+    os.makedirs(os.path.dirname(DATA_YTDLP), exist_ok=True)
+    tmp = DATA_YTDLP + '.tmp'
+    with open(tmp, 'wb') as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, DATA_YTDLP)
+    send('end', req, 'ok', '%s (active after a restart)' % tag)
+
+
+_pool = ThreadPoolExecutor(max_workers=4)
+
+
+def run(req, fn, *args):
+    try:
+        fn(req, *args)
+    except Exception as e:
+        log('%s failed: %s' % (fn.__name__, e))
+        send('end', req, 'error', friendly(e))
+
+
+# ------------------------------------------------------------------ stream proxy
+
+class Proxy:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.streams = {}
+        self.n = 0
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def register(self, url, headers, size):
+        if not url:
+            return '-'
+        with self.lock:
+            self.n += 1
+            tok = 's%d' % self.n
+            h = dict(headers)
+            h.setdefault('User-Agent', UA)
+            self.streams[tok] = {'url': url, 'headers': h, 'size': size or 0}
+            if len(self.streams) > 64:      # forget the oldest
+                for k in sorted(self.streams, key=lambda k: int(k[1:]))[:len(self.streams) - 64]:
+                    del self.streams[k]
+        return 'http://127.0.0.1:%d/%s' % (self.port, tok)
+
+    def get(self, tok):
+        with self.lock:
+            return self.streams.get(tok)
+
+
+def _upstream(s, start, end):
+    h = dict(s['headers'])
+    h['Range'] = 'bytes=%d-%d' % (start, end)
+    return urllib.request.urlopen(urllib.request.Request(s['url'], headers=h), timeout=30)
+
+
+def _size_of(s):
+    if s['size']:
+        return s['size']
+    with _upstream(s, 0, 0) as r:
+        cr = r.headers.get('Content-Range', '')
+    if '/' in cr and cr.rsplit('/', 1)[1].isdigit():
+        s['size'] = int(cr.rsplit('/', 1)[1])
+    return s['size']
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _head(self, send_body):
+        s = PROXY.get(self.path.lstrip('/'))
+        if not s:
+            self.send_error(404)
+            return
+        try:
+            size = _size_of(s)
+        except Exception as e:
+            log('stream size: %s' % e)
+            self.send_error(502)
+            return
+        if not size:
+            self.send_error(502)
+            return
+        start, end = 0, size - 1
+        rng = self.headers.get('Range', '')
+        partial = rng.startswith('bytes=')
+        if partial:
+            a, _, b = rng[6:].split(',')[0].partition('-')
+            try:
+                if a:
+                    start = int(a)
+                    if b:
+                        end = min(int(b), size - 1)
+                elif b:
+                    start = max(0, size - int(b))
+            except ValueError:
+                partial = False
+        if start >= size:
+            self.send_response(416)
+            self.send_header('Content-Range', 'bytes */%d' % size)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        self.send_response(206 if partial else 200)
+        self.send_header('Content-Type', 'application/octet-stream')
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Content-Length', str(end - start + 1))
+        if partial:
+            self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, size))
+        self.end_headers()
+        if not send_body:
+            return
+        pos = start
+        try:
+            while pos <= end:
+                last = min(end, pos + CHUNK - 1)
+                for attempt in range(3):
+                    try:
+                        with _upstream(s, pos, last) as r:
+                            while pos <= last:
+                                buf = r.read(min(65536, last - pos + 1))
+                                if not buf:
+                                    break
+                                self.wfile.write(buf)
+                                pos += len(buf)
+                        if pos > last:
+                            break
+                    except (BrokenPipeError, ConnectionResetError):
+                        raise
+                    except Exception as e:
+                        log('stream read at %d: %s' % (pos, e))
+                        if attempt == 2:
+                            raise
+                        time.sleep(1)
+        except (BrokenPipeError, ConnectionResetError):
+            pass   # the player seeked or stopped
+        except Exception:
+            self.close_connection = True
+
+    def do_GET(self):
+        self._head(True)
+
+    def do_HEAD(self):
+        self._head(False)
+
+
+PROXY = None
+
+
+def main():
+    global PROXY
+    os.makedirs(THUMB_DIR, exist_ok=True)
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    PROXY = Proxy()
+    send('ready', PROXY.port, YTDLP_VERSION)
+    log('yt-dlp %s from %s, proxy on port %d' % (YTDLP_VERSION, _path, PROXY.port))
+    for line in sys.stdin:
+        f = line.rstrip('\n').split('\t')
+        cmd, req = f[0], (f[1] if len(f) > 1 else '0')
+        if cmd == 'search' and len(f) >= 4:
+            _pool.submit(run, req, do_search, f[2], f[3])
+        elif cmd == 'resolve' and len(f) >= 5:
+            _pool.submit(run, req, do_resolve, f[2], f[3], f[4])
+        elif cmd == 'update':
+            _pool.submit(run, req, do_update)
+        elif cmd == 'quit':
+            break
+        else:
+            send('end', req, 'error', 'unknown request')
+
+
+if __name__ == '__main__':
+    main()

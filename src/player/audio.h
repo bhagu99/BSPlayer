@@ -29,6 +29,7 @@ typedef struct {
     int astream; /* audio stream index, -1 = the best one */
     int sstream; /* text subtitle stream index, -1 = none, -2 = the default one */
     int hw;      /* hardware decoding allowed */
+    int maxh;    /* YouTube: highest picture to ask for (0 = 1080) */
 } video_opts_t;
 
 #define TRACKS_MAX 8

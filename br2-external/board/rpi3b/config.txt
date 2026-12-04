@@ -30,8 +30,7 @@ audio_pwm_mode=2
 # The maintenance serial console moves to the mini UART (ttyS0, GPIO14/15).
 dtparam=krnbt=on
 enable_uart=1
-# Wi-Fi is not used by this offline appliance
-dtoverlay=disable-wifi
+# Wi-Fi: on-board BCM43438 (Network view in the player)
 
 # ---------------------------------------------------------------------------
 # Touch screens: uncomment the line for your screen (remove the leading #)

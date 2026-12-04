@@ -89,6 +89,19 @@ hexdump_() { # FILE: hex bytes, 16 per line
 	run dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
 	run ls -la /data/bluetooth
 
+	echo; echo "=================== network / YouTube ==================="
+	run ip addr
+	run ip route
+	show /tmp/resolv.conf
+	for w in /run/wpa_supplicant/*; do
+		[ -S "$w" ] && run wpa_cli -p /run/wpa_supplicant -i "${w##*/}" status
+	done
+	# the Wi-Fi passwords are not part of the report
+	[ -f /data/tinymusic/wpa_supplicant.conf ] &&
+		echo "saved Wi-Fi networks: $(grep -c 'ssid=' /data/tinymusic/wpa_supplicant.conf)"
+	run ls -la /data/tinymusic/yt-dlp /usr/lib/tinymusic/yt-dlp
+	show /tmp/log/ythelper.log
+
 	echo; echo "=================== display / audio ==================="
 	run ls -l /dev/dri /dev/snd
 	show /proc/asound/cards /sys/class/graphics/fb0/name /sys/class/graphics/fb1/name

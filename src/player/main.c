@@ -6,6 +6,7 @@
 #include "app.h"
 #include "input.h"
 #include "media.h"
+#include "net.h"
 #include "util.h"
 #include "video.h"
 #include "videopos.h"
@@ -71,8 +72,16 @@ int cur_qi(void)
     return (G.opos >= 0 && G.opos < G.qn) ? G.order[G.opos] : -1;
 }
 
+static int is_yt(const char *p)
+{
+    return yt_path_id(p, NULL, 0, NULL);
+}
+
+/* the file is on connected storage (YouTube items: always "present") */
 static int path_on_volume(const char *p)
 {
+    if (is_yt(p))
+        return 1;
     int on = 0;
     lib_lock();
     for (int i = 0; i < MAX_VOLUMES; i++)
@@ -99,6 +108,14 @@ int list_count(int v)
         return n;
     }
     case V_BT: return G.bt_n;
+    case V_NETWORK: return NET.naps;
+    case V_YOUTUBE:
+    case V_YTMUSIC: {
+        yt_lock();
+        int n = YT.res[v == V_YOUTUBE ? YT_VIDEO : YT_MUSIC].n;
+        yt_unlock();
+        return n;
+    }
     case V_SETTINGS: return G.nouts + SET_FIXED_COUNT;
     }
     return 0;
@@ -775,7 +792,7 @@ static int m3u_load(const char *file, int append)
         for (char *c = p; *c; c++)
             if (*c == '\\')
                 *c = '/';
-        char *full = p[0] == '/' ? xstrdup(p) : xasprintf("%s/%s", dir, p);
+        char *full = p[0] == '/' || is_yt(p) ? xstrdup(p) : xasprintf("%s/%s", dir, p);
         char *artist = NULL;
         const char *t = title;
         char *sep = strstr(title, " - ");
@@ -1016,6 +1033,31 @@ static void video_save_pos(void)
     vpos_mark();
 }
 
+/* highest YouTube picture: the setting, else what the board plays smoothly */
+static int yt_quality(void)
+{
+    if (G.set.yt_maxh > 0)
+        return G.set.yt_maxh;
+    if (!strcmp(board, "opi5plus") || !board[0])
+        return 1080;
+    return G.set.v_hw && video_hw_h264_available() ? 720 : 480;
+}
+
+/* a YouTube search result (title etc.) for an id, 0 = not found */
+static int yt_find(const char *id, yt_item_t *out)
+{
+    int found = 0;
+    yt_lock();
+    for (int k = 0; k < YT_KINDS && !found; k++)
+        for (int i = 0; i < YT.res[k].n && !found; i++)
+            if (!strcmp(YT.res[k].v[i].id, id)) {
+                *out = YT.res[k].v[i];
+                found = 1;
+            }
+    yt_unlock();
+    return found;
+}
+
 static void video_start(const char *path, double pos)
 {
     vplay_t *v = &G.vp;
@@ -1042,7 +1084,14 @@ static void video_start(const char *path, double pos)
     if (vi >= 0)
         t = G.vidv[vi];
     str_copy(v->path, sizeof v->path, path);
-    if (t && t->title)
+    char ytid[16];
+    yt_item_t yi;
+    int from_yt = yt_path_id(path, ytid, sizeof ytid, NULL);
+    if (from_yt && yt_find(ytid, &yi))
+        str_copy(v->title, sizeof v->title, yi.title);
+    else if (from_yt)
+        str_copy(v->title, sizeof v->title, "YouTube");
+    else if (t && t->title)
         str_copy(v->title, sizeof v->title, t->title);
     else {
         char *tt = title_from_filename(path);
@@ -1055,7 +1104,8 @@ static void video_start(const char *path, double pos)
     v->sheet = 0;
     v->sheet_sel = 0;
     v->bubble[0] = 0;
-    v->dur = t ? t->duration : 0;
+    v->dur = t ? t->duration : from_yt && yt_find(ytid, &yi) ? yi.dur : 0;
+    v->from_view = from_yt ? V_YOUTUBE : V_VIDEOS;
     v->fit = CLAMP(G.set.v_fit, 0, VFIT_COUNT - 1);
     v->delay_ms = G.set.v_delay_ms;
     v->astream = -1;
@@ -1066,7 +1116,7 @@ static void video_start(const char *path, double pos)
     /* subtitles: Off, the .srt files next to the video, then the file's own */
     sub_clear();
     char paths[8][1024], labels[8][48];
-    int nf = sub_find_files(path, paths, labels, 8);
+    int nf = from_yt ? 0 : sub_find_files(path, paths, labels, 8);
     v->nsubch = 1;
     str_copy(v->subch_label[0], sizeof v->subch_label[0], "Off");
     v->subch_src[0] = v->subch_stream[0] = -1;
@@ -1092,7 +1142,7 @@ static void video_start(const char *path, double pos)
     video_set_screen(sw, sh, v->fit);
     video_set_planes(1); /* the display scales the picture, where it can */
     video_apply_delay();
-    video_opts_t o = { -1, v->sstream, G.set.v_hw };
+    video_opts_t o = { -1, v->sstream, G.set.v_hw, yt_quality() };
     audio_play_video(path, pos, 0, &o);
     audio_get_status(&G.as);
     lib_pause_thumbs(1);
@@ -1148,7 +1198,7 @@ static void video_exit(void)
     audio_stop();
     sub_clear();
     lib_pause_thumbs(0);
-    if (v->had_music && path_on_volume(v->music_path) && access(v->music_path, R_OK) == 0) {
+    if (v->had_music && (is_yt(v->music_path) || (path_on_volume(v->music_path) && access(v->music_path, R_OK) == 0))) {
         audio_play(v->music_path, v->music_pos, 1);
         reset_art();
     }
@@ -1156,6 +1206,11 @@ static void video_exit(void)
     if (G.data_ok && G.vpos_due) {
         vpos_save();
         G.vpos_due = 0;
+    }
+    if (v->from_view == V_YOUTUBE) {
+        G.view = V_YOUTUBE;
+        G.dirty |= DIRTY_FULL;
+        return;
     }
     vfilter_rebuild();
     for (int k = 0; k < G.vfn; k++) /* keep the video just watched selected */
@@ -1261,7 +1316,7 @@ static void video_restart(void)
     audio_get_status(&G.as);
     int paused = G.as.state == AS_PAUSED;
     double pos = G.as.pos;
-    video_opts_t o = { v->astream, v->sstream, G.set.v_hw };
+    video_opts_t o = { v->astream, v->sstream, G.set.v_hw, yt_quality() };
     audio_play_video(v->path, pos, paused, &o);
 }
 
@@ -1610,8 +1665,11 @@ static void handle_video_audio(unsigned ev)
     if ((ev & AEV_TRACK_END) && G.as.state == AS_STOPPED)
         video_ended();
     if (ev & AEV_ERROR) {
-        char msg[200];
-        snprintf(msg, sizeof msg, "Cannot play %s (%s)", path_basename(G.vp.path), G.as.error);
+        char msg[400];
+        if (is_yt(G.vp.path))
+            snprintf(msg, sizeof msg, "Cannot play this video: %s", G.as.error);
+        else
+            snprintf(msg, sizeof msg, "Cannot play %s (%s)", path_basename(G.vp.path), G.as.error);
         video_exit();
         toast("%s", msg);
     }
@@ -1670,7 +1728,15 @@ static void handle_audio(void)
     if (ev & AEV_ERROR) {
         const char *base = path_basename(G.as.path);
         G.fail_count++;
-        if (!path_on_volume(G.as.path)) {
+        if (is_yt(G.as.path)) {
+            if (G.fail_count < MIN(G.qn, 3)) {
+                toast("YouTube: %s â skipping", G.as.error);
+                next_track(NEXT_SKIP);
+            } else {
+                toast("YouTube: %s", G.as.error);
+                G.fail_count = 0;
+            }
+        } else if (!path_on_volume(G.as.path)) {
             toast("Storage removed");
         } else if (G.fail_count < MIN(G.qn, 10)) {
             toast("Skipping unplayable file: %s", base);
@@ -1911,6 +1977,8 @@ static void open_dialog(int d, const char *arg)
 static void dialog_cancel(void)
 {
     int d = G.dialog;
+    if (d == DLG_WIFI_PASS)
+        memset(G.wifi_pass, 0, sizeof G.wifi_pass);
     if (d == DLG_BT_PAIR)
         bt_prompt_answer(BT.prompt.kind == BT_PROMPT_SHOW); /* Hide keeps a shown code valid */
     G.dialog = DLG_NONE;
@@ -1959,6 +2027,22 @@ static void dialog_confirm(void)
         free(p);
         break;
     }
+    case DLG_WIFI_PASS:
+        if (strlen(G.wifi_pass) < 8 && !G.wifi_sae) {
+            G.dialog = DLG_WIFI_PASS; /* stays open */
+            toast("Wi-Fi passwords have at least 8 characters");
+            break;
+        }
+        if (net_connect(G.wifi_ssid, G.wifi_pass, G.wifi_sae) == 0)
+            toast("Connecting to %sâ¦", G.wifi_ssid);
+        else
+            toast("Could not use this password for %s", G.wifi_ssid);
+        memset(G.wifi_pass, 0, sizeof G.wifi_pass);
+        break;
+    case DLG_WIFI_FORGET:
+        if (net_forget(G.dialog_arg) == 0)
+            toast("Forgot %s", G.dialog_arg);
+        break;
     case DLG_CLEAR_QUEUE:
         audio_stop();
         queue_clear();
@@ -1982,7 +2066,91 @@ static void set_view(int v)
         list_outputs();
     if (v == V_FOLDERS && !G.cwd)
         folder_open(NULL, NULL);
+    if (v == V_YOUTUBE || v == V_YTMUSIC) {
+        int k = v == V_YOUTUBE ? YT_VIDEO : YT_MUSIC;
+        yt_start(); /* warm up: yt-dlp takes seconds to load */
+        if (!list_count(v))
+            G.search_focus[k] = 1;
+    }
+    if (v == V_NETWORK) {
+        net_tick();
+        net_scan();
+    }
     G.dirty |= DIRTY_FULL;
+}
+
+/* ---------------- YouTube ---------------- */
+
+static int yt_kind(int view)
+{
+    return view == V_YOUTUBE ? YT_VIDEO : view == V_YTMUSIC ? YT_MUSIC : -1;
+}
+
+static int yt_item_at(int kind, int i, yt_item_t *out)
+{
+    int ok = 0;
+    yt_lock();
+    if (i >= 0 && i < YT.res[kind].n) {
+        *out = YT.res[kind].v[i];
+        ok = 1;
+    }
+    yt_unlock();
+    return ok;
+}
+
+static void yt_submit(int kind)
+{
+    char *q = G.search[kind];
+    while (*q == ' ')
+        q++;
+    if (!*q)
+        return;
+    if (!NET.online)
+        toast("Not connected to the internet â see Network");
+    yt_search(kind, q);
+    G.search_focus[kind] = 0;
+    G.lists[kind == YT_VIDEO ? V_YOUTUBE : V_YTMUSIC].sel = 0;
+    G.lists[kind == YT_VIDEO ? V_YOUTUBE : V_YTMUSIC].top = 0;
+    G.dirty |= DIRTY_FULL;
+}
+
+/* YouTube Music: the results become the queue, from the chosen song on */
+static void ytm_play(int i)
+{
+    int n = list_count(V_YTMUSIC);
+    queue_clear();
+    for (int j = 0; j < n; j++) {
+        yt_item_t it;
+        if (!yt_item_at(YT_MUSIC, j, &it))
+            break;
+        char path[32];
+        snprintf(path, sizeof path, YT_MUSIC_PREFIX "%s", it.id);
+        queue_push(path, it.title, it.channel[0] ? it.channel : NULL, it.dur);
+    }
+    start_queue(CLAMP(i, 0, MAX(G.qn - 1, 0)));
+}
+
+/* ---------------- Wi-Fi ---------------- */
+
+static void wifi_choose(int i)
+{
+    if (i < 0 || i >= NET.naps)
+        return;
+    net_ap_t a = NET.aps[i];
+    if (a.current) {
+        toast("Connected to %s%s%s", a.ssid, NET.online_ip[0] ? " Â· " : "", NET.online_ip);
+    } else if (a.saved || !a.secure) {
+        if (net_connect(a.ssid, a.secure ? NULL : "", 0) == 0)
+            toast("Connecting to %sâ¦", a.ssid);
+        else
+            toast("Could not connect to %s", a.ssid);
+    } else {
+        str_copy(G.wifi_ssid, sizeof G.wifi_ssid, a.ssid);
+        memset(G.wifi_pass, 0, sizeof G.wifi_pass);
+        G.wifi_sae = a.sae_only;
+        G.wifi_show = 0;
+        open_dialog(DLG_WIFI_PASS, a.ssid);
+    }
 }
 
 static void list_move(int d)
@@ -2081,6 +2249,21 @@ static void activate(void)
             bt_activate(d->addr);
         break;
     }
+    case V_YOUTUBE: {
+        yt_item_t it;
+        if (yt_item_at(YT_VIDEO, i, &it)) {
+            char path[32];
+            snprintf(path, sizeof path, YT_VIDEO_PREFIX "%s", it.id);
+            video_open(path, 2);
+        }
+        break;
+    }
+    case V_YTMUSIC:
+        ytm_play(i);
+        break;
+    case V_NETWORK:
+        wifi_choose(i);
+        break;
     case V_DEVICES: {
         volume_t v;
         if (nth_volume(i, &v)) {
@@ -2156,6 +2339,26 @@ static void activate(void)
                     toast("Bluetooth audio delay: %d ms", G.set.v_delay_ms);
                 break;
             }
+            case SET_YT_QUALITY: {
+                static const int q[] = { 0, 360, 480, 720, 1080 };
+                int k = 0;
+                for (int j = 0; j < (int)ARRAY_LEN(q); j++)
+                    if (q[j] == G.set.yt_maxh)
+                        k = j;
+                G.set.yt_maxh = q[(k + 1) % (int)ARRAY_LEN(q)];
+                mark_settings();
+                if (G.set.yt_maxh)
+                    toast("YouTube videos: up to %dp", G.set.yt_maxh);
+                else
+                    toast("YouTube videos: automatic (%dp on this board)", yt_quality());
+                break;
+            }
+            case SET_YT_UPDATE:
+                if (!NET.online)
+                    toast("Not connected to the internet â see Network");
+                else
+                    yt_update();
+                break;
             case SET_RESCAN: rescan(); break;
             case SET_DIAG: save_diagnostics(); break;
             case SET_REBOOT: open_dialog(DLG_REBOOT, NULL); break;
@@ -2199,6 +2402,13 @@ static void add_selected(void)
         char *p = xasprintf("%s/%s", G.playlist_dir, G.pl[i]);
         m3u_load(p, 1);
         free(p);
+    } else if (G.view == V_YTMUSIC || G.view == V_YOUTUBE) { /* the sound, to the music queue */
+        yt_item_t it;
+        if (!yt_item_at(yt_kind(G.view), i, &it))
+            return;
+        char path[32];
+        snprintf(path, sizeof path, YT_MUSIC_PREFIX "%s", it.id);
+        queue_push(path, it.title, it.channel[0] ? it.channel : NULL, it.dur);
     } else {
         return;
     }
@@ -2236,10 +2446,56 @@ static void delete_selected(void)
         const bt_dev_t *d = bt_selected();
         if (d && (d->paired || d->connected))
             open_dialog(DLG_BT_FORGET, d->addr);
+    } else if (G.view == V_NETWORK && i >= 0 && i < NET.naps && NET.aps[i].saved) {
+        open_dialog(DLG_WIFI_FORGET, NET.aps[i].ssid);
     }
 }
 
 /* ---------------- keyboard ---------------- */
+
+/* US keyboard layout: evdev key code -> character (0 = none) */
+static int key_char(int code, int shift)
+{
+    static const struct {
+        int first;
+        const char *lo, *hi;
+    } rows[] = {
+        { KEY_1, "1234567890-=", "!@#$%^&*()_+" },
+        { KEY_Q, "qwertyuiop[]", "QWERTYUIOP{}" },
+        { KEY_A, "asdfghjkl;'`", "ASDFGHJKL:\"~" },
+        { KEY_BACKSLASH, "\\zxcvbnm,./", "|ZXCVBNM<>?" },
+    };
+    if (code == KEY_SPACE)
+        return ' ';
+    for (size_t r = 0; r < ARRAY_LEN(rows); r++) {
+        int k = code - rows[r].first;
+        if (k >= 0 && k < (int)strlen(rows[r].lo))
+            return (unsigned char)(shift ? rows[r].hi : rows[r].lo)[k];
+    }
+    return 0;
+}
+
+/* typing into buf: characters, Backspace. Returns 1 if the key was used. */
+static int text_key(char *buf, size_t n, int code)
+{
+    size_t len = strlen(buf);
+    if (code == KEY_BACKSPACE) {
+        while (len > 0 && ((unsigned char)buf[len - 1] & 0xC0) == 0x80) /* whole UTF-8 characters */
+            len--;
+        if (len > 0)
+            len--;
+        buf[len] = 0;
+        return 1;
+    }
+    int c = G.ctrl ? 0 : key_char(code, G.shift);
+    if (!c)
+        return 0;
+    if (len + 1 < n) {
+        buf[len] = (char)c;
+        buf[len + 1] = 0;
+    }
+    return 1;
+}
 
 static void on_key(int code, int val)
 {
@@ -2254,6 +2510,20 @@ static void on_key(int code, int val)
     if (val == 0)
         return;
     int rep = val == 2;
+    if (G.dialog == DLG_WIFI_PASS) { /* typing the password */
+        if (code == KEY_ENTER || code == KEY_KPENTER) {
+            if (!rep)
+                dialog_confirm();
+        } else if (code == KEY_ESC) {
+            dialog_cancel();
+        } else if (code == KEY_TAB) {
+            G.wifi_show = !G.wifi_show;
+        } else {
+            text_key(G.wifi_pass, sizeof G.wifi_pass, code);
+        }
+        G.dirty |= DIRTY_FULL;
+        return;
+    }
     if (G.dialog) {
         if (rep)
             return;
@@ -2268,6 +2538,64 @@ static void on_key(int code, int val)
     }
     if (G.vp.active) {
         video_key(code, rep);
+        return;
+    }
+    /* YouTube views: the search box takes the typing while it has the focus */
+    int yk = yt_kind(G.view);
+    if (yk >= 0 && G.search_focus[yk] && code != KEY_TAB) {
+        switch (code) {
+        case KEY_ENTER: case KEY_KPENTER:
+            if (!rep)
+                yt_submit(yk);
+            break;
+        case KEY_ESC:
+            G.search_focus[yk] = 0;
+            break;
+        case KEY_DOWN:
+            if (list_count(G.view) > 0)
+                G.search_focus[yk] = 0;
+            break;
+        default:
+            text_key(G.search[yk], sizeof G.search[yk], code);
+        }
+        G.dirty |= DIRTY_FULL;
+        return;
+    }
+    if (yk >= 0 && code == KEY_SLASH && !rep) {
+        G.search_focus[yk] = 1;
+        G.dirty |= DIRTY_FULL;
+        return;
+    }
+    if (yk >= 0 && (code == KEY_ENTER || code == KEY_KPENTER) && list_count(G.view) == 0) {
+        G.search_focus[yk] = 1;
+        G.dirty |= DIRTY_FULL;
+        return;
+    }
+    /* YouTube: the arrows move through the grid; up from the top row: search */
+    if (G.view == V_YOUTUBE && !G.shift) {
+        int cols = MAX(G.yt_cols, 1), sel = G.lists[V_YOUTUBE].sel;
+        switch (code) {
+        case KEY_LEFT: list_move(-1); return;
+        case KEY_RIGHT: list_move(1); return;
+        case KEY_UP:
+            if (sel < cols) {
+                G.search_focus[YT_VIDEO] = 1;
+                G.dirty |= DIRTY_FULL;
+            } else {
+                list_move(-cols);
+            }
+            return;
+        case KEY_DOWN: list_move(cols); return;
+        }
+    }
+    if (G.view == V_YTMUSIC && code == KEY_UP && (G.shift || G.ctrl || G.set.arrow_nav) &&
+        G.lists[V_YTMUSIC].sel == 0) {
+        G.search_focus[YT_MUSIC] = 1;
+        G.dirty |= DIRTY_FULL;
+        return;
+    }
+    if (G.view == V_NETWORK && code == KEY_F5 && !rep) {
+        net_scan();
         return;
     }
     /* Videos view: the arrows move through the grid, F changes the folder */
@@ -2501,6 +2829,8 @@ static void mouse_down(void)
         break;
     case A_VIEW: set_view(h.arg); break;
     case A_LIST:
+        if (yt_kind(G.view) >= 0)
+            G.search_focus[yt_kind(G.view)] = 0;
         if (G.lists[G.view].sel == h.arg && G.last_click_idx == h.arg && now - G.last_click < 450) {
             activate();
             G.last_click = 0;
@@ -2530,6 +2860,26 @@ static void mouse_down(void)
         }
         break;
     case A_BT_RESET: open_dialog(DLG_BT_RESET, NULL); break;
+    case A_SEARCH:
+        if (h.arg >= 0 && h.arg < YT_KINDS) {
+            if (G.search_focus[h.arg] && G.search[h.arg][0]) /* the search button */
+                yt_submit(h.arg);
+            else
+                G.search_focus[h.arg] = 1;
+            G.dirty |= DIRTY_FULL;
+        }
+        break;
+    case A_NET_SCAN: net_scan(); break;
+    case A_NET_FORGET:
+        if (h.arg >= 0 && h.arg < NET.naps) {
+            G.lists[V_NETWORK].sel = h.arg;
+            open_dialog(DLG_WIFI_FORGET, NET.aps[h.arg].ssid);
+        }
+        break;
+    case A_WIFI_SHOW:
+        G.wifi_show = !G.wifi_show;
+        G.dirty |= DIRTY_FULL;
+        break;
     case A_EQ_TOGGLE: eq_toggle(); break;
     case A_EQ_PRESET: eq_select_preset(h.arg); break;
     case A_EQ_BAND:
@@ -2669,6 +3019,8 @@ static void on_input(const in_event_t *e, void *ud)
             theme_set(G.theme_idx - e->value, 0);
         else if (G.view == V_VIDEOS)
             list_move(-e->value * MAX(G.vid_cols, 1));
+        else if (G.view == V_YOUTUBE)
+            list_move(-e->value * MAX(G.yt_cols, 1));
         else
             list_move(-e->value * 3);
         break;
@@ -2717,7 +3069,8 @@ static void touch_move(void)
         pointer_moved(1); /* dragging a slider */
         return;
     }
-    int dy = G.mouse_y - G.touch_start_y, rh = G.view == V_VIDEOS ? MAX(G.vid_row_h, 1) : ui_row_h();
+    int dy = G.mouse_y - G.touch_start_y;
+    int rh = G.view == V_VIDEOS ? MAX(G.vid_row_h, 1) : G.view == V_YOUTUBE ? MAX(G.yt_row_h, 1) : ui_row_h();
     if (!G.touch_scrolling && abs(dy) > rh / 3)
         G.touch_scrolling = 1;
     if (G.touch_scrolling) {
@@ -2782,6 +3135,35 @@ static int periodic(void)
         G.meta_gen_seen = mgen;
         last_meta_redraw = now;
         if (G.view == V_LIBRARY || G.view == V_VIDEOS)
+            G.dirty |= DIRTY_FULL;
+    }
+    /* network: every 2 s, every second while joining a Wi-Fi network */
+    if (now >= G.net_next) {
+        G.net_next = now + (NET.connecting[0] || NET.scanning ? 1000 : 2000);
+        int was_online = NET.online;
+        net_tick();
+        if (NET.connecting[0] && now - NET.connect_since > 25000) {
+            toast("Could not join %s â check the password", NET.connecting);
+            NET.connecting[0] = 0;
+        }
+        if (NET.online != was_online && G.net_gen_seen) /* not at start-up */
+            toast(NET.online ? "Connected to the internet (%s)" : "Network connection lost%s",
+                  NET.online ? NET.online_ip : "");
+        if (NET.gen != G.net_gen_seen) {
+            G.net_gen_seen = NET.gen ? NET.gen : 1;
+            if (G.view == V_NETWORK || G.view == V_YOUTUBE || G.view == V_YTMUSIC || G.view == V_SETTINGS)
+                G.dirty |= DIRTY_FULL;
+        }
+    }
+    /* YouTube: new results or thumbnails */
+    yt_lock();
+    unsigned yg0 = YT.res[YT_VIDEO].gen, yg1 = YT.res[YT_MUSIC].gen, tg = YT.thumb_gen;
+    yt_unlock();
+    if (yg0 != G.yt_gen_seen[YT_VIDEO] || yg1 != G.yt_gen_seen[YT_MUSIC] || tg != G.yt_thumb_seen) {
+        G.yt_gen_seen[YT_VIDEO] = yg0;
+        G.yt_gen_seen[YT_MUSIC] = yg1;
+        G.yt_thumb_seen = tg;
+        if (G.view == V_YOUTUBE || G.view == V_YTMUSIC || G.view == V_SETTINGS)
             G.dirty |= DIRTY_FULL;
     }
     if (G.vpos_seen != vpos_serial() && !G.vp.active && G.vchip == G.nchips + 1)
@@ -2871,7 +3253,8 @@ static int run_render_test(const char *prefix)
     } shots[] = { { V_NOW, "now-playing" }, { V_LIBRARY, "library" }, { V_VIDEOS, "videos" }, { V_FOLDERS, "folders" },
                   { V_QUEUE, "queue" },     { V_DEVICES, "devices" }, { V_EQ, "equalizer" },
                   { V_THEMES, "themes" },   { V_SETTINGS, "settings" },
-                  { V_BT, "bluetooth" } };
+                  { V_BT, "bluetooth" },    { V_YOUTUBE, "youtube" }, { V_YTMUSIC, "youtube-music" },
+                  { V_NETWORK, "network" } };
     int rc = 0;
     char path[1024];
     for (size_t i = 0; i < ARRAY_LEN(shots); i++) {
@@ -3141,6 +3524,7 @@ int main(int argc, char **argv)
         pfd[n++] = (struct pollfd){ .fd = lib_mounts_fd(), .events = POLLPRI };
         pfd[n++] = (struct pollfd){ .fd = G.bt_ok ? bt_fd() : -1, .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = video_event_fd(), .events = POLLIN };
+        pfd[n++] = (struct pollfd){ .fd = yt_event_fd(), .events = POLLIN };
         int in0 = n;
         n += input_pollfds(pfd + n, (int)ARRAY_LEN(pfd) - n);
 
@@ -3166,6 +3550,8 @@ int main(int argc, char **argv)
         }
         if (pfd[4].revents)
             video_take_events(); /* a new picture: taken at the top of the loop */
+        if (pfd[5].revents)
+            yt_take_events(); /* results: picked up by periodic() */
         input_dispatch(pfd + in0, n - in0, on_input, NULL);
     }
 
@@ -3177,6 +3563,7 @@ int main(int argc, char **argv)
     audio_stop();
     audio_shutdown();
     video_shutdown();
+    yt_shutdown();
     if (G.appliance && !no_display)
         console_graphics(0);
     gfx_shutdown();

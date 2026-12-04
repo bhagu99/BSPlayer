@@ -1,0 +1,66 @@
+#!/bin/sh
+# Network for YouTube: every Ethernet and Wi-Fi interface is brought up as it
+# appears (on-board, or a USB adapter plugged in later) and gets an address by
+# DHCP. Wi-Fi networks are chosen in the player's Network view, which talks to
+# wpa_supplicant; the networks are saved on /data. Started by rcS (background).
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+WPA_CONF=/data/tinymusic/wpa_supplicant.conf
+RUN=/run/tinymusic/net
+
+log() { echo "<5>bsplayer: $*" > /dev/kmsg 2>/dev/null; }
+
+mkdir -p "$RUN" /run/wpa_supplicant /data/tinymusic
+ifconfig lo 127.0.0.1 up 2>/dev/null
+
+if [ ! -s "$WPA_CONF" ]; then
+	printf 'ctrl_interface=/run/wpa_supplicant\nupdate_config=1\n' > "$WPA_CONF.tmp" &&
+		mv "$WPA_CONF.tmp" "$WPA_CONF"
+fi
+
+is_wifi() { [ -d "/sys/class/net/$1/wireless" ] || [ -e "/sys/class/net/$1/phy80211" ]; }
+
+up() {
+	IF=$1
+	ifconfig "$IF" up 2>/dev/null || return 1
+	if is_wifi "$IF"; then
+		log "network: Wi-Fi $IF"
+		wpa_supplicant -B -s -i "$IF" -D nl80211 -c "$WPA_CONF" -P "$RUN/wpa-$IF.pid" >/dev/null 2>&1
+		# renew the address whenever Wi-Fi (re)connects
+		wpa_cli -B -i "$IF" -p /run/wpa_supplicant -a /usr/lib/tinymusic/net-event \
+			-P "$RUN/wpacli-$IF.pid" >/dev/null 2>&1
+	else
+		log "network: Ethernet $IF"
+	fi
+	# -b: keep trying in the background (no cable / not connected yet)
+	udhcpc -b -S -i "$IF" -p "$RUN/dhcp-$IF.pid" -s /usr/lib/tinymusic/net-event \
+		-x hostname:bsplayer -t 3 -T 3 -A 5 >/dev/null 2>&1
+	touch "$RUN/up-$IF"
+}
+
+down() {
+	IF=$1
+	for p in "$RUN/dhcp-$IF.pid" "$RUN/wpacli-$IF.pid" "$RUN/wpa-$IF.pid"; do
+		[ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null
+		rm -f "$p"
+	done
+	rm -f "$RUN/up-$IF" "/tmp/resolv.conf.$IF"
+	cat /tmp/resolv.conf.* > /tmp/resolv.conf 2>/dev/null || : > /tmp/resolv.conf
+	log "network: $IF removed"
+}
+
+# interfaces come and go (USB adapters, Wi-Fi drivers that load late):
+# a light poll is simpler and more reliable than hotplug events for them
+while :; do
+	for d in /sys/class/net/*; do
+		IF=${d##*/}
+		case "$IF" in lo | p2p* | *.*) continue ;; esac
+		[ -e "$RUN/up-$IF" ] || up "$IF"
+	done
+	for f in "$RUN"/up-*; do
+		[ -e "$f" ] || continue
+		IF=${f##*/up-}
+		[ -e "/sys/class/net/$IF" ] || down "$IF"
+	done
+	sleep 3
+done

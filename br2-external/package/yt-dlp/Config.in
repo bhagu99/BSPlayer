@@ -1,0 +1,15 @@
+config BR2_PACKAGE_YT_DLP
+	bool "yt-dlp"
+	depends on BR2_PACKAGE_PYTHON3
+	select BR2_PACKAGE_PYTHON3_SSL
+	select BR2_PACKAGE_PYTHON3_ZLIB
+	select BR2_PACKAGE_PYTHON3_UNICODEDATA
+	select BR2_PACKAGE_PYTHON3_PYEXPAT
+	select BR2_PACKAGE_CA_CERTIFICATES
+	help
+	  yt-dlp, the official single-file (zipapp) release. Used by
+	  BSPlayer's YouTube helper (/usr/lib/tinymusic/ythelper.py)
+	  as a Python library. A newer copy downloaded from Settings
+	  (/data/tinymusic/yt-dlp) takes precedence.
+
+	  https://github.com/yt-dlp/yt-dlp

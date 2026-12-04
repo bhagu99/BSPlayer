@@ -11,6 +11,7 @@
 #include "library.h"
 #include "settings.h"
 #include "theme.h"
+#include "yt.h"
 
 /* Name shown on screen and in --help (binary and data paths keep "tinymusic"). */
 #define TM_PLAYER_NAME "BSPlayer"
@@ -19,14 +20,14 @@
 #define TM_VERSION "dev"
 #endif
 
-/* sidebar order; keys 1-9 select the first nine, 0 = Settings (Themes has no key) */
-enum { V_NOW, V_LIBRARY, V_VIDEOS, V_FOLDERS, V_QUEUE, V_PLAYLISTS, V_DEVICES, V_BT, V_EQ, V_THEMES,
-       V_SETTINGS, V_COUNT };
+/* sidebar order; keys 1-9 select the first nine, 0 = Settings */
+enum { V_NOW, V_LIBRARY, V_VIDEOS, V_YOUTUBE, V_YTMUSIC, V_FOLDERS, V_QUEUE, V_PLAYLISTS, V_DEVICES, V_BT,
+       V_NETWORK, V_EQ, V_THEMES, V_SETTINGS, V_COUNT };
 
 enum { FE_DIR, FE_AUDIO, FE_PLAYLIST, FE_VOLUME };
 
 enum { DLG_NONE, DLG_SHUTDOWN, DLG_REBOOT, DLG_DELETE_PLAYLIST, DLG_CLEAR_QUEUE, DLG_BT_FORGET, DLG_BT_RESET,
-       DLG_BT_PAIR, DLG_RESUME, DLG_HEAVY };
+       DLG_BT_PAIR, DLG_RESUME, DLG_HEAVY, DLG_WIFI_PASS, DLG_WIFI_FORGET };
 
 /* clickable regions registered while drawing */
 enum {
@@ -34,6 +35,7 @@ enum {
     A_SEEKBAR, A_VOLBAR, A_MUTE, A_DLG_YES, A_DLG_NO,
     A_EQ_TOGGLE, A_EQ_PRESET, A_EQ_BAND, A_THEME,
     A_BT_POWER, A_BT_VISIBLE, A_BT_SCAN, A_BT_FORGET, A_BT_RESET,
+    A_SEARCH, A_NET_SCAN, A_NET_FORGET, A_WIFI_SHOW,
     /* videos */
     A_V_CHIP, A_V_BACK, A_V_PICTURE, A_V_PLAY, A_V_REW, A_V_FWD, A_V_PREV, A_V_NEXT, A_V_ATRACK, A_V_SUBS,
     A_V_OPTIONS, A_V_SHEET_AUDIO, A_V_SHEET_SUB, A_V_SHEET_FIT, A_V_DELAY, A_V_DELAY_AUTO, A_V_SHEET_CLOSE,
@@ -63,8 +65,8 @@ typedef struct {
 enum { DIRTY_BAR = 1, DIRTY_FULL = 2, DIRTY_VIDEO = 4 /* a new picture */ };
 
 /* settings list layout: outputs first, then these */
-enum { SET_ARROWS, SET_TOUCH, SET_V_RESUME, SET_V_NEXT, SET_V_SUBS, SET_V_FIT, SET_V_HW, SET_V_DELAY, SET_RESCAN,
-       SET_DIAG, SET_REBOOT, SET_SHUTDOWN, SET_FIXED_COUNT };
+enum { SET_ARROWS, SET_TOUCH, SET_V_RESUME, SET_V_NEXT, SET_V_SUBS, SET_V_FIT, SET_V_HW, SET_V_DELAY, SET_YT_QUALITY,
+       SET_YT_UPDATE, SET_RESCAN, SET_DIAG, SET_REBOOT, SET_SHUTDOWN, SET_FIXED_COUNT };
 
 #define SUBCH_MAX 12
 #define SHEET_MAX 48
@@ -106,6 +108,7 @@ typedef struct {
     char music_path[4096];
     double music_pos;
     int had_music;
+    int from_view; /* the view to return to (Videos or YouTube) */
     /* video waiting for an answer (resume / too demanding) */
     char pending[4096];
     double pending_pos;
@@ -201,6 +204,19 @@ typedef struct {
 
     hit_t hits[256];
     int nhits;
+
+    /* YouTube views: search box (keyboard focus) and what is typed */
+    int search_focus[YT_KINDS];
+    char search[YT_KINDS][256];
+    unsigned yt_gen_seen[YT_KINDS], yt_thumb_seen;
+    int yt_cols, yt_row_h; /* YouTube grid geometry from the last render */
+
+    /* Network view / Wi-Fi password dialog */
+    unsigned net_gen_seen;
+    int64_t net_next;
+    char wifi_ssid[64];
+    char wifi_pass[128];
+    int wifi_sae, wifi_show;
 
     /* settings view: process CPU sampling */
     long cpu_prev_ticks;

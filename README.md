@@ -1,8 +1,8 @@
 # BSPlayer for Raspberry Pi 3 Model B and Orange Pi 5 Plus
 
-BSPlayer (called TinyMusicOS up to version 1.3.1) is a dedicated, offline music player operating system. Flash it, plug in a USB drive with music,
+BSPlayer (called TinyMusicOS up to version 1.3.1) is a dedicated music player operating system. Flash it, plug in a USB drive with music,
 connect speakers and a screen, power on, and the board boots straight into a fullscreen music player.
-There is no desktop, no login and no network stack.
+There is no desktop and no login. With a network cable or Wi-Fi it also plays **YouTube** and **YouTube Music**.
 
 | Board | Image | Status |
 |---|---|---|
@@ -89,7 +89,7 @@ Differences from the Raspberry Pi:
 | ↑ / ↓ | Volume up / down | Esc | Back to the music library |
 | Shift + → / ← (or `.` `,`) | Seek ±10 s | Enter | Play / open selection |
 | Shift + ↑ / ↓, PgUp/PgDn, Home/End | Move in lists | Backspace | Folder up |
-| 1 – 9, 0, Tab | Switch view (3 = Videos, 0 = Settings) | A | Add selection to the queue |
+| 1 – 9, 0, Tab | Switch view (3 = Videos, 4 = YouTube, 5 = YouTube Music, 0 = Settings) | A | Add selection to the queue |
 | X | Stop | Del | Remove from queue / delete playlist |
 | M | Mute | P (Queue view) | Save queue as a playlist |
 | O | Cycle audio output | C (Queue view) | Clear the queue |
@@ -129,8 +129,44 @@ Thumbnails are cached on the settings partition (at most 4 MB).
 In the **Themes** view, the arrow keys (or a click, or the mouse wheel) move through the theme
 cards and apply each theme instantly.
 
+### YouTube and YouTube Music
+Two views search and play YouTube; they need an internet connection (see *Network* below) and a
+USB keyboard for typing.
+
+* **YouTube** (key 4): a grid of videos with thumbnails. Type a search and press Enter; the arrow
+  keys move through the results, Enter plays a video fullscreen (the same player and controls as
+  for your own videos; it remembers where you stopped). **A** adds just the sound to the music queue.
+* **YouTube Music** (key 5): songs, like the Library. Enter plays the chosen song and queues the
+  other results after it; A adds a song to the queue. Shuffle, repeat, the equalizer and Bluetooth
+  speakers work as for your own music.
+* **/** jumps to the search box from anywhere in these views (or click it, or ↑ from the first
+  result). Esc leaves the search box.
+* *Settings → YouTube: video quality* limits the picture size (automatic: 720p on the Raspberry Pi
+  3B, 1080p on the Orange Pi 5 Plus). Pictures are H.264, which the Pi decodes in hardware.
+* YouTube changes its site from time to time and then needs a newer **yt-dlp** (the program that
+  finds the streams). *Settings → YouTube: update support* downloads the newest one (kept on the
+  card, active after a restart).
+
+Notes: the first search after power-on takes longer on the Raspberry Pi 3B (the YouTube support
+starts in the background, and the clock must be set from the internet first). Age-restricted and
+private videos, and anything that needs a sign-in, cannot be played. Playing YouTube outside
+YouTube's own apps is not allowed by YouTube's terms of service; that is your decision.
+
+### Network
+Open **Network** in the menu.
+
+* **Ethernet:** plug in the cable; the address comes automatically (DHCP). Raspberry Pi 3B:
+  built-in port. Orange Pi 5 Plus: either 2.5G port. USB Ethernet adapters (Realtek, ASIX) work too.
+* **Wi-Fi:** the list shows the networks around; Enter (or tap) on one and type its password.
+  Saved networks reconnect after a reboot; Del or *Forget* removes one. The Raspberry Pi 3B has
+  Wi-Fi built in; on the Orange Pi 5 Plus use a USB Wi-Fi adapter (Realtek RTL8188/8192/8811/8821/
+  8822, MediaTek MT7601U/MT7610U/MT7612U, Ralink RT5370 and similar). Orange Pi's M.2 Wi-Fi card is
+  not supported yet.
+* The time is set from the internet (needed for secure connections). Nothing on the player is
+  reachable from the network: no remote login, no web page.
+
 ### Bluetooth
-Open **Bluetooth** (key 8) in the menu.
+Open **Bluetooth** in the menu.
 
 * **Play from your phone (Bluetooth speaker mode):** tap *Make visible to phones*, then pick
   **BSPlayer** in your phone's Bluetooth settings. It stays visible for 3 minutes. BSPlayer shows a
@@ -196,7 +232,8 @@ The images are layout previews; CI renders real screenshots of every theme
 
 ### Views
 Now Playing (art, title, artist, album, format, duration, up next) · Library (all tracks) ·
-Videos (thumbnail grid) · Folders (browse drives) · Queue · Playlists · Devices (connected storage) · Equalizer
+Videos (thumbnail grid) · YouTube · YouTube Music · Folders (browse drives) · Queue · Playlists ·
+Devices (connected storage) · Bluetooth · Network (Ethernet, Wi-Fi) · Equalizer
 (10 bands from 31 Hz to 16 kHz, ±12 dB, presets: Flat, Bass boost, Treble, Vocal, Rock, Pop,
 Jazz, Classical, Electronic, Loudness) · Themes · Settings (audio output 3.5 mm/HDMI/USB, arrow-key
 mode, video options, rescan, restart, shut down, system info).
@@ -291,7 +328,15 @@ tests/host-test.sh, qemu-smoke.sh
 
 **Boot path.** The firmware loads `zImage`; drivers needed for booting are built in. Root is a
 read-only **squashfs** (zstd). BusyBox init runs a single `rcS`: mount tmpfs, start mdev, mount
-`/data`, start the watchdog, then start the player. No other daemons run.
+`/data`, start the network script (`/usr/lib/tinymusic/network`: DHCP with BusyBox `udhcpc`,
+`wpa_supplicant` for Wi-Fi, `ntpd` for the time), D-Bus and Bluetooth, the watchdog, then the player.
+
+**YouTube.** The player starts `/usr/lib/tinymusic/ythelper.py` (Python 3.11) on first use and
+keeps it running. The helper uses **yt-dlp** as a library (QuickJS solves YouTube's JavaScript
+challenges) for searches, thumbnails and stream addresses. It also serves the streams to the player
+over a local HTTP connection (127.0.0.1), fetching them from YouTube in 4 MB pieces, so FFmpeg only
+needs plain HTTP. YouTube videos have separate picture and sound streams: the audio engine opens
+both and keeps them in step. Queue entries are `ytm:<id>` (sound) and videos `yt:<id>`.
 
 **Storage layout.**
 

@@ -14,6 +14,9 @@ fi
 
 # Bluetooth keeps its pairing keys on /data: stop it before /data is released
 killall -TERM bluealsa bluetoothd 2>/dev/null
+# Wi-Fi keeps its saved networks on /data, the YouTube helper its update
+killall -TERM network wpa_cli wpa_supplicant udhcpc ntpd 2>/dev/null
+pkill -f ythelper.py 2>/dev/null || killall -TERM python3 2>/dev/null
 
 sync
 for m in $(awk '$2 ~ "^/media/" { print $2 }' /proc/mounts); do

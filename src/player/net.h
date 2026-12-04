@@ -1,0 +1,56 @@
+/* net.h - network status and Wi-Fi (wpa_supplicant control socket).
+ *
+ * The system scripts (/usr/lib/tinymusic/network) bring every interface up
+ * and run DHCP; this module only reads the state and tells wpa_supplicant
+ * which Wi-Fi network to join. Everything runs on the UI thread with short
+ * timeouts (wpa_supplicant answers in milliseconds). */
+#ifndef TM_NET_H
+#define TM_NET_H
+
+#define NET_MAX_IF 8
+#define NET_MAX_AP 48
+
+typedef struct {
+    char name[16];
+    int wifi;
+    int carrier;   /* cable plugged in / Wi-Fi associated */
+    char ip[16];   /* "" = no address */
+} net_if_t;
+
+typedef struct {
+    char ssid[64];
+    int signal;    /* dBm */
+    int secure;    /* needs a password */
+    int sae_only;  /* WPA3 only */
+    int saved;     /* a saved network */
+    int current;   /* connected now */
+} net_ap_t;
+
+typedef struct {
+    net_if_t ifs[NET_MAX_IF];
+    int nifs;
+    char wifi_if[16];     /* the Wi-Fi interface wpa_supplicant runs on, "" = none */
+    int wpa_ok;           /* control socket answers */
+    char wpa_state[32];   /* COMPLETED, SCANNING, ... */
+    char ssid[64];        /* connected / connecting network */
+    net_ap_t aps[NET_MAX_AP];
+    int naps;
+    int scanning;
+    int online;           /* some interface has an address and a default route */
+    char online_ip[16];
+    char connecting[64];  /* network asked for, until it is joined or fails */
+    long long connect_since;
+    unsigned gen;         /* changes when anything shown changed */
+} net_state_t;
+extern net_state_t NET;
+
+/* refreshes the state; call about every 2 s (more often while connecting) */
+void net_tick(void);
+void net_scan(void);
+/* psk NULL or "" for open networks; returns 0 or -1 */
+int net_connect(const char *ssid, const char *psk, int sae_only);
+int net_forget(const char *ssid);
+/* the time is set (HTTPS works) */
+int net_clock_ok(void);
+
+#endif

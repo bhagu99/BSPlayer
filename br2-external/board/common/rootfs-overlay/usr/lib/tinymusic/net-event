@@ -1,0 +1,53 @@
+#!/bin/sh
+# Called by udhcpc (address events: $1 = deconfig|bound|renew|leasefail|nak,
+# with $interface, $ip, $router, $dns, ...) and by wpa_cli -a (Wi-Fi events:
+# $1 = interface, $2 = CONNECTED|DISCONNECTED).
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+RUN=/run/tinymusic/net
+
+log() { echo "<5>bsplayer: $*" > /dev/kmsg 2>/dev/null; }
+
+resolv() {
+	cat /tmp/resolv.conf.* > /tmp/resolv.conf.new 2>/dev/null
+	mv /tmp/resolv.conf.new /tmp/resolv.conf
+}
+
+case "$2" in
+CONNECTED) # Wi-Fi joined a network: get an address for it now
+	[ -f "$RUN/dhcp-$1.pid" ] && kill -USR1 "$(cat "$RUN/dhcp-$1.pid")" 2>/dev/null
+	exit 0 ;;
+DISCONNECTED)
+	exit 0 ;;
+esac
+
+case "$1" in
+deconfig)
+	ifconfig "$interface" 0.0.0.0 2>/dev/null
+	rm -f "/tmp/resolv.conf.$interface"
+	resolv
+	;;
+bound | renew)
+	ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" ${broadcast:+broadcast "$broadcast"} up
+	if [ -n "$router" ]; then
+		while route del default dev "$interface" 2>/dev/null; do :; done
+		# Ethernet is preferred over Wi-Fi when both are connected
+		metric=10
+		[ -d "/sys/class/net/$interface/wireless" ] && metric=20
+		for r in $router; do
+			route add default gw "$r" dev "$interface" metric "$metric" 2>/dev/null
+			break
+		done
+	fi
+	: > "/tmp/resolv.conf.$interface"
+	[ -n "$domain" ] && echo "search $domain" >> "/tmp/resolv.conf.$interface"
+	for d in $dns; do
+		echo "nameserver $d" >> "/tmp/resolv.conf.$interface"
+	done
+	resolv
+	[ "$1" = bound ] && log "network: $interface has address $ip"
+	# the time, from the internet (once; ntpd keeps it right afterwards)
+	pidof ntpd >/dev/null || ntpd -p pool.ntp.org -p time.google.com -p time.cloudflare.com
+	;;
+esac
+exit 0

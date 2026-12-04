@@ -52,11 +52,12 @@ BR2_PACKAGE_FFMPEG_MUXERS=""
 BR2_PACKAGE_FFMPEG_DEMUXERS="mp3 flac ogg wav mov aac matroska avi mpegts mpegps"
 BR2_PACKAGE_FFMPEG_PARSERS="mpegaudio flac vorbis opus aac mjpeg png h264 hevc vp8 vp9 mpeg4video mpegvideo ac3 dca"
 BR2_PACKAGE_FFMPEG_BSFS="h264_mp4toannexb hevc_mp4toannexb vp9_superframe_split"
-BR2_PACKAGE_FFMPEG_PROTOCOLS="file"
+# http/tcp: YouTube streams come from the local helper (ythelper.py)
+BR2_PACKAGE_FFMPEG_PROTOCOLS="file http tcp"
 BR2_PACKAGE_FFMPEG_FILTERS=""
 # BR2_PACKAGE_FFMPEG_INDEVS is not set
 # BR2_PACKAGE_FFMPEG_OUTDEVS is not set
-BR2_PACKAGE_FFMPEG_EXTRACONF="--disable-avdevice --disable-avfilter --disable-network --disable-doc --disable-debug --enable-swresample --disable-hwaccels --enable-v4l2-m2m"
+BR2_PACKAGE_FFMPEG_EXTRACONF="--disable-avdevice --disable-avfilter --disable-doc --disable-debug --enable-swresample --disable-hwaccels --enable-v4l2-m2m"
 BR2_PACKAGE_TINYMUSIC=y
 
 # ---------------------------------------------------------------- Bluetooth
@@ -90,3 +91,33 @@ BR2_PACKAGE_HOST_GENIMAGE=y
 BR2_PACKAGE_HOST_DOSFSTOOLS=y
 BR2_PACKAGE_HOST_MTOOLS=y
 BR2_PACKAGE_HOST_E2FSPROGS=y
+
+# ---------------------------------------------------------------- network
+# Ethernet + Wi-Fi for YouTube. DHCP (udhcpc) and time (ntpd) are BusyBox.
+BR2_PACKAGE_WPA_SUPPLICANT=y
+BR2_PACKAGE_WPA_SUPPLICANT_NL80211=y
+BR2_PACKAGE_WPA_SUPPLICANT_CTRL_IFACE=y
+BR2_PACKAGE_WPA_SUPPLICANT_CLI=y
+BR2_PACKAGE_WPA_SUPPLICANT_WPA3=y
+BR2_PACKAGE_WIRELESS_REGDB=y
+BR2_PACKAGE_CA_CERTIFICATES=y
+# firmware for common USB Wi-Fi sticks (drivers in the kernel fragments)
+BR2_PACKAGE_LINUX_FIRMWARE_RTL_87XX=y
+BR2_PACKAGE_LINUX_FIRMWARE_RTL_88XX=y
+BR2_PACKAGE_LINUX_FIRMWARE_RTL_RTW88=y
+BR2_PACKAGE_LINUX_FIRMWARE_MEDIATEK_MT7601U=y
+BR2_PACKAGE_LINUX_FIRMWARE_MEDIATEK_MT7650=y
+BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT2XX=y
+
+# ---------------------------------------------------------------- YouTube
+# yt-dlp (package/yt-dlp) runs on Python 3.11 and solves YouTube's
+# JavaScript challenges with QuickJS.
+BR2_PACKAGE_PYTHON3=y
+BR2_PACKAGE_PYTHON3_PYC_ONLY=y
+BR2_PACKAGE_PYTHON3_SSL=y
+BR2_PACKAGE_PYTHON3_ZLIB=y
+BR2_PACKAGE_PYTHON3_UNICODEDATA=y
+BR2_PACKAGE_PYTHON3_PYEXPAT=y
+BR2_PACKAGE_PYTHON3_DECIMAL=y
+BR2_PACKAGE_QUICKJS=y
+BR2_PACKAGE_YT_DLP=y

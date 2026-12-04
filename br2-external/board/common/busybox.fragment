@@ -20,7 +20,16 @@ CONFIG_FEATURE_MOUNT_LABEL=y
 CONFIG_UMOUNT=y
 CONFIG_FEATURE_UMOUNT_ALL=y
 CONFIG_MODPROBE=y
-# not needed on an offline appliance
+# network (YouTube): DHCP client, time from the internet (HTTPS needs the
+# right time; the Raspberry Pi has no clock)
+CONFIG_UDHCPC=y
+CONFIG_NTPD=y
+CONFIG_IFCONFIG=y
+CONFIG_ROUTE=y
+CONFIG_IP=y
+CONFIG_PIDOF=y
+CONFIG_KILLALL=y
+# not needed
 # CONFIG_SYSLOGD is not set
 # CONFIG_KLOGD is not set
 # CONFIG_TELNETD is not set
