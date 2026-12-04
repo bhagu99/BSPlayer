@@ -2,9 +2,11 @@
 # Buildroot has no defconfig for this board, so this file is complete on its
 # own (together with configs/tinymusicos.fragment).
 #
-# Boot chain: RK3588 boot ROM -> U-Boot (Rockchip DDR init + BL31 blobs from
-# rkbin) at 32 KiB on the card -> extlinux.conf on the FAT boot partition ->
-# mainline Linux with the upstream rk3588-orangepi-5-plus device tree.
+# Boot chain: RK3588 boot ROM -> u-boot-rockchip.bin at 32 KiB on the card
+# (Rockchip DDR init blob from rkbin + mainline U-Boot SPL + upstream TF-A BL31
+# + mainline U-Boot) -> extlinux.conf on the FAT boot partition -> mainline
+# Linux with the upstream rk3588-orangepi-5-plus device tree. This is the
+# combination Armbian boots this board with.
 
 # ---------------------------------------------------------------- target
 BR2_aarch64=y
@@ -24,6 +26,8 @@ BR2_LINUX_KERNEL_CUSTOM_VERSION=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.18.66"
 BR2_LINUX_KERNEL_USE_ARCH_DEFAULT_CONFIG=y
 BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/opi5plus/linux.fragment"
+# fixes for the 6.18 stable series (HDMI on RK3588)
+BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/opi5plus/linux-patches"
 BR2_LINUX_KERNEL_IMAGE=y
 BR2_LINUX_KERNEL_DTS_SUPPORT=y
 BR2_LINUX_KERNEL_INTREE_DTS_NAME="rockchip/rk3588-orangepi-5-plus"
@@ -33,13 +37,21 @@ BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y
 # ---------------------------------------------------------------- boot loader
 # rkbin itself is pinned to a newer commit by build.sh (patch_buildroot): the
 # DDR init must be v1.2x, older versions leave newer boards (v1.2) dark.
+# Only the DDR init comes from rkbin; BL31 is upstream TF-A (no rkbin BL31,
+# which would override it).
 BR2_PACKAGE_ROCKCHIP_RKBIN=y
 BR2_PACKAGE_ROCKCHIP_RKBIN_TPL_FILENAME="bin/rk35/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.24.bin"
-BR2_PACKAGE_ROCKCHIP_RKBIN_BL31_FILENAME="bin/rk35/rk3588_bl31_v1.56.elf"
+BR2_PACKAGE_ROCKCHIP_RKBIN_BL31_FILENAME=""
+BR2_TARGET_ARM_TRUSTED_FIRMWARE=y
+BR2_TARGET_ARM_TRUSTED_FIRMWARE_CUSTOM_VERSION=y
+BR2_TARGET_ARM_TRUSTED_FIRMWARE_CUSTOM_VERSION_VALUE="v2.13.0"
+BR2_TARGET_ARM_TRUSTED_FIRMWARE_PLATFORM="rk3588"
+BR2_TARGET_ARM_TRUSTED_FIRMWARE_BL31=y
+# U-Boot 2024.10 never started on a v1.2 board; v2026.01 is what Armbian uses
 BR2_TARGET_UBOOT=y
 BR2_TARGET_UBOOT_BUILD_SYSTEM_KCONFIG=y
 BR2_TARGET_UBOOT_CUSTOM_VERSION=y
-BR2_TARGET_UBOOT_CUSTOM_VERSION_VALUE="2024.10"
+BR2_TARGET_UBOOT_CUSTOM_VERSION_VALUE="2026.01"
 BR2_TARGET_UBOOT_BOARD_DEFCONFIG="orangepi-5-plus-rk3588"
 BR2_TARGET_UBOOT_NEEDS_DTC=y
 BR2_TARGET_UBOOT_NEEDS_PYTHON3=y
@@ -48,6 +60,8 @@ BR2_TARGET_UBOOT_NEEDS_PYELFTOOLS=y
 BR2_TARGET_UBOOT_NEEDS_OPENSSL=y
 BR2_TARGET_UBOOT_NEEDS_GNUTLS=y
 BR2_TARGET_UBOOT_NEEDS_UTIL_LINUX=y
+BR2_TARGET_UBOOT_NEEDS_ATF_BL31=y
+BR2_TARGET_UBOOT_NEEDS_ATF_BL31_ELF=y
 BR2_TARGET_UBOOT_NEEDS_ROCKCHIP_RKBIN=y
 BR2_PACKAGE_HOST_DTC=y
 

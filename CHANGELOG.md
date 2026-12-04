@@ -3,6 +3,21 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.5.2 - 2026-12-04
+
+### Fixed
+- **Orange Pi 5 Plus: black screen.** Linux 6.18.y dropped a line from the
+  RK3588 HDMI driver (a stable-series backport without the change it depends
+  on), so the HDMI outputs were never connected to the display controller:
+  no picture at all, not even boot messages. The image now carries a small
+  kernel patch that restores it.
+- **Orange Pi 5 Plus: the board did not start from the SD card** (seen on
+  board revision v1.2). The boot loader is now mainline U-Boot 2026.01 with
+  upstream TF-A 2.13 (the combination Armbian uses), with Rockchip's DDR init
+  v1.24.
+- **The MUSIC partition was never created** on the first boot (both boards):
+  the `sfdisk` tool was missing from the image.
+
 ## 1.5.1 - 2026-12-04
 
 ### Fixed
