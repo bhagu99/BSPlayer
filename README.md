@@ -56,9 +56,10 @@ Differences from the Raspberry Pi:
   a CSR8510 chip (needs no firmware). The Bluetooth menu then works as described below. A Wi-Fi/
   Bluetooth card in the M.2 E-key slot is not supported.
 * **Boot order:** the RK3588 tries the SPI flash, then the eMMC, then the SD card. A board with
-  an empty SPI flash and no eMMC module boots this card directly. A bootloader already in the
-  SPI flash normally still finds and starts the card. If an OS on an eMMC module starts
-  instead, remove the module (or erase it) while using BSPlayer.
+  an empty SPI flash and no eMMC module boots this card directly. **An old Orange Pi boot loader
+  in the SPI flash does not start BSPlayer (black screen):** erase it once, e.g. from Orange Pi's
+  own OS with `sudo dd if=/dev/zero of=/dev/mtdblock0 bs=1M count=16`. If an OS on an eMMC
+  module starts instead, remove the module (or erase it) while using BSPlayer.
 * **Boot settings** are in `extlinux/extlinux.conf` on the boot partition (instead of
   `config.txt` / `cmdline.txt`), e.g. to force a display mode.
 * **Serial console:** the 3-pin debug UART header, **1,500,000 baud** (`ttyS2`).
@@ -238,8 +239,9 @@ Pin a different Buildroot release with `BUILDROOT_VERSION=2024.02.x ./build.sh`.
 
 The Orange Pi 5 Plus build uses Buildroot's 64-bit toolchain, the mainline **Linux 6.18 LTS**
 kernel (`arm64` defconfig trimmed to Rockchip by `board/opi5plus/linux.fragment`, upstream
-`rk3588-orangepi-5-plus` device tree) and **U-Boot 2024.10** with Rockchip's DDR-init and BL31
-binaries (`rockchip-rkbin`), written at 32 KiB on the card.
+`rk3588-orangepi-5-plus` device tree). The boot loader is not built: the image carries
+Armbian's prebuilt `u-boot-rockchip.bin` (U-Boot 2026.01, TF-A 2.13, Rockchip DDR init v1.20),
+written at 32 KiB on the card. See `board/opi5plus/u-boot/README.md` for why and for its sources.
 
 ### GitHub Actions
 `.github/workflows/build.yml`:

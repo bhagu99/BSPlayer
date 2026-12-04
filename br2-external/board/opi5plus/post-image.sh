@@ -4,7 +4,8 @@
 #
 #  sdcard.img (MBR)
 #   32 KiB   U-Boot (u-boot-rockchip.bin: DDR init + SPL + BL31 + U-Boot),
-#            outside the partition table, read by the RK3588 boot ROM
+#            outside the partition table, read by the RK3588 boot ROM.
+#            Armbian's prebuilt file from board/opi5plus/u-boot (see README there).
 #   p1  FAT32  BSPBOOT  64 MiB at 16 MiB   kernel, device tree, extlinux.conf
 #   p2  squashfs (ro)                        root filesystem
 #   p3  ext4   BSPDATA  16 MiB              settings, queue, playlists
@@ -17,6 +18,11 @@ STAGE="$BIN/tmos-boot"
 DTB=rk3588-orangepi-5-plus.dtb
 
 die() { echo "post-image: ERROR: $*" >&2; exit 1; }
+
+# the boot loader: Armbian's build, checked against its checksum
+UB="$BOARD_DIR/u-boot"
+gzip -dc "$UB/u-boot-rockchip.bin.gz" > "$BIN/u-boot-rockchip.bin" || die "cannot unpack $UB/u-boot-rockchip.bin.gz"
+(cd "$BIN" && sha256sum -c "$UB/u-boot-rockchip.bin.sha256") || die "u-boot-rockchip.bin does not match its checksum"
 
 for f in u-boot-rockchip.bin Image "$DTB" rootfs.squashfs; do
 	[ -f "$BIN/$f" ] || die "missing $BIN/$f"

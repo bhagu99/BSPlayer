@@ -31,8 +31,9 @@ add)
 	"$DISK" | "$BOOTPART" | "$ROOTPART" | "$DATAPART") exit 0 ;;   # the system itself
 	esac
 	case "$DEV" in
-	mmcblk*|nvme*)              # of the boot card only the MUSIC partition
-		[ "/dev/$DEV" = "$MUSICPART" ] || exit 0 ;;
+	mmcblk*|nvme*)              # of the boot card only the MUSIC partition,
+		[ "/dev/$DEV" = "$MUSICPART" ] || exit 0   # once it is formatted
+		[ -e /run/tinymusic/music-partition.busy ] && exit 0 ;;
 	sd[a-z])                                         # whole disk: only if unpartitioned
 		ls -d /sys/block/$DEV/$DEV[0-9]* >/dev/null 2>&1 && exit 0 ;;
 	esac

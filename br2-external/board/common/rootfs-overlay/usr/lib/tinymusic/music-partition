@@ -17,15 +17,33 @@ grep -q " /data ext4 " /proc/mounts || { log "/data not mounted: skipping the MU
 command -v sfdisk >/dev/null 2>&1 || { log "sfdisk missing: no MUSIC partition"; exit 0; }
 echo "disk $DISK, MUSIC partition $PART"
 
+# keep the automounter away from the partition until it is formatted
+BUSY=/run/tinymusic/music-partition.busy
+mkdir -p /run/tinymusic
+: > "$BUSY"
+trap 'rm -f "$BUSY"' EXIT
+
+CREATED=
 if [ ! -b "$PART" ]; then
-	FREE=$(sfdisk -F "$DISK" 2>/dev/null | sed -n 's/^Unpartitioned space .*, \([0-9]*\) bytes.*/\1/p')
-	if [ -z "$FREE" ] || [ "$FREE" -lt 268435456 ]; then
-		log "no free space for a MUSIC partition (free: ${FREE:-unknown} bytes)"
-		sfdisk -F "$DISK" 2>&1
+	# The new partition goes right after the settings partition (p3), up to
+	# the end of the card. Never "the first free space": that is the gap
+	# before p1, which holds the boot loader on the Orange Pi.
+	D=${DISK##*/}
+	P3=${DATAPART##*/}
+	if [ ! -r "/sys/class/block/$P3/start" ] || [ ! -r "/sys/class/block/$D/size" ]; then
+		log "cannot read the partition layout: no MUSIC partition"
 		exit 0
 	fi
-	log "creating MUSIC partition ($((FREE / 1048576)) MiB)"
-	echo ',,c' | sfdisk --append --no-reread -q "$DISK" || exit 1
+	P3END=$(( $(cat /sys/class/block/$P3/start) + $(cat /sys/class/block/$P3/size) ))
+	START=$(( (P3END + 8191) / 8192 * 8192 ))    # 4 MiB aligned
+	TOTAL=$(cat /sys/class/block/$D/size)
+	SECTORS=$(( TOTAL - START ))
+	if [ "$SECTORS" -lt 524288 ]; then    # under 256 MiB
+		log "no free space for a MUSIC partition after $DATAPART (start $START, $SECTORS sectors)"
+		exit 0
+	fi
+	log "creating MUSIC partition ($((SECTORS / 2048)) MiB at sector $START)"
+	echo "$START,$SECTORS,c" | sfdisk --append --no-reread -q "$DISK" || exit 1
 	partx -a -n 4 "$DISK" 2>/dev/null || partx -u "$DISK" 2>/dev/null
 	i=0
 	while [ ! -b "$PART" ] && [ $i -lt 50 ]; do
@@ -33,14 +51,32 @@ if [ ! -b "$PART" ]; then
 		i=$((i + 1))
 	done
 	[ -b "$PART" ] || { log "partition created, available after reboot"; exit 0; }
+	CREATED=1
 fi
 
-if [ -z "$(blkid -s TYPE -o value "$PART" 2>/dev/null)" ] && ! blkid "$PART" 2>/dev/null | grep -q TYPE=; then
+# safety net: never format a partition that starts before the end of p3
+PSTART=$(cat "/sys/class/block/${PART##*/}/start" 2>/dev/null || echo 0)
+P3END=$(( $(cat /sys/class/block/${DATAPART##*/}/start 2>/dev/null || echo 0) + $(cat /sys/class/block/${DATAPART##*/}/size 2>/dev/null || echo 0) ))
+if [ "$PSTART" -lt "$P3END" ] || [ "$P3END" -eq 0 ]; then
+	log "$PART is not after $DATAPART (start $PSTART): left alone"
+	exit 0
+fi
+
+# just created: format whatever old data the space held; otherwise only
+# when it has no filesystem yet (keeps music on an existing MUSIC partition)
+has_fs() {
+	[ -n "$(blkid -s TYPE -o value "$PART" 2>/dev/null)" ] || blkid "$PART" 2>/dev/null | grep -q TYPE=
+}
+if [ -n "$CREATED" ] || ! has_fs; then
+	M=$(awk -v d="$PART" '$1 == d { print $2; exit }' /proc/mounts)
+	[ -n "$M" ] && umount "$M" 2>/dev/null
 	log "formatting $PART as FAT32 (MUSIC)"
+	dd if=/dev/zero of="$PART" bs=1M count=4 2>/dev/null
 	mkfs.vfat -F 32 -n MUSIC "$PART" >/dev/null || exit 1
 fi
 sync
 touch "$FLAG"
 sync
+rm -f "$BUSY"
 MDEV=${PART##*/} ACTION=add /usr/lib/tinymusic/automount
 exit 0

@@ -3,6 +3,32 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.6.2 - 2026-12-05
+
+### Fixed
+- **Orange Pi 5 Plus: still no picture with 1.6.1.** The boot loader built
+  by BSPlayer (U-Boot 2026.01) never starts on board revision v1.2, so Linux
+  never ran. Armbian's build of the same U-Boot version does start on the
+  same board (tested). The image now contains Armbian's boot loader unchanged
+  (DDR init v1.20, U-Boot 2026.01, TF-A 2.13); see
+  `board/opi5plus/u-boot/README.md`.
+- **The MUSIC partition was created in the wrong place** (1.6.1): on the
+  first boot it was put in the small gap before the boot partition, over the
+  Orange Pi boot loader (on the Raspberry Pi in the 1-4 MiB gap). It is now
+  created after the settings partition, and is never formatted if it starts
+  before it.
+- **Orange Pi 5 Plus: the USB-C port (not the power port) did not work.**
+  The kernel built its USB controller as host-only, so the USB-C port's
+  controller chip (FUSB302) never started and the port's 5 V stayed off.
+  The controller is now built as dual-role, so USB-C sticks, hubs and
+  adapters work there.
+
+### Note for boards with a boot loader in the SPI flash
+The RK3588 starts a boot loader in the board's SPI flash before the SD card.
+An old Orange Pi boot loader there (2023, U-Boot 2017.09) does not start
+BSPlayer: the screen stays black. Erase the SPI flash once (for example from
+Orange Pi's own OS: `sudo dd if=/dev/zero of=/dev/mtdblock0 bs=1M count=16`).
+
 ## 1.6.1 - 2026-12-04
 
 ### Fixed

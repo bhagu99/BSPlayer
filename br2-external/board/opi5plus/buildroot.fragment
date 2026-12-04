@@ -3,10 +3,9 @@
 # own (together with configs/tinymusicos.fragment).
 #
 # Boot chain: RK3588 boot ROM -> u-boot-rockchip.bin at 32 KiB on the card
-# (Rockchip DDR init blob from rkbin + mainline U-Boot SPL + upstream TF-A BL31
-# + mainline U-Boot) -> extlinux.conf on the FAT boot partition -> mainline
-# Linux with the upstream rk3588-orangepi-5-plus device tree. This is the
-# combination Armbian boots this board with.
+# (Armbian's prebuilt file: Rockchip DDR init + U-Boot 2026.01 SPL + TF-A 2.13
+# BL31 + U-Boot) -> extlinux.conf on the FAT boot partition -> mainline Linux
+# with the upstream rk3588-orangepi-5-plus device tree.
 
 # ---------------------------------------------------------------- target
 BR2_aarch64=y
@@ -35,36 +34,9 @@ BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
 BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y
 
 # ---------------------------------------------------------------- boot loader
-# rkbin itself is pinned to a newer commit by build.sh (patch_buildroot): the
-# DDR init must be v1.2x, older versions leave newer boards (v1.2) dark.
-# Only the DDR init comes from rkbin; BL31 is upstream TF-A (no rkbin BL31,
-# which would override it).
-BR2_PACKAGE_ROCKCHIP_RKBIN=y
-BR2_PACKAGE_ROCKCHIP_RKBIN_TPL_FILENAME="bin/rk35/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.24.bin"
-BR2_PACKAGE_ROCKCHIP_RKBIN_BL31_FILENAME=""
-BR2_TARGET_ARM_TRUSTED_FIRMWARE=y
-BR2_TARGET_ARM_TRUSTED_FIRMWARE_CUSTOM_VERSION=y
-BR2_TARGET_ARM_TRUSTED_FIRMWARE_CUSTOM_VERSION_VALUE="v2.13.0"
-BR2_TARGET_ARM_TRUSTED_FIRMWARE_PLATFORM="rk3588"
-BR2_TARGET_ARM_TRUSTED_FIRMWARE_BL31=y
-# rk3588 builds only bl31.elf (the default "*.bin" finds nothing)
-BR2_TARGET_ARM_TRUSTED_FIRMWARE_IMAGES="bl31/bl31.elf"
-# U-Boot 2024.10 never started on a v1.2 board; v2026.01 is what Armbian uses
-BR2_TARGET_UBOOT=y
-BR2_TARGET_UBOOT_BUILD_SYSTEM_KCONFIG=y
-BR2_TARGET_UBOOT_CUSTOM_VERSION=y
-BR2_TARGET_UBOOT_CUSTOM_VERSION_VALUE="2026.01"
-BR2_TARGET_UBOOT_BOARD_DEFCONFIG="orangepi-5-plus-rk3588"
-BR2_TARGET_UBOOT_NEEDS_DTC=y
-BR2_TARGET_UBOOT_NEEDS_PYTHON3=y
-BR2_TARGET_UBOOT_NEEDS_PYLIBFDT=y
-BR2_TARGET_UBOOT_NEEDS_PYELFTOOLS=y
-BR2_TARGET_UBOOT_NEEDS_OPENSSL=y
-BR2_TARGET_UBOOT_NEEDS_GNUTLS=y
-BR2_TARGET_UBOOT_NEEDS_UTIL_LINUX=y
-BR2_TARGET_UBOOT_NEEDS_ATF_BL31=y
-BR2_TARGET_UBOOT_NEEDS_ATF_BL31_ELF=y
-BR2_TARGET_UBOOT_NEEDS_ROCKCHIP_RKBIN=y
+# Not built here: post-image.sh writes Armbian's prebuilt u-boot-rockchip.bin
+# (board/opi5plus/u-boot). U-Boot 2026.01 built by Buildroot never started on
+# a board revision v1.2; Armbian's build of the same version does.
 BR2_PACKAGE_HOST_DTC=y
 
 # ---------------------------------------------------------------- audio
