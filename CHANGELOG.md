@@ -3,7 +3,7 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
-## 1.5.2 - 2026-12-04
+## 1.5.3 - 2026-12-04
 
 ### Fixed
 - **Orange Pi 5 Plus: black screen.** Linux 6.18.y dropped a line from the
