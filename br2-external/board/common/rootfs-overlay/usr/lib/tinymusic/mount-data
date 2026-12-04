@@ -10,7 +10,7 @@ PATH=/sbin:/bin:/usr/sbin:/usr/bin
 DEV=$DATAPART
 OPTS=noatime,commit=30
 
-log() { echo "<5>tinymusicos: $*" > /dev/kmsg 2>/dev/null; }
+log() { echo "<5>bsplayer: $*" > /dev/kmsg 2>/dev/null; }
 
 mkdir -p /data 2>/dev/null
 
@@ -22,7 +22,7 @@ if [ -b "$DEV" ]; then
 	fi
 	if mount -t ext4 -o "$OPTS" "$DEV" /data 2>/dev/null; then
 		:
-	elif mke2fs -q -t ext4 -L TMOSDATA -F "$DEV" >/dev/null 2>&1 &&
+	elif mke2fs -q -t ext4 -L BSPDATA -F "$DEV" >/dev/null 2>&1 &&
 		mount -t ext4 -o "$OPTS" "$DEV" /data; then
 		log "data partition re-created (settings were reset)"
 	else

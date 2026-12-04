@@ -12,8 +12,8 @@ if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 524288 ]; then
 	mv -f "$LOG" "$LOG.1"
 fi
 
-echo "<5>tinymusicos: player starting" > /dev/kmsg
+echo "<5>bsplayer: player starting" > /dev/kmsg
 /usr/bin/tinymusic >> "$LOG" 2>&1
 rc=$?
-echo "<4>tinymusicos: player exited with status $rc, restarting" > /dev/kmsg
+echo "<4>bsplayer: player exited with status $rc, restarting" > /dev/kmsg
 sleep 1

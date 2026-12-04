@@ -1,4 +1,4 @@
-name: Build TinyMusicOS
+name: Build BSPlayer
 
 # What runs when:
 #   push to main/master, pull request -> player tests only (~5 min)
@@ -87,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # release file names carry the version: TinyMusicOS-1.3.1-RPi3B.img.gz
+      # release file names carry the version: BSPlayer-1.3.1-RPi3B.img.gz
       - name: Version
         run: |
           VER=$(cat VERSION)
@@ -119,12 +119,12 @@ jobs:
             br-${{ env.BUILDROOT_VERSION }}-
 
       - name: Build Docker build environment
-        run: docker build -t tinymusicos-builder .
+        run: docker build -t bsplayer-builder .
 
       - name: Build OS image
         run: |
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e BUILDROOT_VERSION -e BOARD \
-            -v "$PWD:/work" -w /work tinymusicos-builder bash ./build.sh all
+            -v "$PWD:/work" -w /work bsplayer-builder bash ./build.sh all
 
       # Saved even when the build fails, so a retry does not start from zero.
       - name: Save download + ccache caches
@@ -140,7 +140,7 @@ jobs:
         run: |
           cat "$DEPLOY/size-report-$REL.txt"
           {
-            echo "### TinyMusicOS $VER image - ${{ matrix.name }}"
+            echo "### BSPlayer $VER image - ${{ matrix.name }}"
             echo '```'
             cat "$DEPLOY/size-report-$REL.txt"
             echo
@@ -153,14 +153,14 @@ jobs:
         continue-on-error: true
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-utils
-          bash tests/qemu-smoke.sh "$DEPLOY/TinyMusicOS-$REL.img" output/rpi3b/build/images "$DEPLOY/qemu-serial.log"
+          bash tests/qemu-smoke.sh "$DEPLOY/BSPlayer-$REL.img" output/rpi3b/build/images "$DEPLOY/qemu-serial.log"
 
       - name: Upload image
         uses: actions/upload-artifact@v4
         with:
-          name: TinyMusicOS-${{ env.REL }}
+          name: BSPlayer-${{ env.REL }}
           path: |
-            ${{ env.DEPLOY }}/TinyMusicOS-${{ env.REL }}.img.gz
+            ${{ env.DEPLOY }}/BSPlayer-${{ env.REL }}.img.gz
             ${{ env.DEPLOY }}/*.sha256
             ${{ env.DEPLOY }}/SHA256SUMS-${{ env.REL }}
             ${{ env.DEPLOY }}/size-report-${{ env.REL }}.txt
@@ -170,9 +170,9 @@ jobs:
       - name: Upload configs and source
         uses: actions/upload-artifact@v4
         with:
-          name: TinyMusicOS-${{ env.REL }}-configs-and-source
+          name: BSPlayer-${{ env.REL }}-configs-and-source
           path: |
-            ${{ env.DEPLOY }}/TinyMusicOS-${{ env.VER }}-Source.zip
+            ${{ env.DEPLOY }}/BSPlayer-${{ env.VER }}-Source.zip
             ${{ env.DEPLOY }}/tinymusicos_defconfig
             ${{ env.DEPLOY }}/linux.config
             ${{ env.DEPLOY }}/busybox.config
@@ -193,11 +193,11 @@ jobs:
       - name: Collect release files
         run: |
           mkdir -p release
-          N="TinyMusicOS-$REL"
+          N="BSPlayer-$REL"
           cp "$DEPLOY/$N.img" "$DEPLOY/$N.img.gz" "$DEPLOY/$N.img.sha256" "$DEPLOY/$N.img.gz.sha256" release/
           cp "$DEPLOY/SHA256SUMS-$REL" "$DEPLOY/size-report-$REL.txt" release/
           # the source zip is identical for every board: publish it once
-          if [ "$BOARD" = rpi3b ]; then cp "$DEPLOY/TinyMusicOS-$VER-Source.zip" release/; fi
+          if [ "$BOARD" = rpi3b ]; then cp "$DEPLOY/BSPlayer-$VER-Source.zip" release/; fi
 
       - name: Upload release files
         uses: actions/upload-artifact@v4
@@ -237,7 +237,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          name: TinyMusicOS ${{ github.ref_name }}
+          name: BSPlayer ${{ github.ref_name }}
           body_path: release-notes.md
           files: release/*
           fail_on_unmatched_files: true

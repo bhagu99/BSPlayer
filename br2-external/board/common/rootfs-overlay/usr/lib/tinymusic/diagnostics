@@ -49,8 +49,8 @@ hexdump_() { # FILE: hex bytes, 16 per line
 }
 
 {
-	echo "BSPlayer / TinyMusicOS diagnostics report"
-	cat /etc/tinymusicos-release 2>/dev/null
+	echo "BSPlayer diagnostics report"
+	cat /etc/bsplayer-release 2>/dev/null
 	date
 	run uname -a
 	run uptime
@@ -150,7 +150,7 @@ echo "$(date) saved:${SAVED:- nothing} failed:${FAILED:- none}"
 
 if [ -n "$SAVED" ]; then
 	echo "Report saved as bsplayer-report.txt on:$SAVED${FAILED:+ (failed:$FAILED)}" > "$RESULT"
-	echo "<5>tinymusicos: diagnostics written to:$SAVED" > /dev/kmsg
+	echo "<5>bsplayer: diagnostics written to:$SAVED" > /dev/kmsg
 	exit 0
 fi
 if [ -z "$(awk '$2 ~ "^/media/" { print $2 }' /proc/mounts)" ]; then
@@ -158,5 +158,5 @@ if [ -z "$(awk '$2 ~ "^/media/" { print $2 }' /proc/mounts)" ]; then
 else
 	echo "Could not save the report on:$FAILED" > "$RESULT"
 fi
-echo "<4>tinymusicos: diagnostics: nowhere to write (report in $OUT)" > /dev/kmsg
+echo "<4>bsplayer: diagnostics: nowhere to write (report in $OUT)" > /dev/kmsg
 exit 1

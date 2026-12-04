@@ -2,9 +2,9 @@
 # Assembles the bootable microSD image. $1 = BINARIES_DIR
 #
 #  sdcard.img (MBR, 4 MiB aligned)
-#   p1  FAT32  TMOSBOOT  48 MiB   firmware, config.txt, cmdline.txt, kernel, DTBs
+#   p1  FAT32  BSPBOOT  48 MiB   firmware, config.txt, cmdline.txt, kernel, DTBs
 #   p2  squashfs (ro)             root filesystem
-#   p3  ext4   TMOSDATA  16 MiB   settings, queue, playlists
+#   p3  ext4   BSPDATA  16 MiB   settings, queue, playlists
 #   p4  FAT32  MUSIC              created on first boot from the remaining space
 set -euo pipefail
 
@@ -49,7 +49,7 @@ echo "post-image: $(ls "$STAGE/overlays" | wc -l) overlays, $(du -sh "$STAGE/ove
 cp "$BOARD_DIR/config.txt" "$STAGE/config.txt"
 cp "$BOARD_DIR/cmdline.txt" "$STAGE/cmdline.txt"
 cat > "$STAGE/README.txt" <<'EOF'
-TinyMusicOS boot partition.
+BSPlayer boot partition.
 config.txt  - firmware settings (display, audio, UART)
 cmdline.txt - kernel command line
 Music goes on a USB drive or on the "MUSIC" partition, not here.
@@ -70,7 +70,7 @@ CFG="$BIN/genimage-tinymusicos.cfg"
 {
 	echo "image boot.vfat {"
 	echo "	vfat {"
-	echo "		label = \"TMOSBOOT\""
+	echo "		label = \"BSPBOOT\""
 	echo "		files = {"
 	printf "%b" "$files" | sed '$ s/,$//'
 	echo "		}"
@@ -80,7 +80,7 @@ CFG="$BIN/genimage-tinymusicos.cfg"
 	echo
 	echo "image data.ext4 {"
 	echo "	ext4 {"
-	echo "		label = \"TMOSDATA\""
+	echo "		label = \"BSPDATA\""
 	echo "		use-mke2fs = true"
 	echo "	}"
 	echo "	size = 16M"

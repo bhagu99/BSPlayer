@@ -5,7 +5,7 @@
 #   bluealsa    - A2DP audio: sink (phone -> Pi) and source (Pi -> speakers)
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
-log() { echo "<5>tinymusicos: $*" > /dev/kmsg 2>/dev/null; }
+log() { echo "<5>bsplayer: $*" > /dev/kmsg 2>/dev/null; }
 
 mkdir -p /data/bluetooth /tmp/bluealsa
 chmod 700 /data/bluetooth

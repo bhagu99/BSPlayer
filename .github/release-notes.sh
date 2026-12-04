@@ -7,7 +7,7 @@
 set -eu
 V=${1#v}
 DIR=${2:-}
-REPO=${GITHUB_REPOSITORY:-bhagu99/TinyMusicOS}
+REPO=${GITHUB_REPOSITORY:-bhagu99/BSPlayer}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 NOTES=$(awk -v v="$V" '
@@ -20,8 +20,11 @@ fi
 echo "$NOTES" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'   # drop trailing blank lines
 
 atleast() { [ "$(printf '%s\n' "$1" "$V" | sort -V | head -n 1)" = "$1" ]; }
-# file names carry the version since 1.3.1 (TinyMusicOS-1.3.1-RPi3B.img.gz)
-if atleast 1.3.1; then
+# file names: BSPlayer-1.4.0-RPi3B.img.gz since the OS was renamed in 1.4.0,
+# TinyMusicOS-1.3.1-RPi3B.img.gz in 1.3.1, TinyMusicOS-RPi3B.img.gz before
+if atleast 1.4.0; then
+	P="BSPlayer-$V-" SRC="BSPlayer-$V-Source.zip" SUM="$V-"
+elif atleast 1.3.1; then
 	P="TinyMusicOS-$V-" SRC="TinyMusicOS-$V-Source.zip" SUM="$V-"
 else
 	P="TinyMusicOS-" SRC="TinyMusicOS-Source.zip" SUM=""

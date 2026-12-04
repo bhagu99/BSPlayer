@@ -1,4 +1,4 @@
-# TinyMusicOS / BSPlayer - Raspberry Pi 3 Model B boot configuration
+# BSPlayer - Raspberry Pi 3 Model B boot configuration
 # https://www.raspberrypi.com/documentation/computers/config_txt.html
 # This file is on the FAT boot partition: you can edit it from any PC.
 

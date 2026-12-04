@@ -1,4 +1,4 @@
-# TinyMusicOS: the root filesystem is a read-only squashfs. Everything that
+# BSPlayer: the root filesystem is a read-only squashfs. Everything that
 # changes at runtime lives in RAM, except /data (small ext4 partition for
 # settings/playlists, mounted by /usr/lib/tinymusic/mount-data).
 # <file system> <mount pt> <type>   <options>                          <dump> <pass>

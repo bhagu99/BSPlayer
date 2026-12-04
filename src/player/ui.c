@@ -775,7 +775,7 @@ static void draw_info(surface_t *s, int x, int y, int w, int h)
     char ub[64];
     if (read_small_file("/proc/uptime", ub, sizeof ub) > 0)
         up = atof(ub);
-    snprintf(l[0], sizeof l[0], "TinyMusicOS %s \xC2\xB7 display %s %dx%d", TM_VERSION, gfx_backend(), W, H);
+    snprintf(l[0], sizeof l[0], "BSPlayer %s \xC2\xB7 display %s %dx%d", TM_VERSION, gfx_backend(), W, H);
     snprintf(l[1], sizeof l[1], "Memory used %ld MB of %ld MB \xC2\xB7 player CPU %d%%",
              (tot > 0 && avail >= 0) ? (tot - avail) / 1024 : 0, tot > 0 ? tot / 1024 : 0, G.cpu_pct);
     snprintf(l[2], sizeof l[2], "CPU temperature %s \xC2\xB7 uptime %ld h %ld min", temp[0] ? temp : "n/a",

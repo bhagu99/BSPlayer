@@ -6,7 +6,7 @@
 # image, mounts the squashfs root, runs our init scripts and starts the player
 # (which then runs headless). Real-hardware testing is still required.
 #
-# usage: tests/qemu-smoke.sh output/rpi3b/deploy/TinyMusicOS-<version>-RPi3B.img output/rpi3b/build/images
+# usage: tests/qemu-smoke.sh output/rpi3b/deploy/BSPlayer-<version>-RPi3B.img output/rpi3b/build/images
 set -uo pipefail
 
 IMG="$1"
@@ -28,7 +28,7 @@ QPID=$!
 ok=0
 for _ in $(seq 1 140); do
 	sleep 1
-	if grep -q "tinymusicos: player starting" "$LOG" 2>/dev/null; then
+	if grep -q "bsplayer: player starting" "$LOG" 2>/dev/null; then
 		sleep 5
 		ok=1
 		break
@@ -41,7 +41,7 @@ wait $QPID 2>/dev/null
 echo "----- serial log (tail) -----"
 tail -n 60 "$LOG" 2>/dev/null
 echo "-----------------------------"
-for marker in "VFS: Mounted root (squashfs" "tinymusicos: rcS complete" "tinymusicos: player starting"; do
+for marker in "VFS: Mounted root (squashfs" "bsplayer: rcS complete" "bsplayer: player starting"; do
 	if grep -q "$marker" "$LOG" 2>/dev/null; then echo "PASS  $marker"; else echo "FAIL  $marker"; fi
 done
 if grep -q "player exited" "$LOG" 2>/dev/null; then

@@ -1,4 +1,4 @@
-# BusyBox applets TinyMusicOS relies on (merged into Buildroot's default config)
+# BusyBox applets BSPlayer relies on (merged into Buildroot's default config)
 CONFIG_MDEV=y
 CONFIG_FEATURE_MDEV_CONF=y
 CONFIG_FEATURE_MDEV_RENAME=y

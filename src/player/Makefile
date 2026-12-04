@@ -1,4 +1,4 @@
-# BSPlayer - the TinyMusicOS music player (binary: tinymusic).
+# BSPlayer - the music player (binary: tinymusic; the whole OS is also called BSPlayer).
 #
 # Native (desktop test):   make
 # Buildroot passes CC, CFLAGS, LDFLAGS and PKG_CONFIG on the command line,

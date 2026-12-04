@@ -1,8 +1,8 @@
-# Reproducible build environment for TinyMusicOS (Buildroot host requirements).
+# Reproducible build environment for BSPlayer (Buildroot host requirements).
 #
-#   docker build -t tinymusicos-builder .
+#   docker build -t bsplayer-builder .
 #   docker run --rm -t -u "$(id -u):$(id -g)" -e HOME=/tmp \
-#       -v "$PWD:/work" -w /work tinymusicos-builder ./build.sh
+#       -v "$PWD:/work" -w /work bsplayer-builder ./build.sh
 FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8

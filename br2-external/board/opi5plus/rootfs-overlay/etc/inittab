@@ -1,4 +1,4 @@
-# TinyMusicOS /etc/inittab (BusyBox init)
+# BSPlayer /etc/inittab (BusyBox init)
 #
 # No login prompt on the screen: the music player owns the display.
 # A root shell for maintenance is available on the serial console only

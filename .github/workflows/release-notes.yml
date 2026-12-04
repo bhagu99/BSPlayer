@@ -35,6 +35,6 @@ jobs:
               echo "::warning::$t: no CHANGELOG.md section, left unchanged"
               continue
             fi
-            gh release edit "$t" --title "TinyMusicOS $t" --notes-file notes.md
+            gh release edit "$t" --title "BSPlayer $t" --notes-file notes.md
             echo "updated $t"
           done

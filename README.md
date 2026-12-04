@@ -1,13 +1,13 @@
-# TinyMusicOS for Raspberry Pi 3 Model B and Orange Pi 5 Plus
+# BSPlayer for Raspberry Pi 3 Model B and Orange Pi 5 Plus
 
-A dedicated, offline music player operating system. Flash it, plug in a USB drive with music,
-connect speakers and a screen, power on, and the board boots straight into BSPlayer, a fullscreen music player.
+BSPlayer (called TinyMusicOS up to version 1.3.1) is a dedicated, offline music player operating system. Flash it, plug in a USB drive with music,
+connect speakers and a screen, power on, and the board boots straight into a fullscreen music player.
 There is no desktop, no login and no network stack.
 
 | Board | Image | Status |
 |---|---|---|
-| Raspberry Pi 3 Model B | `TinyMusicOS-<version>-RPi3B.img.gz` | tested on hardware by the user |
-| Orange Pi 5 Plus (RK3588) | `TinyMusicOS-<version>-OrangePi5Plus.img.gz` | **new in v1.3.0, not yet tested on hardware** |
+| Raspberry Pi 3 Model B | `BSPlayer-<version>-RPi3B.img.gz` | tested on hardware by the user |
+| Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | **new in v1.3.0, not yet tested on hardware** |
 
 ```
 Raspberry Pi firmware ─► Linux kernel (32-bit, custom config) ─► BusyBox init (rcS)
@@ -25,16 +25,16 @@ Orange Pi: U-Boot ─────► mainline Linux 6.18 LTS (64-bit)  ─┘
 
 ## 1. Quick start (users)
 
-1. Download `TinyMusicOS-<version>-RPi3B.img.gz` (e.g. `TinyMusicOS-1.3.1-RPi3B.img.gz`) from the
-   latest GitHub release (or the Actions artifact). Releases up to 1.3.0 have no version in the name.
-2. Check it: `sha256sum -c TinyMusicOS-1.3.1-RPi3B.img.gz.sha256`
+1. Download `BSPlayer-<version>-RPi3B.img.gz` (e.g. `BSPlayer-1.4.0-RPi3B.img.gz`) from the
+   latest GitHub release (or the Actions artifact). Older releases are named `TinyMusicOS-...`.
+2. Check it: `sha256sum -c BSPlayer-1.4.0-RPi3B.img.gz.sha256`
 3. Flash it to a microSD card (≥ 1 GB):
    * **Raspberry Pi Imager**: *Choose OS → Use custom* → select the `.img.gz` → *Write*.
      Skip the "OS customisation" step; it does not apply.
    * **balenaEtcher**: *Flash from file* → `.img.gz` → select card → *Flash*.
    * **Linux / macOS**:
      ```sh
-     gunzip -c TinyMusicOS-1.3.1-RPi3B.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+     gunzip -c BSPlayer-1.4.0-RPi3B.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
      ```
 4. Put the card in the Pi. Connect the HDMI display, speakers (3.5 mm jack or HDMI), a USB
    keyboard and/or mouse, and a USB drive with music. Power on.
@@ -43,7 +43,7 @@ On the first boot the free space on the card becomes a FAT32 partition called **
 Put the card in any PC and you can copy music onto it as well.
 
 ### Orange Pi 5 Plus
-1. Download `TinyMusicOS-<version>-OrangePi5Plus.img.gz` and flash it to a microSD card exactly as above.
+1. Download `BSPlayer-<version>-OrangePi5Plus.img.gz` and flash it to a microSD card exactly as above.
 2. Put the card in the **microSD slot**, connect a screen to **either HDMI output** (HDMI 1 or
    HDMI 2; not the HDMI *input*), speakers to the 3.5 mm jack or HDMI, and power the board
    through its **USB-C power port** (5 V / 4 A, or a USB-PD charger).
@@ -58,7 +58,7 @@ Differences from the Raspberry Pi:
 * **Boot order:** the RK3588 tries the SPI flash, then the eMMC, then the SD card. A board with
   an empty SPI flash and no eMMC module boots this card directly. A bootloader already in the
   SPI flash normally still finds and starts the card. If an OS on an eMMC module starts
-  instead, remove the module (or erase it) while using TinyMusicOS.
+  instead, remove the module (or erase it) while using BSPlayer.
 * **Boot settings** are in `extlinux/extlinux.conf` on the boot partition (instead of
   `config.txt` / `cmdline.txt`), e.g. to force a display mode.
 * **Serial console:** the 3-pin debug UART header, **1,500,000 baud** (`ttyS2`).
@@ -192,14 +192,14 @@ BOARD=opi5plus ./build.sh docker
 ./build.sh boards                # list the supported boards
 ```
 
-Outputs in `output/<board>/deploy/` (`<IMG>` = `TinyMusicOS-<version>-RPi3B` or `TinyMusicOS-<version>-OrangePi5Plus`,
+Outputs in `output/<board>/deploy/` (`<IMG>` = `BSPlayer-<version>-RPi3B` or `BSPlayer-<version>-OrangePi5Plus`,
 the version from `VERSION`):
 
 | File | Content |
 |---|---|
 | `<IMG>.img` | Bootable microSD image |
 | `<IMG>.img.gz` | Compressed image (flash this) |
-| `TinyMusicOS-<version>-Source.zip` | Complete source tree |
+| `BSPlayer-<version>-Source.zip` | Complete source tree |
 | `SHA256SUMS-<version>-<board>`, `*.sha256` | Checksums |
 | `tinymusicos_defconfig` | Fully merged Buildroot configuration |
 | `linux.config`, `busybox.config` | Final kernel / BusyBox configurations |
@@ -221,7 +221,7 @@ binaries (`rockchip-rkbin`), written at 32 KiB on the card.
 |---|---|
 | Push to `master`/`main`, pull request | **player** job only (about 5 min) |
 | Push a `v*` tag | **player** + **image** (both boards in parallel) + **release** with all files |
-| *Actions → Build TinyMusicOS → Run workflow* | **player** + **image** (artifacts, no release) |
+| *Actions → Build BSPlayer → Run workflow* | **player** + **image** (artifacts, no release) |
 
 1. **player**: compiles the player on Ubuntu, generates test tracks in every format, runs
    `--decode-test`, `--eq-test` and `--render-test` (every view and every theme at 1080p and
@@ -344,7 +344,7 @@ cat /proc/uptime                  # boot time (after the UI appears)
 free -m; grep -E 'MemTotal|MemAvailable' /proc/meminfo
 top -b -n 3 -d 5 | grep tinymusic # CPU while playing FLAC / MP3
 cat /tmp/log/tinymusic.log        # player log (RAM only)
-dmesg | grep tinymusicos          # mount/unmount events
+dmesg | grep bsplayer             # mount/unmount events
 aplay -l                          # should list Headphones and vc4hdmi
 ```
 Then plug and unplug USB drives during playback, switch outputs in Settings, and cut power

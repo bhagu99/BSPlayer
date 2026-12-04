@@ -1,5 +1,5 @@
 #!/bin/sh
-# TinyMusicOS early boot. Runs once, as fast as possible, then BusyBox init
+# BSPlayer early boot. Runs once, as fast as possible, then BusyBox init
 # starts the player. No other background services exist.
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
@@ -56,5 +56,5 @@ done
 # --- first boot: turn the unused SD card space into a MUSIC partition -------
 /usr/lib/tinymusic/music-partition >/tmp/log/music-partition.log 2>&1 &
 
-echo "<5>tinymusicos: rcS complete" > /dev/kmsg
+echo "<5>bsplayer: rcS complete" > /dev/kmsg
 exit 0

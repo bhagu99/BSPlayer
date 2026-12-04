@@ -3,6 +3,25 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.4.0 - 2026-12-04
+
+**TinyMusicOS is now called BSPlayer**, like the player it runs. The project has
+moved to <https://github.com/bhagu99/BSPlayer> (old links redirect).
+
+### Changed
+- **Image files are named `BSPlayer-<version>-<board>`**, e.g.
+  `BSPlayer-1.4.0-RPi3B.img.gz` and `BSPlayer-1.4.0-OrangePi5Plus.img.gz`.
+- **The SD card's partitions are labelled `BSPBOOT` and `BSPDATA`** (were
+  `TMOSBOOT` / `TMOSDATA`). On a PC the boot partition, which holds the
+  diagnostics report, now shows up as **BSPBOOT**.
+- **The system calls itself BSPlayer:** the Settings info line, the console
+  login banner, the release file `/etc/bsplayer-release` and the kernel log
+  messages (`bsplayer: ...`). The device name is `bsplayer`.
+
+### Known issues
+- Same as 1.3.1: the Waveshare 7" HDMI touch screen is still being investigated,
+  and the Orange Pi 5 Plus is not yet tested on hardware.
+
 ## 1.3.1 - 2026-12-03
 
 Touch-screen investigation and diagnostics-report fixes. Nothing changes in

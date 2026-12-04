@@ -1,4 +1,4 @@
-# TinyMusicOS kernel configuration fragment, applied on top of the Raspberry
+# BSPlayer kernel configuration fragment, applied on top of the Raspberry
 # Pi Foundation's bcm2709_defconfig (32-bit, BCM2836/BCM2837).
 # Built-in (=y) for everything needed to boot to the player, so no module
 # loading sits on the boot path; large unneeded subsystems are removed.

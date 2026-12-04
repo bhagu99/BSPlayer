@@ -8,7 +8,7 @@ PATH=/sbin:/bin:/usr/sbin:/usr/bin
 PART=$MUSICPART
 FLAG=/data/tinymusic/.music-partition-done
 
-log() { echo "<5>tinymusicos: $*" > /dev/kmsg 2>/dev/null; echo "$*"; }
+log() { echo "<5>bsplayer: $*" > /dev/kmsg 2>/dev/null; echo "$*"; }
 
 # done before and the partition is there: nothing to do (if it is missing,
 # e.g. the flag is from an earlier image, look again)

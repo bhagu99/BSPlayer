@@ -1978,7 +1978,7 @@ static int run_render_test(const char *prefix)
 
 static void usage(void)
 {
-    printf(TM_PLAYER_NAME " %s - fullscreen music player for TinyMusicOS\n\n"
+    printf(TM_PLAYER_NAME " %s - fullscreen music player\n\n"
            "usage: tinymusic [options]\n"
            "  --data DIR          settings/playlists directory (default /data/tinymusic)\n"
            "  --media DIR         treat DIR as connected storage (desktop testing; repeatable)\n"

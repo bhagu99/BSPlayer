@@ -13,7 +13,7 @@ ACTION=${ACTION:-${2:-add}}
 exec 9>/run/tinymusic/automount.lock
 flock 9
 
-log() { echo "<5>tinymusicos: $*" > /dev/kmsg 2>/dev/null; }
+log() { echo "<5>bsplayer: $*" > /dev/kmsg 2>/dev/null; }
 
 mounted_at() {
 	awk -v d="/dev/$DEV" '$1 == d { print $2; exit }' /proc/mounts

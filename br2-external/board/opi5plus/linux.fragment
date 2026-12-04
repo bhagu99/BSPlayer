@@ -1,4 +1,4 @@
-# TinyMusicOS kernel configuration fragment for the Orange Pi 5 Plus, applied
+# BSPlayer kernel configuration fragment for the Orange Pi 5 Plus, applied
 # on top of the mainline arm64 defconfig. Everything on the path to the
 # player is built in; other SoC families and large unneeded subsystems are
 # removed to keep the image small.

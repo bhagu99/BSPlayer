@@ -52,12 +52,12 @@ case "$BOARD" in
 opi5plus) BOARD_NAME="Orange Pi 5 Plus" ;;
 *)        BOARD_NAME="Raspberry Pi 3 Model B" ;;
 esac
-echo "$BOARD" > "$TARGET/etc/tinymusicos-board"
+echo "$BOARD" > "$TARGET/etc/bsplayer-board"
 cat > "$TARGET/etc/os-release" <<EOF
-NAME="TinyMusicOS"
-ID=tinymusicos
+NAME="BSPlayer"
+ID=bsplayer
 VERSION_ID="$VERSION"
-PRETTY_NAME="TinyMusicOS $VERSION ($BOARD_NAME)"
-HOME_URL="https://github.com/"
+PRETTY_NAME="BSPlayer $VERSION ($BOARD_NAME)"
+HOME_URL="https://github.com/bhagu99/BSPlayer"
 EOF
-echo "TinyMusicOS $VERSION ($BOARD_NAME)" > "$TARGET/etc/tinymusicos-release"
+echo "BSPlayer $VERSION ($BOARD_NAME)" > "$TARGET/etc/bsplayer-release"

@@ -9,4 +9,4 @@ config BR2_PACKAGE_TINYMUSIC
 	help
 	  BSPlayer: fullscreen music player rendered directly through
 	  DRM/KMS (fbdev fallback), decoding with FFmpeg and playing
-	  through ALSA. Part of TinyMusicOS.
+	  through ALSA. Part of BSPlayer.

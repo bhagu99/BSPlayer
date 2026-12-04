@@ -1,4 +1,4 @@
-# TinyMusicOS Buildroot configuration, shared by all boards.
+# BSPlayer Buildroot configuration, shared by all boards.
 #
 # build.sh combines, in this order (later assignments override earlier ones):
 #   1. the board's base defconfig from Buildroot, if it has one
@@ -20,8 +20,8 @@ BR2_CCACHE_DIR="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/../.cache/ccache"
 BR2_DL_DIR="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/../.cache/dl"
 
 # ---------------------------------------------------------------- system
-BR2_TARGET_GENERIC_HOSTNAME="tinymusic"
-BR2_TARGET_GENERIC_ISSUE="TinyMusicOS"
+BR2_TARGET_GENERIC_HOSTNAME="bsplayer"
+BR2_TARGET_GENERIC_ISSUE="BSPlayer"
 BR2_INIT_BUSYBOX=y
 BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
 # BR2_TARGET_GENERIC_GETTY is not set

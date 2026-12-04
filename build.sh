@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# TinyMusicOS build script.
+# BSPlayer build script.
 #
 #   ./build.sh               configure (if needed), build, package  (default)
 #   ./build.sh configure     only (re)generate the Buildroot .config
 #   ./build.sh image         build without re-configuring
 #   ./build.sh package       re-create the deploy folder from an existing build
-#   ./build.sh source        only create TinyMusicOS-<version>-Source.zip
+#   ./build.sh source        only create BSPlayer-<version>-Source.zip
 #   ./build.sh menuconfig | linux-menuconfig | busybox-menuconfig
 #   ./build.sh clean         remove output/<board>
 #   ./build.sh docker [cmd]  run any of the above inside the Docker build image
@@ -51,10 +51,10 @@ list_boards() {
 # sets BOARD_NAME IMAGE_SUFFIX BASE_DEFCONFIG KERNEL_CHECK REQUIRED_OPTIONS
 #      OPTIONAL_OPTIONS DEPLOY_EXTRA
 . "$BOARD_DIR/board.conf"
-# release file names carry the version: TinyMusicOS-1.3.1-RPi3B.img.gz
+# release file names carry the version: BSPlayer-1.3.1-RPi3B.img.gz
 REL="$VERSION-$IMAGE_SUFFIX"
-NAME="TinyMusicOS-$REL"
-SRCZIP="TinyMusicOS-$VERSION-Source.zip"
+NAME="BSPlayer-$REL"
+SRCZIP="BSPlayer-$VERSION-Source.zip"
 
 fetch_buildroot() {
 	[ -f "$BR_DIR/Makefile" ] && return 0
@@ -77,12 +77,12 @@ configure() {
 	fetch_buildroot
 	mkdir -p "$OUT" "$CACHE/dl" "$CACHE/ccache"
 	if [ -n "$BASE_DEFCONFIG" ]; then
-		msg "Configuring $BOARD_NAME: $BASE_DEFCONFIG + TinyMusicOS fragments"
+		msg "Configuring $BOARD_NAME: $BASE_DEFCONFIG + BSPlayer fragments"
 		brmake BR2_EXTERNAL="$EXT" "$BASE_DEFCONFIG"
 		cat "$FRAGMENT" "$BOARD_DIR/buildroot.fragment" >> "$OUT/.config"
 		brmake olddefconfig 2>&1 | grep -v 'override: reassigning' || true
 	else
-		msg "Configuring $BOARD_NAME: TinyMusicOS fragments"
+		msg "Configuring $BOARD_NAME: BSPlayer fragments"
 		cat "$FRAGMENT" "$BOARD_DIR/buildroot.fragment" > "$OUT/tinymusicos_combined_defconfig"
 		brmake BR2_EXTERNAL="$EXT" BR2_DEFCONFIG="$OUT/tinymusicos_combined_defconfig" defconfig
 	fi
@@ -150,7 +150,7 @@ package() {
 	mkdir -p "$DEPLOY"
 	msg "Packaging release files in $DEPLOY"
 	# files of earlier versions would end up in the release too
-	rm -f "$DEPLOY"/TinyMusicOS-*.img "$DEPLOY"/TinyMusicOS-*.img.gz "$DEPLOY"/TinyMusicOS-*.sha256 "$DEPLOY"/TinyMusicOS-*Source.zip "$DEPLOY"/SHA256SUMS-* "$DEPLOY"/size-report-*
+	rm -f "$DEPLOY"/TinyMusicOS-* "$DEPLOY"/BSPlayer-*.img "$DEPLOY"/BSPlayer-*.img.gz "$DEPLOY"/BSPlayer-*.sha256 "$DEPLOY"/BSPlayer-*Source.zip "$DEPLOY"/SHA256SUMS-* "$DEPLOY"/size-report-*
 	cp "$img" "$DEPLOY/$NAME.img"
 	gzip -9 -n -f -k "$DEPLOY/$NAME.img"
 	cp "$OUT/tinymusicos_defconfig" "$DEPLOY/tinymusicos_defconfig" 2>/dev/null ||
@@ -173,7 +173,7 @@ package() {
 size_report() {
 	local i="$OUT/images"
 	local mb='{ printf "%.1f MiB", $1 / 1048576 }'
-	echo "TinyMusicOS $VERSION ($BOARD_NAME) - size report"
+	echo "BSPlayer $VERSION ($BOARD_NAME) - size report"
 	echo "  image (uncompressed) : $(stat -c %s "$DEPLOY/$NAME.img" | awk "$mb")"
 	echo "  image (gzip -9)      : $(stat -c %s "$DEPLOY/$NAME.img.gz" | awk "$mb")"
 	echo "  root filesystem      : $(stat -c %s "$i/rootfs.squashfs" | awk "$mb") (squashfs)"
@@ -191,9 +191,9 @@ size_report() {
 
 run_docker() {
 	command -v docker >/dev/null || die "docker not found"
-	docker build -t tinymusicos-builder "$ROOT"
+	docker build -t bsplayer-builder "$ROOT"
 	docker run --rm -t -u "$(id -u):$(id -g)" -e HOME=/tmp -e JOBS -e BUILDROOT_VERSION -e BOARD="$BOARD" \
-		-v "$ROOT:/work" -w /work tinymusicos-builder ./build.sh "$@"
+		-v "$ROOT:/work" -w /work bsplayer-builder ./build.sh "$@"
 }
 
 case "${1:-all}" in

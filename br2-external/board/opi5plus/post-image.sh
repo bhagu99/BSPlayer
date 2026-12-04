@@ -5,9 +5,9 @@
 #  sdcard.img (MBR)
 #   32 KiB   U-Boot (u-boot-rockchip.bin: DDR init + SPL + BL31 + U-Boot),
 #            outside the partition table, read by the RK3588 boot ROM
-#   p1  FAT32  TMOSBOOT  64 MiB at 16 MiB   kernel, device tree, extlinux.conf
+#   p1  FAT32  BSPBOOT  64 MiB at 16 MiB   kernel, device tree, extlinux.conf
 #   p2  squashfs (ro)                        root filesystem
-#   p3  ext4   TMOSDATA  16 MiB              settings, queue, playlists
+#   p3  ext4   BSPDATA  16 MiB              settings, queue, playlists
 #   p4  FAT32  MUSIC     created on first boot from the remaining space
 set -euo pipefail
 
@@ -27,7 +27,7 @@ mkdir -p "$STAGE/extlinux"
 cp "$BIN/Image" "$BIN/$DTB" "$STAGE/"
 cp "$BOARD_DIR/extlinux.conf" "$STAGE/extlinux/extlinux.conf"
 cat > "$STAGE/README.txt" <<'EOF'
-TinyMusicOS boot partition (Orange Pi 5 Plus).
+BSPlayer boot partition (Orange Pi 5 Plus).
 extlinux/extlinux.conf - kernel command line (display mode, console)
 Music goes on a USB drive or on the "MUSIC" partition, not here.
 EOF
@@ -44,7 +44,7 @@ CFG="$BIN/genimage-tinymusicos.cfg"
 cat > "$CFG" <<EOF
 image boot.vfat {
 	vfat {
-		label = "TMOSBOOT"
+		label = "BSPBOOT"
 		files = {
 			"tmos-boot/Image",
 			"tmos-boot/$DTB",
@@ -57,7 +57,7 @@ image boot.vfat {
 
 image data.ext4 {
 	ext4 {
-		label = "TMOSDATA"
+		label = "BSPDATA"
 		use-mke2fs = true
 	}
 	size = 16M
