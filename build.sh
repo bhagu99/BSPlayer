@@ -12,8 +12,12 @@
 #   ./build.sh boards        list the supported boards
 #
 # Board: --board <name> before the command, or BOARD=<name> (default rpi3b):
-#   rpi3b     Raspberry Pi 3 Model B
-#   opi5plus  Orange Pi 5 Plus
+#   rpi3b          Raspberry Pi 3 Model B
+#   opi5plus       Orange Pi 5 Plus
+#   rpi3b-next     Raspberry Pi 3 Model B with a newer kernel
+#   opi5plus-next  Orange Pi 5 Plus with a newer kernel
+# A board folder whose board.conf sets BASE_BOARD is a variant of that board:
+# its buildroot.fragment is applied after the base board's one.
 #   e.g.  ./build.sh --board opi5plus      BOARD=opi5plus ./build.sh docker
 # Output: output/<board>/build (Buildroot), output/<board>/deploy (release files)
 #
@@ -43,14 +47,21 @@ die() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 list_boards() {
 	local d
 	for d in "$EXT"/board/*/board.conf; do
-		( . "$d"; printf '  %-10s %s\n' "$(basename "$(dirname "$d")")" "$BOARD_NAME" )
+		( . "$d"; printf '  %-14s %s\n' "$(basename "$(dirname "$d")")" "$BOARD_NAME" )
 	done
 }
 
 [ -f "$BOARD_DIR/board.conf" ] || { echo "unknown board '$BOARD'; supported:" >&2; list_boards >&2; exit 1; }
 # sets BOARD_NAME IMAGE_SUFFIX BASE_DEFCONFIG KERNEL_CHECK REQUIRED_OPTIONS
-#      OPTIONAL_OPTIONS DEPLOY_EXTRA
+#      OPTIONAL_OPTIONS DEPLOY_EXTRA, and BASE_BOARD for a variant
+BASE_BOARD=""
 . "$BOARD_DIR/board.conf"
+# Buildroot fragments: the base board's (variants only), then this board's
+BOARD_FRAGMENTS="$BOARD_DIR/buildroot.fragment"
+if [ -n "$BASE_BOARD" ]; then
+	[ -f "$EXT/board/$BASE_BOARD/buildroot.fragment" ] || { echo "unknown base board '$BASE_BOARD'" >&2; exit 1; }
+	BOARD_FRAGMENTS="$EXT/board/$BASE_BOARD/buildroot.fragment $BOARD_FRAGMENTS"
+fi
 # release file names carry the version: BSPlayer-1.3.1-RPi3B.img.gz
 REL="$VERSION-$IMAGE_SUFFIX"
 NAME="BSPlayer-$REL"
@@ -105,11 +116,11 @@ configure() {
 	if [ -n "$BASE_DEFCONFIG" ]; then
 		msg "Configuring $BOARD_NAME: $BASE_DEFCONFIG + BSPlayer fragments"
 		brmake BR2_EXTERNAL="$EXT" "$BASE_DEFCONFIG"
-		cat "$FRAGMENT" "$BOARD_DIR/buildroot.fragment" >> "$OUT/.config"
+		cat "$FRAGMENT" $BOARD_FRAGMENTS >> "$OUT/.config"
 		brmake olddefconfig 2>&1 | grep -v 'override: reassigning' || true
 	else
 		msg "Configuring $BOARD_NAME: BSPlayer fragments"
-		cat "$FRAGMENT" "$BOARD_DIR/buildroot.fragment" > "$OUT/tinymusicos_combined_defconfig"
+		cat "$FRAGMENT" $BOARD_FRAGMENTS > "$OUT/tinymusicos_combined_defconfig"
 		brmake BR2_EXTERNAL="$EXT" BR2_DEFCONFIG="$OUT/tinymusicos_combined_defconfig" defconfig
 	fi
 
@@ -192,7 +203,9 @@ package() {
 	bc=$(ls -d "$OUT"/build/busybox-*/.config 2>/dev/null | head -n1 || true)
 	[ -n "$bc" ] && cp "$bc" "$DEPLOY/busybox.config"
 	local f
-	for f in $DEPLOY_EXTRA; do cp "$BOARD_DIR/$f" "$DEPLOY/"; done
+	for f in $DEPLOY_EXTRA; do
+		if [ -f "$BOARD_DIR/$f" ]; then cp "$BOARD_DIR/$f" "$DEPLOY/"; else cp "$EXT/board/$BASE_BOARD/$f" "$DEPLOY/"; fi
+	done
 	package_source
 	(cd "$DEPLOY" && sha256sum "$NAME.img" "$NAME.img.gz" "$SRCZIP" > "SHA256SUMS-$REL" &&
 		sha256sum "$NAME.img" > "$NAME.img.sha256" &&

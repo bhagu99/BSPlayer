@@ -1,0 +1,5 @@
+# Raspberry Pi 3B, newer kernel: on top of board/rpi3b/linux.fragment.
+
+# RTL8811AU/8821AU USB Wi-Fi (TP-Link Archer T2U Nano etc.), in rtw88 since
+# 6.13; firmware rtw88/rtw8821a_fw.bin is in the common overlay
+CONFIG_RTW88_8821AU=m

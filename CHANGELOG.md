@@ -3,18 +3,33 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.7.2 - 2026-12-05
+
+**Two more images: the same player with newer Linux kernels.** Each board now
+has a second image to try:
+
+- **Raspberry Pi 3B, newer kernel**: Raspberry Pi's current kernel (6.18,
+  long-term series) instead of 6.1. More USB Wi-Fi chips work with the
+  kernel's own drivers (the TP-Link Archer T2U Nano no longer needs a separate
+  driver), and Bluetooth and USB have three more years of fixes.
+- **Orange Pi 5 Plus, newer kernel**: the newest Linux release (7.3) instead
+  of 6.18, with the newest RK3588 support.
+
+The normal images are unchanged and stay the recommended ones. The newer
+kernel images are for testing: if something works worse with one, use the
+normal image and please report it.
+
 ## 1.7.1 - 2026-12-05
 
 **Wi-Fi on the Raspberry Pi 3B, and an on-screen keyboard.** In 1.7.0 the Pi
-showed "No Wi-Fi adapter", both for its built-in Wi-Fi and for USB Wi-Fi
-sticks. YouTube search and Wi-Fi passwords can now be typed without a keyboard.
+did not find USB Wi-Fi sticks. YouTube search and Wi-Fi passwords can now be
+typed without a keyboard.
 
 ### Fixed
-- Raspberry Pi 3B: Wi-Fi drivers could not load. The Pi kernel packed its
-  drivers in a compressed form that the Pi's driver loader cannot unpack, so
-  they are now stored uncompressed (as on the Orange Pi).
 - Raspberry Pi 3B: the firmware for USB Wi-Fi sticks (MediaTek MT7601U,
   Realtek, Ralink) was missing from the image. The build now checks for it.
+  (The kernel's drivers are also stored uncompressed now, as on the Orange Pi;
+  this was not needed, the Pi could already load compressed ones.)
 - Bluetooth pairing: the code dialog could stay on screen with the code of an
   earlier attempt (for example after the pairing was refused because
   "Visible to phones" had timed out, a message the dialog then covered). A

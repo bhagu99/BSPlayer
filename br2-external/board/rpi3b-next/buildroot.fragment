@@ -1,0 +1,15 @@
+# Raspberry Pi 3B, newer kernel: applied after board/rpi3b/buildroot.fragment.
+#
+# Raspberry Pi's kernel from its default branch rpi-6.18.y (6.18.66, long-term
+# series) instead of the 6.1 kernel that Buildroot 2024.02 pins. The commit id
+# pins the source.
+BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="$(call github,raspberrypi,linux,c9052a63bb0e133439573d6eb78cfa98c36f19bf)/linux-c9052a63bb0e133439573d6eb78cfa98c36f19bf.tar.gz"
+# since 6.5 the device trees are in arch/arm/boot/dts/broadcom/
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="broadcom/bcm2710-rpi-3-b broadcom/bcm2710-rpi-3-b-plus broadcom/bcm2710-rpi-cm3"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/rpi3b/linux.fragment $(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/rpi3b-next/linux.fragment"
+# The C library is built against fixed 6.6 headers (the defconfig says "same
+# as the kernel, 6.1", which no longer matches); older headers are fine.
+# BR2_KERNEL_HEADERS_AS_KERNEL is not set
+BR2_KERNEL_HEADERS_6_6=y
+# the kernel has the RTL8811AU/8821AU driver itself (rtw88)
+# BR2_PACKAGE_RTL8821AU is not set

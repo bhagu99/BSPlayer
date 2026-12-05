@@ -1,0 +1,9 @@
+# Orange Pi 5 Plus, newer kernel: applied after board/opi5plus/buildroot.fragment.
+#
+# The newest stable mainline kernel instead of the 6.18 long-term one. RK3588
+# support keeps improving upstream (video decoding, PCIe, the board's own
+# Wi-Fi/Bluetooth card).
+BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="7.3.7"
+# the patch in board/opi5plus/linux-patches fixes a 6.18.y stable mistake;
+# mainline has the proper fix
+BR2_LINUX_KERNEL_PATCH=""

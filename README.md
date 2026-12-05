@@ -8,6 +8,12 @@ There is no desktop and no login. With a network cable or Wi-Fi it also plays **
 |---|---|---|
 | Raspberry Pi 3 Model B | `BSPlayer-<version>-RPi3B.img.gz` | tested on hardware by the user |
 | Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | **new in v1.3.0, not yet tested on hardware** |
+| Raspberry Pi 3 Model B, newer kernel | `BSPlayer-<version>-RPi3B-NewKernel.img.gz` | test image (since v1.7.2) |
+| Orange Pi 5 Plus, newer kernel | `BSPlayer-<version>-OrangePi5Plus-NewKernel.img.gz` | test image (since v1.7.2) |
+
+The *newer kernel* images are the same player with a newer Linux kernel: Raspberry Pi's current
+6.18 kernel instead of 6.1 on the Pi, the newest mainline kernel instead of 6.18 on the Orange Pi.
+Use the normal image unless you want to try them.
 
 ```
 Raspberry Pi firmware ─► Linux kernel (32-bit, custom config) ─► BusyBox init (rcS)
@@ -256,6 +262,8 @@ first build (most of it is the cross-toolchain and kernel).
 ```sh
 ./build.sh                       # Raspberry Pi 3B (default board)
 ./build.sh --board opi5plus      # Orange Pi 5 Plus
+./build.sh --board rpi3b-next    # the same boards with newer kernels
+./build.sh --board opi5plus-next #   (board/*-next: variants of the boards above)
 ./build.sh docker                # same, inside the reproducible Docker image
 BOARD=opi5plus ./build.sh docker
 ./build.sh boards                # list the supported boards

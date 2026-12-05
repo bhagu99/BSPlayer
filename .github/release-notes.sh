@@ -37,6 +37,8 @@ has() {
 		[ -e "$DIR/$P$1.img.gz" ]
 	elif [ "$1" = OrangePi5Plus ]; then
 		atleast 1.3.0
+	elif [ "${1%-NewKernel}" != "$1" ]; then
+		atleast 1.7.2
 	fi
 }
 
@@ -51,6 +53,17 @@ Each board has its own image. Download the \`.img.gz\` for your board:
 EOF
 has RPi3B && echo "| Raspberry Pi 3 Model B | \`${P}RPi3B.img.gz\` |"
 has OrangePi5Plus && echo "| Orange Pi 5 Plus (RK3588) | \`${P}OrangePi5Plus.img.gz\` |"
+has RPi3B-NewKernel && echo "| Raspberry Pi 3 Model B, newer kernel (test) | \`${P}RPi3B-NewKernel.img.gz\` |"
+has OrangePi5Plus-NewKernel && echo "| Orange Pi 5 Plus, newer kernel (test) | \`${P}OrangePi5Plus-NewKernel.img.gz\` |"
+if has RPi3B-NewKernel || has OrangePi5Plus-NewKernel; then
+	cat <<'NOTE'
+
+The *newer kernel* images are the same player with a newer Linux kernel (Raspberry Pi:
+Raspberry Pi's current 6.18 kernel instead of 6.1; Orange Pi: the newest mainline kernel
+instead of 6.18). They are for testing: if something works worse than with the normal
+image, use the normal one and please report it.
+NOTE
+fi
 cat <<EOF
 
 The \`.img\` files are the same images uncompressed. \`SHA256SUMS-$SUM<board>\` and the
