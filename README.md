@@ -130,8 +130,8 @@ In the **Themes** view, the arrow keys (or a click, or the mouse wheel) move thr
 cards and apply each theme instantly.
 
 ### YouTube and YouTube Music
-Two views search and play YouTube; they need an internet connection (see *Network* below) and a
-USB keyboard for typing.
+Two views search and play YouTube; they need an internet connection (see *Network* below).
+Type with the on-screen keyboard (tap or click the search box) or a USB keyboard.
 
 * **YouTube** (key 4): a grid of videos with thumbnails. Type a search and press Enter; the arrow
   keys move through the results, Enter plays a video fullscreen (the same player and controls as
@@ -141,6 +141,10 @@ USB keyboard for typing.
   speakers work as for your own music.
 * **/** jumps to the search box from anywhere in these views (or click it, or ↑ from the first
   result). Esc leaves the search box.
+* **On-screen keyboard:** comes up at the bottom when you tap or click the search box, or the
+  Wi-Fi password field. ⇧ capitalises the next letter (tap it twice: caps lock), ?123 switches to
+  digits and symbols, ⌫ deletes, ⌨ hides the keyboard, and Search (Connect for Wi-Fi) finishes.
+  Typing on a real keyboard hides it.
 * *Settings → YouTube: video quality* limits the picture size (automatic: 720p on the Raspberry Pi
   3B, 1080p on the Orange Pi 5 Plus). Pictures are H.264, which the Pi decodes in hardware.
 * YouTube changes its site from time to time and then needs a newer **yt-dlp** (the program that

@@ -7,6 +7,7 @@
 #include "input.h"
 #include "media.h"
 #include "net.h"
+#include "osk.h"
 #include "util.h"
 #include "video.h"
 #include "videopos.h"
@@ -2146,6 +2147,7 @@ static void wifi_choose(int i)
             toast("Could not connect to %s", a.ssid);
     } else {
         str_copy(G.wifi_ssid, sizeof G.wifi_ssid, a.ssid);
+        G.osk_page = G.osk_shift = 0;
         memset(G.wifi_pass, 0, sizeof G.wifi_pass);
         G.wifi_sae = a.sae_only;
         G.wifi_show = 0;
@@ -2475,16 +2477,30 @@ static int key_char(int code, int shift)
     return 0;
 }
 
+/* removes the last (UTF-8) character */
+static void text_backspace(char *buf)
+{
+    size_t len = strlen(buf);
+    while (len > 0 && ((unsigned char)buf[len - 1] & 0xC0) == 0x80)
+        len--;
+    if (len > 0)
+        len--;
+    buf[len] = 0;
+}
+
+static void text_append(char *buf, size_t n, const char *t)
+{
+    size_t len = strlen(buf), tl = strlen(t);
+    if (len + tl < n)
+        memcpy(buf + len, t, tl + 1);
+}
+
 /* typing into buf: characters, Backspace. Returns 1 if the key was used. */
 static int text_key(char *buf, size_t n, int code)
 {
     size_t len = strlen(buf);
     if (code == KEY_BACKSPACE) {
-        while (len > 0 && ((unsigned char)buf[len - 1] & 0xC0) == 0x80) /* whole UTF-8 characters */
-            len--;
-        if (len > 0)
-            len--;
-        buf[len] = 0;
+        text_backspace(buf);
         return 1;
     }
     int c = G.ctrl ? 0 : key_char(code, G.shift);
@@ -2495,6 +2511,76 @@ static int text_key(char *buf, size_t n, int code)
         buf[len + 1] = 0;
     }
     return 1;
+}
+
+/* ---------------- on-screen keyboard ---------------- */
+
+/* what the on-screen keyboard types into: the Wi-Fi password, or the search
+ * box of the YouTube view that has the focus. *kind: -1 password, else YT_* */
+static char *osk_target(size_t *n, int *kind)
+{
+    if (G.dialog == DLG_WIFI_PASS) {
+        *n = sizeof G.wifi_pass;
+        *kind = -1;
+        return G.wifi_pass;
+    }
+    if (G.dialog || G.vp.active)
+        return NULL;
+    int k = yt_kind(G.view);
+    if (k < 0 || !G.search_focus[k])
+        return NULL;
+    *n = sizeof G.search[k];
+    *kind = k;
+    return G.search[k];
+}
+
+int osk_visible(void)
+{
+    size_t n;
+    int kind;
+    return G.osk_want && osk_target(&n, &kind) != NULL;
+}
+
+static void osk_press(int arg)
+{
+    const osk_key_t *k = osk_key(G.osk_page, arg / 32, arg % 32);
+    size_t n;
+    int kind;
+    char *buf = osk_target(&n, &kind);
+    if (!k || !buf)
+        return;
+    int64_t now = now_ms();
+    switch (k->code) {
+    case OSK_CHAR:
+        text_append(buf, n, G.osk_shift && k->hi ? k->hi : k->lo);
+        if (G.osk_shift == 1 && k->hi)
+            G.osk_shift = 0;
+        break;
+    case OSK_SPACE: text_append(buf, n, " "); break;
+    case OSK_BKSP: text_backspace(buf); break;
+    case OSK_SHIFT: /* tap: next letter; double tap: caps lock; tap again: off */
+        if (G.osk_shift == 1 && now - G.osk_shift_t < 400)
+            G.osk_shift = 2;
+        else
+            G.osk_shift = G.osk_shift ? 0 : 1;
+        G.osk_shift_t = now;
+        break;
+    case OSK_PAGE: G.osk_page = !G.osk_page; break;
+    case OSK_HIDE:
+        G.osk_want = 0;
+        if (kind >= 0)
+            G.search_focus[kind] = 0;
+        break;
+    case OSK_ENTER:
+        G.osk_down = 0;
+        if (kind < 0)
+            dialog_confirm();
+        else
+            yt_submit(kind);
+        G.osk_shift = 0;
+        break;
+    }
+    G.dirty |= DIRTY_FULL;
 }
 
 static void on_key(int code, int val)
@@ -2509,6 +2595,10 @@ static void on_key(int code, int val)
     }
     if (val == 0)
         return;
+    if (G.osk_want) { /* a real keyboard: the on-screen one is not needed */
+        G.osk_want = 0;
+        G.dirty |= DIRTY_FULL;
+    }
     int rep = val == 2;
     if (G.dialog == DLG_WIFI_PASS) { /* typing the password */
         if (code == KEY_ENTER || code == KEY_KPENTER) {
@@ -2807,6 +2897,7 @@ static float hit_frac(const hit_t *h)
 
 static void mouse_down(void)
 {
+    G.osk_want = 1; /* typing after a tap or click: on-screen keyboard */
     const hit_t *hp = ui_hit_test(G.mouse_x, G.mouse_y);
     if (!hp)
         return;
@@ -2860,14 +2951,26 @@ static void mouse_down(void)
         }
         break;
     case A_BT_RESET: open_dialog(DLG_BT_RESET, NULL); break;
-    case A_SEARCH:
+    case A_SEARCH: /* the Search button */
         if (h.arg >= 0 && h.arg < YT_KINDS) {
-            if (G.search_focus[h.arg] && G.search[h.arg][0]) /* the search button */
+            if (G.search[h.arg][0])
                 yt_submit(h.arg);
             else
                 G.search_focus[h.arg] = 1;
             G.dirty |= DIRTY_FULL;
         }
+        break;
+    case A_SEARCH_BOX: /* the box: type (on-screen keyboard) */
+        if (h.arg >= 0 && h.arg < YT_KINDS) {
+            if (!G.search_focus[h.arg])
+                G.osk_page = G.osk_shift = 0;
+            G.search_focus[h.arg] = 1;
+            G.dirty |= DIRTY_FULL;
+        }
+        break;
+    case A_OSK:
+        G.osk_down = h.arg + 1;
+        osk_press(h.arg);
         break;
     case A_NET_SCAN: net_scan(); break;
     case A_NET_FORGET:
@@ -2924,6 +3027,10 @@ static void mouse_down(void)
 
 static void mouse_up(void)
 {
+    if (G.osk_down) {
+        G.osk_down = 0;
+        G.dirty |= DIRTY_FULL;
+    }
     if (G.drag == A_SEEKBAR && G.as.dur > 0)
         audio_seek(G.drag_frac * G.as.dur);
     else if (G.drag == A_V_STRIP && G.as.dur > 0) {
@@ -3049,6 +3156,7 @@ static void touch_transform(int *x, int *y)
 
 static void touch_begin(void)
 {
+    G.osk_want = 1;
     G.touch_down = 1;
     G.touch_scrolling = 0;
     G.touch_start_x = G.mouse_x;
@@ -3293,6 +3401,34 @@ static int run_render_test(const char *prefix)
         rc = 1;
     printf("wrote %s\n", path);
     G.dialog = DLG_NONE;
+
+    /* the on-screen keyboard: YouTube search (letters), Wi-Fi password (symbols) */
+    G.view = V_YOUTUBE;
+    G.search_focus[YT_VIDEO] = 1;
+    str_copy(G.search[YT_VIDEO], sizeof G.search[YT_VIDEO], "lofi hip");
+    G.osk_want = 1;
+    G.osk_shift = 1;
+    ui_render(1);
+    snprintf(path, sizeof path, "%s-keyboard.ppm", prefix);
+    if (gfx_save_ppm(path) < 0)
+        rc = 1;
+    printf("wrote %s\n", path);
+    G.view = V_NETWORK;
+    str_copy(G.wifi_ssid, sizeof G.wifi_ssid, "HomeWiFi");
+    str_copy(G.wifi_pass, sizeof G.wifi_pass, "secret");
+    G.osk_page = 1;
+    G.osk_shift = 0;
+    G.dialog = DLG_WIFI_PASS;
+    ui_render(1);
+    snprintf(path, sizeof path, "%s-keyboard-wifi.ppm", prefix);
+    if (gfx_save_ppm(path) < 0)
+        rc = 1;
+    printf("wrote %s\n", path);
+    G.dialog = DLG_NONE;
+    G.osk_want = G.osk_page = 0;
+    G.search_focus[YT_VIDEO] = 0;
+    G.search[YT_VIDEO][0] = 0;
+    memset(G.wifi_pass, 0, sizeof G.wifi_pass);
 
     /* video playback: the overlay, the Options sheet, the resume question */
     if (G.vidn > 0) {

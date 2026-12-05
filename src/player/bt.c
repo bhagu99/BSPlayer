@@ -63,6 +63,7 @@ static int64_t scan_until, stream_stop_at, allow_pair_until;
 static int bluez_up, alias_set;
 static int64_t agent_retry_at, receiver_check_at;
 static DBusMessage *prompt_msg; /* agent request waiting for the user's answer */
+static int64_t prompt_until;     /* the pairing dialog goes away after this */
 
 static void set_alias(void);
 static void prompt_clear(void);
@@ -690,9 +691,23 @@ static void prompt_clear(void)
     }
 }
 
+/* the phone gave up or started over: say no to a request still waiting */
+static void prompt_reject_pending(void)
+{
+    if (!prompt_msg)
+        return;
+    DBusMessage *r = dbus_message_new_error(prompt_msg, "org.bluez.Error.Canceled", "Superseded");
+    dbus_connection_send(C, r, NULL);
+    dbus_message_unref(r);
+    dbus_connection_flush(C);
+}
+
 static void prompt_set(int kind, const char *dpath, const char *code, DBusMessage *wait)
 {
+    prompt_reject_pending();
     prompt_clear();
+    /* phones give up on a pairing after about 30 s: never show an old code */
+    prompt_until = now_ms() + 45000;
     bt_dev_t *d = dpath ? dev_by_path(dpath, 0) : NULL;
     BT.prompt.kind = kind;
     if (d)
@@ -795,6 +810,11 @@ static DBusHandlerResult agent_msg(DBusConnection *c, DBusMessage *m, void *ud)
     }
     if (!r) {
         LOG("bt: rejected %s (BSPlayer not visible and no pairing started)", mem);
+        /* a dialog from an earlier attempt must not stay up with its old code */
+        if (strcmp(mem, "AuthorizeService")) {
+            prompt_reject_pending();
+            prompt_clear();
+        }
         r = dbus_message_new_error(m, "org.bluez.Error.Rejected", "Make BSPlayer visible first");
         if (strcmp(mem, "AuthorizeService"))
             msg("Pairing refused: tap \xE2\x80\x9CMake visible to phones\xE2\x80\x9D on BSPlayer first");
@@ -1027,6 +1047,11 @@ void bt_tick(void)
             BT.receiver_ok = ok;
             events |= BTEV_DEVICES;
         }
+    }
+    if (BT.prompt.kind != BT_PROMPT_NONE && now >= prompt_until) {
+        LOG("bt: pairing prompt for %s timed out", BT.prompt.name);
+        prompt_reject_pending();
+        prompt_clear();
     }
     if (stream_stop_at && now >= stream_stop_at) {
         stream_stop_at = 0;

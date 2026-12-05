@@ -120,6 +120,11 @@ CONFIG_SERIAL_DEV_CTRL_TTYPORT=y
 CONFIG_RFKILL=y
 CONFIG_FW_LOADER=y
 
+# Modules uncompressed: BusyBox modprobe cannot load .ko.xz files (the
+# Raspberry Pi defconfig compresses them), so no module would load at all
+# (Wi-Fi drivers, cfg80211).
+CONFIG_MODULE_COMPRESS_NONE=y
+
 # ---- reliability ----
 CONFIG_WATCHDOG=y
 CONFIG_BCM2835_WDT=y

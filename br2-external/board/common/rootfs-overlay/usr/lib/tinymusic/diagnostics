@@ -82,6 +82,9 @@ hexdump_() { # FILE: hex bytes, 16 per line
 
 	echo; echo "=================== Bluetooth ==================="
 	run ls -l /sys/class/bluetooth
+	# address, class (what phones see: speaker or not), A2DP UUIDs, visibility
+	run bluetoothctl show
+	run bluetoothctl devices
 	run ps
 	run lsmod
 	show /tmp/log/bluetoothd.log /tmp/log/bluealsa.log

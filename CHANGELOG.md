@@ -3,6 +3,35 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.7.1 - 2026-12-05
+
+**Wi-Fi on the Raspberry Pi 3B, and an on-screen keyboard.** In 1.7.0 the Pi
+showed "No Wi-Fi adapter", both for its built-in Wi-Fi and for USB Wi-Fi
+sticks. YouTube search and Wi-Fi passwords can now be typed without a keyboard.
+
+### Fixed
+- Raspberry Pi 3B: Wi-Fi drivers could not load. The Pi kernel packed its
+  drivers in a compressed form that the Pi's driver loader cannot unpack, so
+  they are now stored uncompressed (as on the Orange Pi).
+- Raspberry Pi 3B: the firmware for USB Wi-Fi sticks (MediaTek MT7601U,
+  Realtek, Ralink) was missing from the image. The build now checks for it.
+- Bluetooth pairing: the code dialog could stay on screen with the code of an
+  earlier attempt (for example after the pairing was refused because
+  "Visible to phones" had timed out, a message the dialog then covered). A
+  refused or replaced request now closes the old dialog, and a code is never
+  shown for more than 45 seconds.
+- Diagnostics report: the Bluetooth section now lists the adapter (address,
+  device class, profiles, visibility) and the known devices.
+
+### Added
+- On-screen keyboard for touch screens and mice: tap the YouTube or YouTube
+  Music search box, or the Wi-Fi password field, and a keyboard comes up at the
+  bottom of the screen (letters with Shift and caps lock, a page with digits
+  and symbols, delete, hide, and Search or Connect).
+- USB Wi-Fi with the Realtek RTL8811AU/RTL8821AU chip, such as the TP-Link
+  Archer T2U Nano: on the Raspberry Pi 3B with the rtl8821au driver, on the
+  Orange Pi 5 Plus with the kernel's rtw88 driver and its firmware.
+
 ## 1.7.0 - 2026-12-05
 
 **YouTube and YouTube Music.** BSPlayer can now search and play YouTube, over

@@ -35,7 +35,7 @@ enum {
     A_SEEKBAR, A_VOLBAR, A_MUTE, A_DLG_YES, A_DLG_NO,
     A_EQ_TOGGLE, A_EQ_PRESET, A_EQ_BAND, A_THEME,
     A_BT_POWER, A_BT_VISIBLE, A_BT_SCAN, A_BT_FORGET, A_BT_RESET,
-    A_SEARCH, A_NET_SCAN, A_NET_FORGET, A_WIFI_SHOW,
+    A_SEARCH, A_SEARCH_BOX, A_NET_SCAN, A_NET_FORGET, A_WIFI_SHOW, A_OSK,
     /* videos */
     A_V_CHIP, A_V_BACK, A_V_PICTURE, A_V_PLAY, A_V_REW, A_V_FWD, A_V_PREV, A_V_NEXT, A_V_ATRACK, A_V_SUBS,
     A_V_OPTIONS, A_V_SHEET_AUDIO, A_V_SHEET_SUB, A_V_SHEET_FIT, A_V_DELAY, A_V_DELAY_AUTO, A_V_SHEET_CLOSE,
@@ -217,6 +217,11 @@ typedef struct {
     char wifi_ssid[64];
     char wifi_pass[128];
     int wifi_sae, wifi_show;
+    /* on-screen keyboard: wanted after a tap/click, shown while something
+     * takes text (osk_visible); a real keyboard's keys hide it */
+    int osk_want, osk_page, osk_shift; /* shift: 0 off, 1 next letter, 2 caps lock */
+    int osk_down;                      /* key held down: row*32+col+1, 0 none */
+    int64_t osk_shift_t;               /* last Shift tap (double tap: caps lock) */
 
     /* settings view: process CPU sampling */
     long cpu_prev_ticks;
@@ -235,6 +240,7 @@ void ui_render(int full);
 void ui_render_video(int dirty); /* fullscreen video screen */
 int ui_bar_top(void);
 int ui_row_h(void); /* list row height in pixels */
+int osk_visible(void); /* main.c: the on-screen keyboard is up */
 extern const char *const touch_orient_names[8];
 const hit_t *ui_hit_test(int x, int y);
 void ui_invalidate_art(void);

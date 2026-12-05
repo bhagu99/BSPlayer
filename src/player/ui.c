@@ -8,6 +8,7 @@
 #include "input.h"
 #include "media.h"
 #include "net.h"
+#include "osk.h"
 #include "util.h"
 #include "video.h"
 #include "videopos.h"
@@ -1280,10 +1281,10 @@ static int draw_search(surface_t *s, int x, int y, int w, int kind)
         text(s, 0, 18, tx + (focus ? S(8) : 0), ty, C_FAINT,
              kind == YT_MUSIC ? "Search songs and artists" : "Search YouTube", bw - S(44));
     }
-    hit_add(x, y, bw, bh, A_SEARCH, kind, HIT_CONTENT);
+    hit_add(x, y, bw, bh, A_SEARCH_BOX, kind, HIT_CONTENT);
     int bx = x + bw + S(12);
-    draw_rrect(s, bx, y, btw, bh, bh / 2, focus && q[0] ? C_ACCENT : C_ROW_SEL);
-    text_center(s, 1, 16, bx + btw / 2, y + (bh - text_h(1, 16)) / 2, focus && q[0] ? C_DARK : C_TEXT, "Search",
+    draw_rrect(s, bx, y, btw, bh, bh / 2, q[0] ? C_ACCENT : C_ROW_SEL);
+    text_center(s, 1, 16, bx + btw / 2, y + (bh - text_h(1, 16)) / 2, q[0] ? C_DARK : C_TEXT, "Search",
                 btw - S(10));
     hit_add(bx, y, btw, bh, A_SEARCH, kind, HIT_CONTENT);
     return bh;
@@ -1310,7 +1311,7 @@ static void yt_empty(surface_t *s, int x, int y, int w, int h, const yt_results_
         b = "Try other words";
     } else {
         a = kind == YT_MUSIC ? "Search for songs, artists or albums" : "Search for videos";
-        b = "Type with a USB keyboard, Enter searches \xC2\xB7 / jumps to the search box";
+        b = "Tap the search box to type, or use a USB keyboard (/ jumps to the search box)";
     }
     text_center(s, 1, 22, x + w / 2, y + h / 3, C_DIM, a, w - S(40));
     if (b && *b)
@@ -1754,13 +1755,69 @@ static void draw_toast(surface_t *s, int x, int w)
     text_center(s, 0, 17, tx + tw / 2, ty + (th - text_h(0, 17)) / 2, C_TEXT, G.toast, tw - S(30));
 }
 
+/* ---------------- on-screen keyboard ---------------- */
+
+/* height of the keyboard panel at the bottom of the screen */
+static int osk_height(void)
+{
+    return MIN(S(5 * 62 + 24), H * 11 / 20);
+}
+
+static void draw_osk(surface_t *s)
+{
+    int kh = osk_height(), ky = H - kh;
+    int layer = G.dialog ? HIT_DIALOG : HIT_CONTENT;
+    draw_rect(s, 0, ky, W, kh, C_SIDEBAR);
+    draw_rect(s, 0, ky, W, MAX(1, S(1)), C_LINE);
+    hit_add(0, ky, W, kh, A_NONE, 0, layer); /* taps between the keys stay here */
+    int pad = S(8), gap = S(7);
+    /* on wide screens the keys stay at most 1.6x as wide as high: centred block */
+    int rh = (kh - pad * 2) / OSK_ROWS;
+    int bw = MIN(W - pad * 2, (int)(rh * 1.6f * OSK_UNITS));
+    int bx = (W - bw) / 2;
+    float unit = (float)bw / OSK_UNITS;
+    const char *enter = G.dialog == DLG_WIFI_PASS ? "Connect" : "Search";
+    for (int r = 0; r < OSK_ROWS; r++) {
+        const osk_key_t *k;
+        float ind;
+        int n = osk_row(G.osk_page, r, &k, &ind);
+        float x = bx + ind * unit;
+        int y = ky + pad + r * rh;
+        for (int c = 0; c < n; c++) {
+            int x0 = (int)x + gap / 2, w = (int)(k[c].w * unit) - gap, h = rh - gap;
+            x += k[c].w * unit;
+            int arg = r * 32 + c;
+            int special = k[c].code != OSK_CHAR && k[c].code != OSK_SPACE;
+            uint32_t bg = special ? C_ROW_SEL : C_PANEL2, fg = C_TEXT;
+            if (k[c].code == OSK_ENTER || (k[c].code == OSK_SHIFT && G.osk_shift) || G.osk_down == arg + 1) {
+                bg = C_ACCENT;
+                fg = C_DARK;
+            }
+            draw_rrect(s, x0, y, w, h, S(8), bg);
+            if (k[c].code == OSK_SHIFT && G.osk_shift == 2) /* caps lock: a bar under the arrow */
+                draw_rect(s, x0 + w / 2 - S(10), y + h - S(10), S(20), MAX(2, S(3)), fg);
+            const char *label = k[c].code == OSK_ENTER                           ? enter
+                                : k[c].code == OSK_CHAR && G.osk_shift && k[c].hi ? k[c].hi
+                                                                                  : k[c].lo;
+            /* the symbol keys (shift, backspace, hide) use the regular face */
+            int sym = (unsigned char)label[0] >= 0x80;
+            int size = sym ? 24 : k[c].code == OSK_CHAR ? 21 : 16;
+            int bold = !sym && k[c].code == OSK_ENTER;
+            text_center(s, bold, size, x0 + w / 2, y + (h - text_h(bold, size)) / 2,
+                        k[c].code == OSK_SPACE ? C_FAINT : fg, label, w - S(6));
+            hit_add(x0 - gap / 2, y - gap / 2, w + gap, h + gap, A_OSK, arg, layer);
+        }
+    }
+}
+
 static void draw_dialog(surface_t *s)
 {
     draw_rect(s, 0, 0, W, H, 0xB0000000u);
     const char *code = G.dialog == DLG_BT_PAIR ? BT.prompt.code : "";
     int pass = G.dialog == DLG_WIFI_PASS;
     int bw = S(580), bh = code[0] || pass ? S(320) : S(236);
-    int bx = (W - bw) / 2, by = (H - bh) / 2;
+    int kbh = osk_visible() ? osk_height() : 0; /* above the on-screen keyboard */
+    int bx = (W - bw) / 2, by = kbh ? MAX(S(8), (H - kbh - bh) / 2) : (H - bh) / 2;
     draw_rrect(s, bx, by, bw, bh, S(18), C_PANEL2);
     const char *title = "", *msg = "", *yes = "OK", *no = "Cancel  (Esc)";
     int danger = 0;
@@ -1891,7 +1948,8 @@ static void draw_dialog(surface_t *s)
             vis++;
         int tw = text(s, 0, 20, fx + S(16), fy + (fh - text_h(0, 20)) / 2, C_TEXT, vis, fw - S(32));
         draw_rect(s, fx + S(18) + tw, fy + S(12), MAX(S(2), 1), fh - S(24), C_ACCENT);
-        const char *hint = G.wifi_show ? "Tab: hide the password" : "Tab: show the password";
+        const char *hint = osk_visible() ? (G.wifi_show ? "Tap here to hide the password" : "Tap here to show the password")
+                                         : (G.wifi_show ? "Tab: hide the password" : "Tab: show the password");
         text(s, 0, 14, fx, fy + fh + S(10), C_FAINT, hint, fw);
     }
     int btw = S(200), bth = S(54), bty = by + bh - bth - S(28);
@@ -1905,7 +1963,7 @@ static void draw_dialog(surface_t *s)
     hit_add(0, 0, W, H, A_NONE, 0, HIT_DIALOG); /* swallow clicks elsewhere */
     if (pass) {
         int fx = bx + S(32), fy = by + S(118), fh = S(50);
-        hit_add(fx, fy + fh + S(4), text_w(0, 14, "Tab: hide the password") + S(10), S(28), A_WIFI_SHOW, 0,
+        hit_add(fx, fy + fh + S(4), text_w(0, 14, "Tap here to hide the password") + S(10), S(28), A_WIFI_SHOW, 0,
                 HIT_DIALOG);
     }
     hit_add(nx, bty, btw, bth, A_DLG_NO, 0, HIT_DIALOG);
@@ -2346,7 +2404,8 @@ void ui_render(int full)
         G.as.dur = BT.duration_ms / 1000.0;
         G.as.pos = bt_position_ms() / 1000.0;
     }
-    if (G.dialog || gfx_vlayer_active())
+    int osk = osk_visible();
+    if (G.dialog || gfx_vlayer_active() || osk)
         full = 1;
     gfx_unclip(s);
     if (full) {
@@ -2364,6 +2423,8 @@ void ui_render(int full)
     draw_bar(s);
     if (G.dialog)
         draw_dialog(s);
+    if (osk)
+        draw_osk(s);
     leave_video_planes(); /* after a video */
     if (full) {
         gfx_present(0, 0, W, H);
