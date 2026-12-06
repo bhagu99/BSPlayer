@@ -1560,7 +1560,7 @@ static void draw_aauto(surface_t *s, int x, int y, int w, int h)
         ly += S(58);
     }
     static const char *const steps[] = {
-        "Navigation, maps, music and calls come from your Android phone (Android 10 or newer): Google Maps, "
+        "Navigation, maps, music and messages come from your Android phone (Android 10 or newer): Google Maps, "
         "Waze and other Android Auto apps, using the phone's GPS and mobile data.",
         "Connect the phone to a USB port with a data cable. The first time, unlock the phone and allow "
         "Android Auto when it asks.",
