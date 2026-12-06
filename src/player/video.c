@@ -80,6 +80,7 @@ static struct {
     AVRational tb;
     double t0, fps;
     int rotation, want_hw;
+    int live; /* live stream (Android Auto): newest picture at once, no clock */
     double drop_before;
     int need_first; /* show the next picture at once (start, seek while paused) */
     int eof;
@@ -150,8 +151,8 @@ static void ready_clear(void) /* locked: drops pictures waiting to be shown */
 /* calls from the audio engine                                          */
 /* ------------------------------------------------------------------ */
 
-void video_begin(const AVCodecParameters *par, int tb_num, int tb_den, double t0, double fps, int rotation,
-                 uint32_t gen, double drop_before, int want_hw)
+static void begin(const AVCodecParameters *par, int tb_num, int tb_den, double t0, double fps, int rotation,
+                  uint32_t gen, double drop_before, int want_hw, int live)
 {
     pthread_mutex_lock(&V.lk);
     queue_clear();
@@ -165,6 +166,7 @@ void video_begin(const AVCodecParameters *par, int tb_num, int tb_den, double t0
     V.fps = fps;
     V.rotation = rotation;
     V.want_hw = want_hw;
+    V.live = live;
     V.gen = gen;
     V.drop_before = drop_before;
     V.need_first = 1;
@@ -176,6 +178,12 @@ void video_begin(const AVCodecParameters *par, int tb_num, int tb_den, double t0
     V.nshown = V.ndropped = 0;
     pthread_cond_broadcast(&V.cv);
     pthread_mutex_unlock(&V.lk);
+}
+
+void video_begin(const AVCodecParameters *par, int tb_num, int tb_den, double t0, double fps, int rotation,
+                 uint32_t gen, double drop_before, int want_hw)
+{
+    begin(par, tb_num, tb_den, t0, fps, rotation, gen, drop_before, want_hw, 0);
 }
 
 void video_close(void)
@@ -251,11 +259,59 @@ void video_set_eof(uint32_t gen)
     pthread_mutex_unlock(&V.lk);
 }
 
+void video_live_begin(int width, int height, int want_hw)
+{
+    AVCodecParameters *par = avcodec_parameters_alloc();
+    if (!par)
+        return;
+    par->codec_type = AVMEDIA_TYPE_VIDEO;
+    par->codec_id = AV_CODEC_ID_H264;
+    par->width = width;
+    par->height = height;
+    pthread_mutex_lock(&V.lk);
+    uint32_t gen = V.gen + 1;
+    pthread_mutex_unlock(&V.lk);
+    begin(par, 1, 1000000, 0, 30, 0, gen, -1e9, want_hw, 1);
+    avcodec_parameters_free(&par);
+}
+
+int video_live_feed(const uint8_t *data, int size)
+{
+    pthread_mutex_lock(&V.lk);
+    int ok = V.active && V.live;
+    uint32_t gen = V.gen;
+    /* never block the sender: a decoder this far behind loses pictures
+     * (and shows errors until the next key frame) */
+    int full = V.npkt >= 240;
+    pthread_mutex_unlock(&V.lk);
+    if (!ok || size <= 0)
+        return -1;
+    if (full) {
+        static int64_t warned;
+        if (now_ms() - warned > 5000) {
+            LOG("video: live picture queue full, dropping");
+            warned = now_ms();
+        }
+        return -1;
+    }
+    AVPacket *pkt = av_packet_alloc();
+    if (!pkt)
+        return -1;
+    int r = av_new_packet(pkt, size);
+    if (r == 0) {
+        memcpy(pkt->data, data, (size_t)size);
+        pkt->pts = pkt->dts = AV_NOPTS_VALUE;
+        r = video_feed(pkt, gen);
+    }
+    av_packet_free(&pkt);
+    return r;
+}
+
 /* ------------------------------------------------------------------ */
 /* decoding + conversion                                                */
 /* ------------------------------------------------------------------ */
 
-static AVCodecContext *try_open(const AVCodec *c, const AVCodecParameters *par, AVRational tb, int hw)
+static AVCodecContext *try_open(const AVCodec *c, const AVCodecParameters *par, AVRational tb, int hw, int live)
 {
     AVCodecContext *cc = avcodec_alloc_context3(c);
     if (!cc)
@@ -263,9 +319,13 @@ static AVCodecContext *try_open(const AVCodec *c, const AVCodecParameters *par, 
     if (avcodec_parameters_to_context(cc, par) < 0)
         goto fail;
     cc->pkt_timebase = tb;
+    if (live)
+        cc->flags |= AV_CODEC_FLAG_LOW_DELAY;
     if (!hw) {
         cc->thread_count = 0; /* one per core */
-        cc->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+        /* frame threads hold back one picture per thread: too slow to react
+         * to touch on a live screen */
+        cc->thread_type = live ? FF_THREAD_SLICE : FF_THREAD_FRAME | FF_THREAD_SLICE;
     }
     if (avcodec_open2(cc, c, NULL) < 0)
         goto fail;
@@ -280,13 +340,13 @@ int video_hw_h264_available(void)
     return avcodec_find_decoder_by_name("h264_v4l2m2m") != NULL && access("/dev/video10", F_OK) == 0;
 }
 
-static AVCodecContext *open_decoder(const AVCodecParameters *par, AVRational tb, int want_hw, int *hw, char *name,
+static AVCodecContext *open_decoder(const AVCodecParameters *par, AVRational tb, int want_hw, int live, int *hw, char *name,
                                     size_t nn)
 {
     *hw = 0;
     if (want_hw && par->codec_id == AV_CODEC_ID_H264 && par->width <= 1920 && par->height <= 1088) {
         const AVCodec *c = avcodec_find_decoder_by_name("h264_v4l2m2m");
-        AVCodecContext *cc = c ? try_open(c, par, tb, 1) : NULL;
+        AVCodecContext *cc = c ? try_open(c, par, tb, 1, live) : NULL;
         if (cc) {
             *hw = 1;
             str_copy(name, nn, c->name);
@@ -302,7 +362,7 @@ static AVCodecContext *open_decoder(const AVCodecParameters *par, AVRational tb,
         return NULL;
     }
     str_copy(name, nn, c->name);
-    return try_open(c, par, tb, 0);
+    return try_open(c, par, tb, 0, live);
 }
 
 typedef struct {
@@ -649,12 +709,13 @@ static void handle_frame(vdec_t *d, AVFrame *f, uint32_t gen)
         pthread_mutex_unlock(&V.lk);
         return;
     }
-    int must = V.need_first;
+    int must = V.need_first || V.live; /* live: every picture is due now */
     double delay = V.delay;
     pthread_mutex_unlock(&V.lk);
 
-    double lag = audio_clock() - delay - t;
-    adapt_skip(d, lag);
+    double lag = must ? 0 : audio_clock() - delay - t;
+    if (!must)
+        adapt_skip(d, lag);
     if (!must && lag > LATE_DROP && now_ms() - d->last_conv < 500) {
         pthread_mutex_lock(&V.lk);
         V.ndropped++;
@@ -736,7 +797,7 @@ static void *video_main(void *arg)
     AVCodecParameters *par = NULL; /* this thread's copy (for the software fallback) */
     AVRational tb = { 1, 1000 };
     uint32_t serial = 0, cur_gen = 0;
-    int sent_eof = 0, no_frames = 0;
+    int sent_eof = 0, no_frames = 0, live = 0;
     AVFrame *f = av_frame_alloc();
 
     pthread_mutex_lock(&V.lk);
@@ -748,12 +809,13 @@ static void *video_main(void *arg)
                 avcodec_parameters_free(&par);
             tb = V.tb;
             int want_hw = V.want_hw;
+            live = V.live;
             pthread_mutex_unlock(&V.lk);
             avcodec_free_context(&d.cc);
             conv_free(&d.cv);
             char name[40] = "";
             if (par) {
-                d.cc = open_decoder(par, tb, want_hw, &d.hw, name, sizeof name);
+                d.cc = open_decoder(par, tb, want_hw, live, &d.hw, name, sizeof name);
                 if (d.cc)
                     LOG("video: %s %dx%d, decoder %s%s", avcodec_get_name(par->codec_id), par->width, par->height,
                         name, d.hw ? " (hardware)" : "");
@@ -835,7 +897,7 @@ static void *video_main(void *arg)
             LOG("video: hardware decoder failed (%d), switching to software", r);
             avcodec_free_context(&d.cc);
             char name[40] = "";
-            d.cc = open_decoder(par, tb, 0, &d.hw, name, sizeof name);
+            d.cc = open_decoder(par, tb, 0, live, &d.hw, name, sizeof name);
             no_frames = 0;
             pthread_mutex_lock(&V.lk);
             V.hw = 0;
@@ -970,9 +1032,20 @@ void video_scanout(int slot)
 
 int video_take(vframe_t *out, double *wait)
 {
-    double clk = video_clock();
+    pthread_mutex_lock(&V.lk);
+    int live = V.live;
+    pthread_mutex_unlock(&V.lk);
+    double clk = live ? 0 : video_clock();
     int got = 0;
     pthread_mutex_lock(&V.lk);
+    while (live && V.rq_n > 1) { /* live: only the newest picture matters */
+        V.slot[V.rq[V.rq_head]].state = SL_FREE;
+        V.rq_head = (V.rq_head + 1) % NSLOT;
+        V.rq_n--;
+        V.ndropped++;
+    }
+    if (live && V.rq_n > 0)
+        V.need_first = 1;
     while (V.rq_n > 0) {
         int s = V.rq[V.rq_head];
         if (!V.need_first && V.slot[s].pts > clk + DUE_SLACK)
@@ -1001,7 +1074,7 @@ int video_take(vframe_t *out, double *wait)
             fill_out(out, V.shown);
     }
     if (wait)
-        *wait = V.rq_n > 0 ? V.slot[V.rq[V.rq_head]].pts - clk : -1;
+        *wait = V.rq_n > 0 && !live ? V.slot[V.rq[V.rq_head]].pts - clk : -1;
     pthread_mutex_unlock(&V.lk);
     return got;
 }
@@ -1373,7 +1446,7 @@ int video_decode_test(const char *path)
     }
     AVStream *st = fmt->streams[vi];
     char name[40] = "";
-    d.cc = open_decoder(st->codecpar, st->time_base, 0, &d.hw, name, sizeof name);
+    d.cc = open_decoder(st->codecpar, st->time_base, 0, 0, &d.hw, name, sizeof name);
     if (!d.cc) {
         printf("FAIL %s: no decoder (%s)\n", path, name);
         goto out;

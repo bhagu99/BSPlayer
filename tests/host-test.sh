@@ -8,7 +8,9 @@
 #  3. --decode-test: decodes every file, checks seeking and tag/art reading
 #     --video-test: decodes every video picture, converts it, checks seeking and subtitles
 #     --eq-test: measures the equalizer's response at every band
-#  4. --render-test: renders every UI view off-screen at 1920x1080 and 1280x720
+#  4. --render-test: renders every UI view off-screen at 1920x1080 and 1280x720,
+#     including Android Auto with a fake phone (tests/fake-bsp-aa.py streams
+#     H.264; the picture must show and touch/keys must reach the "phone")
 #  5. converts the screenshots to PNG
 #
 # Needs: build-essential pkg-config ffmpeg libasound2-dev libavformat-dev
@@ -81,6 +83,10 @@ ff -f lavfi -i "testsrc2=s=640x480:r=24:d=6" -f lavfi -i "$(tone 523 6)" -f lavf
 	-map 0:v -map 1:a -map 2:a -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 96k \
 	-metadata:s:a:0 language=eng -metadata:s:a:1 language=ger "$V2/Episode 02.mp4"
 
+# Android Auto: the phone's screen as raw H.264 (Annex B, access unit delimiters)
+ff -f lavfi -i "testsrc2=s=800x480:r=30:d=3" -c:v libx264 -profile:v baseline -preset veryfast -tune zerolatency \
+	-x264-params "aud=1:sliced-threads=0:keyint=30" -pix_fmt yuv420p -f h264 "$OUT/android-auto.h264"
+
 echo "==> decode test"
 mapfile -d '' FILES < <(find "$MUSIC" -type f \( -name '*.mp3' -o -name '*.flac' -o -name '*.ogg' -o -name '*.m4a' -o -name '*.wav' -o -name '*.opus' \) -print0 | sort -z)
 "$PLAYER" --decode-test "${FILES[@]}" | tee "$OUT/decode-test.txt"
@@ -93,9 +99,19 @@ echo "==> equalizer test"
 "$PLAYER" --eq-test | tee "$OUT/eq-test.txt"
 
 echo "==> render test"
+chmod +x "$ROOT/tests/fake-bsp-aa.py"
 for size in 1920x1080 1280x720; do
-	"$PLAYER" --data "$OUT/data" --media "$MUSIC" --render-test "$OUT/screens/$size" --size "$size" \
+	rm -f "$OUT/aa-commands-$size.txt"
+	TM_AAHELPER="$ROOT/tests/fake-bsp-aa.py" FAKE_AA_H264="$OUT/android-auto.h264" \
+		FAKE_AA_LOG="$OUT/aa-commands-$size.txt" \
+		"$PLAYER" --data "$OUT/data" --media "$MUSIC" --render-test "$OUT/screens/$size" --size "$size" \
 		2> "$OUT/render-$size.log"
+	echo "--- commands the fake phone received ($size):"
+	cat "$OUT/aa-commands-$size.txt"
+	# the middle of the screen is the middle of the 800x480 picture
+	for want in "focus projected" "touch 0 400 240" "touch 1 400 240" "key 23 1" "key 23 0" "focus native"; do
+		grep -qx "$want" "$OUT/aa-commands-$size.txt" || { echo "Android Auto: missing \"$want\" ($size)"; exit 1; }
+	done
 done
 for f in "$OUT"/screens/*.ppm; do
 	ff -i "$f" "${f%.ppm}.png" && rm -f "$f"

@@ -12,7 +12,8 @@
 BR2_TOOLCHAIN_BUILDROOT_MUSL=y
 # BR2_TOOLCHAIN_BUILDROOT_UCLIBC is not set
 # BR2_TOOLCHAIN_BUILDROOT_GLIBC is not set
-# BR2_TOOLCHAIN_BUILDROOT_CXX is not set
+# C++: the Android Auto helper (bsp-aa) and its libraries
+BR2_TOOLCHAIN_BUILDROOT_CXX=y
 BR2_OPTIMIZE_2=y
 BR2_STRIP_strip=y
 BR2_CCACHE=y
@@ -123,3 +124,15 @@ BR2_PACKAGE_PYTHON3_PYEXPAT=y
 BR2_PACKAGE_PYTHON3_DECIMAL=y
 BR2_PACKAGE_QUICKJS=y
 BR2_PACKAGE_YT_DLP=y
+
+# ---------------------------------------------------------------- Android Auto
+# bsp-aa (package/bsp-aa) talks to the phone over USB with aasdk; the phone's
+# sound comes back through the ALSA loopback (snd-aloop, in the kernel
+# fragments). Its libraries are listed so a missing dependency fails loudly.
+BR2_PACKAGE_BOOST=y
+BR2_PACKAGE_BOOST_LOG=y
+BR2_PACKAGE_BOOST_SYSTEM=y
+BR2_PACKAGE_LIBUSB=y
+BR2_PACKAGE_OPENSSL=y
+BR2_PACKAGE_PROTOBUF=y
+BR2_PACKAGE_BSP_AA=y

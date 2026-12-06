@@ -109,6 +109,14 @@ hexdump_() { # FILE: hex bytes, 16 per line
 		echo "YouTube cookies: yes ($(wc -l < /data/tinymusic/youtube-cookies.txt) lines)"
 	show /tmp/log/ythelper.log
 
+	echo; echo "=================== Android Auto ==================="
+	run ls -la /usr/bin/bsp-aa
+	run lsusb
+	for d in /sys/bus/usb/devices/*; do
+		[ -f "$d/idVendor" ] && echo "${d##*/}: $(cat "$d/idVendor"):$(cat "$d/idProduct") $(cat "$d/manufacturer" 2>/dev/null) $(cat "$d/product" 2>/dev/null)"
+	done
+	show /tmp/log/bsp-aa.log
+
 	echo; echo "=================== display / audio ==================="
 	run ls -l /dev/dri /dev/snd
 	show /proc/asound/cards /sys/class/graphics/fb0/name /sys/class/graphics/fb1/name

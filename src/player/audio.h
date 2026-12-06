@@ -20,7 +20,7 @@ typedef struct {
     char device[96]; /* ALSA PCM actually in use */
     int device_ok;
     char error[128];
-    int live; /* playing a live capture stream (Bluetooth from a phone) */
+    int live; /* playing a live capture stream: LIVE_BT (phone over Bluetooth) or LIVE_AA (Android Auto) */
     int video; /* playing a video file (picture via video.c) */
 } audio_status_t;
 
@@ -62,8 +62,10 @@ void audio_get_tracks(media_tracks_t *t);
 /* Playback position with sub-millisecond resolution (picture timing). */
 double audio_clock(void);
 /* Plays a live ALSA capture stream (e.g. "bluealsa:DEV=..,PROFILE=a2dp") through
- * the normal output path (EQ, volume, output selection). label = shown title. */
-void audio_play_capture(const char *pcm, const char *label);
+ * the normal output path (EQ, volume, output selection). label = shown title,
+ * codec = shown format, kind = LIVE_BT or LIVE_AA. */
+enum { LIVE_NONE, LIVE_BT, LIVE_AA };
+void audio_play_capture(const char *pcm, const char *label, const char *codec, int kind);
 void audio_stop(void);
 void audio_set_paused(int paused);
 void audio_seek(double pos);

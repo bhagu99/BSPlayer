@@ -3,6 +3,30 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.8.0 - 2026-12-06
+
+**Android Auto: Google Maps navigation on the player's screen.** Connect an
+Android phone with a USB cable and its Android Auto car screen fills the
+display: Google Maps with live turn-by-turn navigation, voice guidance,
+traffic and destination search, plus the phone's other car apps. Location and
+internet come from the phone (its GPS and mobile data).
+
+- Touch works like on the phone; a mouse and the keyboard work too (Enter,
+  Backspace = back, H = home, Space, N/B, volume). Esc returns to BSPlayer,
+  and the navigation voice keeps talking while you use the player.
+- The phone's sound plays through the chosen output with the volume and the
+  equalizer, Bluetooth speakers included.
+- New **Android Auto** menu entry (key 6) with the connection status and the
+  phone setup steps. The keys of the views after it moved by one: Folders is
+  now 7, Queue 8, Playlists 9.
+- First time: the phone may need *Unknown sources* turned on in Android Auto's
+  developer settings (see the README).
+- Not yet: wireless Android Auto, the microphone (voice commands, calls).
+- Built with the open-source aasdk library and its published head-unit
+  certificate, in a separate GPL-3.0 helper program (`bsp-aa`). Not certified
+  by Google. Not yet tried with a real phone: the player side was tested in CI
+  with a simulated phone that streams H.264 and receives the touches.
+
 ## 1.7.5 - 2026-12-06
 
 **YouTube playback fix.** Tested this time against live YouTube on a PC, with the

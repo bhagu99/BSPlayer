@@ -55,9 +55,9 @@ static font_t *F(int bold, int size)
     return font_get(bold, S((float)size));
 }
 
-static const char *view_names[V_COUNT] = { "Now Playing", "Library",   "Videos",  "YouTube",   "YouTube Music",
-                                            "Folders",     "Queue",     "Playlists", "Devices", "Bluetooth",
-                                            "Network",     "Equalizer", "Themes",    "Settings" };
+static const char *view_names[V_COUNT] = { "Now Playing", "Library",   "Videos",    "YouTube",   "YouTube Music",
+                                            "Android Auto", "Folders",  "Queue",     "Playlists", "Devices",
+                                            "Bluetooth",   "Network",   "Equalizer", "Themes",    "Settings" };
 
 /* ---------------- hit regions ---------------- */
 
@@ -278,7 +278,7 @@ static void draw_art(surface_t *s, int x, int y, int sz, int big)
 
 static int live_bt(void)
 {
-    return G.as.live && G.as.state != AS_STOPPED;
+    return G.as.live == LIVE_BT && G.as.state != AS_STOPPED;
 }
 
 static const char *now_title(void)
@@ -1524,6 +1524,63 @@ static void draw_network(surface_t *s, int x, int y, int w, int h)
               "Enter or tap: connect \xC2\xB7 Del or Forget: remove a saved network");
 }
 
+static void draw_aauto(surface_t *s, int x, int y, int w, int h)
+{
+    const aa_status_t *a = &G.aa;
+    char line[256];
+    int ly = y + S(6);
+    const char *head;
+    uint32_t dot = C_FAINT;
+    if (!a->available) {
+        head = "Android Auto is not installed in this image";
+    } else if (a->state == AA_PROJECTING) {
+        snprintf(line, sizeof line, "%s is connected", a->phone[0] ? a->phone : "Your phone");
+        head = line;
+        dot = C_ACCENT;
+    } else if (a->state == AA_CONNECTING) {
+        snprintf(line, sizeof line, "Connecting to %s\xE2\x80\xA6", a->phone[0] ? a->phone : "the phone");
+        head = line;
+        dot = C_ACCENT;
+    } else if (a->state == AA_ERROR) {
+        snprintf(line, sizeof line, "Android Auto: %s", a->error[0] ? a->error : "error");
+        head = line;
+        dot = C_DANGER;
+    } else if (a->state == AA_WAITING) {
+        head = "Waiting for a phone on USB";
+    } else {
+        head = "Android Auto is starting\xE2\x80\xA6";
+    }
+    draw_circle(s, (float)(x + S(8)), (float)(ly + text_h(1, 22) / 2), (float)S(6), dot);
+    text(s, 1, 22, x + S(26), ly, a->state == AA_ERROR ? C_DANGER : C_TEXT, head, w - S(30));
+    ly += S(44);
+    if (a->state == AA_PROJECTING) {
+        pill(s, x, ly, "Open Android Auto", PILL_ON, A_AA_OPEN);
+        text(s, 0, 15, x + pill_w("Open Android Auto") + S(16), ly + (S(40) - text_h(0, 15)) / 2, C_FAINT,
+             "Enter or tap \xC2\xB7 Esc or right-click returns here; navigation keeps talking", w);
+        ly += S(58);
+    }
+    static const char *const steps[] = {
+        "Navigation, maps, music and calls come from your Android phone (Android 10 or newer): Google Maps, "
+        "Waze and other Android Auto apps, using the phone's GPS and mobile data.",
+        "Connect the phone to a USB port with a data cable. The first time, unlock the phone and allow "
+        "Android Auto when it asks.",
+        "If the phone does not start Android Auto: open Android Auto settings on the phone, tap "
+        "\xE2\x80\x9CVersion\xE2\x80\x9D ten times to unlock developer settings, then in the \xE2\x8B\xAE menu "
+        "open Developer settings and turn on \xE2\x80\x9CUnknown sources\xE2\x80\x9D.",
+        "On the screen: touch works like on the phone. Keyboard: Enter select, Backspace back, H home, "
+        "Space play/pause, N/B next/previous, +/\xE2\x88\x92 volume, Esc back to " TM_PLAYER_NAME ".",
+        "Sound plays through the output chosen in Settings, with the equalizer.",
+    };
+    for (size_t i = 0; i < ARRAY_LEN(steps) && ly < y + h - S(30); i++) {
+        char num[8];
+        snprintf(num, sizeof num, "%d", (int)i + 1);
+        draw_circle(s, (float)(x + S(12)), (float)(ly + S(11)), (float)S(11), C_ROW_SEL);
+        text_center(s, 1, 13, x + S(12), ly + S(11) - text_h(1, 13) / 2, C_TEXT, num, 0);
+        int th = text_wrap(s, 0, 16, x + S(34), ly, C_DIM, steps[i], w - S(50), 4, 0);
+        ly += MAX(th, S(22)) + S(14);
+    }
+}
+
 static void draw_view(surface_t *s, int x, int w, int ch)
 {
     char sub[256];
@@ -1562,6 +1619,10 @@ static void draw_view(surface_t *s, int x, int w, int ch)
     case V_YTMUSIC:
         draw_header(s, x, w, "YouTube Music", "/ search \xC2\xB7 Enter play \xC2\xB7 A add to queue");
         draw_ytmusic(s, x, ly, w, lh);
+        break;
+    case V_AAUTO:
+        draw_header(s, x, w, "Android Auto", "Navigation and apps from your phone, over USB");
+        draw_aauto(s, x, ly, w, lh);
         break;
     case V_NETWORK:
         snprintf(sub, sizeof sub, "%s", NET.online ? "Connected to the internet" : "Ethernet and Wi-Fi \xC2\xB7 for YouTube");
@@ -2432,4 +2493,57 @@ void ui_render(int full)
         int y0 = H - S(BAR_H);
         gfx_present(0, y0, W, H - y0);
     }
+}
+
+/* Android Auto full screen: only the phone's picture (touch goes to the phone) */
+void ui_render_aa(int dirty)
+{
+    surface_t *s = gfx_surface();
+    if (!s)
+        return;
+    frame_begin(s);
+    gfx_unclip(s);
+    hits_clear(HIT_CONTENT);
+    hits_clear(HIT_BAR);
+    hits_clear(HIT_DIALOG);
+    vframe_t f;
+    int have = video_current(&f);
+    if (have && f.vb) {
+        if (!VL.valid || !gfx_vlayer_active() || (dirty & DIRTY_FULL)) {
+            draw_clear(s, 0, 0, W, H);
+            VL.was_on = 0;
+        }
+        int dx = (W - f.w) / 2, dy = (H - f.h) / 2;
+        if (gfx_vlayer_show(f.vb, f.sx, f.sy, f.sw, f.sh, dx, dy, f.w, f.h, f.bt709, 0) == 0) {
+            video_scanout(f.slot);
+            VL.valid = 1;
+            VL.sub[0] = 0;
+            return;
+        }
+        LOG("ui: video layer failed, drawing the pictures instead");
+        video_set_planes(0);
+        have = 0;
+    }
+    if (have && f.px && f.w > 0 && f.h > 0) {
+        int dx = (W - f.w) / 2, dy = (H - f.h) / 2;
+        if (dy > 0) {
+            draw_rect(s, 0, 0, W, dy, 0xFF000000u);
+            draw_rect(s, 0, dy + f.h, W, H - dy - f.h, 0xFF000000u);
+        }
+        if (dx > 0) {
+            draw_rect(s, 0, MAX(dy, 0), dx, MIN(f.h, H), 0xFF000000u);
+            draw_rect(s, dx + f.w, MAX(dy, 0), W - dx - f.w, MIN(f.h, H), 0xFF000000u);
+        }
+        draw_pixels(s, f.px, f.w, f.h, f.w, dx, dy);
+    } else {
+        draw_rect(s, 0, 0, W, H, 0xFF000000u);
+        vinfo_t vi;
+        video_get_info(&vi);
+        text_center(s, 1, 22, W / 2, H / 2 - text_h(1, 22), 0xFFDDDDDDu,
+                    vi.failed ? "The phone's picture cannot be decoded" : "Starting Android Auto\xE2\x80\xA6", W - S(40));
+        text_center(s, 0, 16, W / 2, H / 2 + S(16), 0xFF888888u, "Esc or right-click: back to " TM_PLAYER_NAME,
+                    W - S(40));
+    }
+    leave_video_planes();
+    gfx_present(0, 0, W, H);
 }

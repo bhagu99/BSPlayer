@@ -51,6 +51,11 @@ void video_flush(uint32_t gen, double drop_before);
 int video_feed(const struct AVPacket *pkt, uint32_t gen);
 void video_set_eof(uint32_t gen);
 
+/* ---- live H.264 stream (Android Auto, aa.c): each picture is shown as
+ *      soon as it is decoded; the sound plays separately. video_close() ends it. */
+void video_live_begin(int width, int height, int want_hw);
+int video_live_feed(const uint8_t *data, int size); /* one access unit (Annex B) */
+
 /* ---- UI thread */
 int video_event_fd(void);
 void video_take_events(void);

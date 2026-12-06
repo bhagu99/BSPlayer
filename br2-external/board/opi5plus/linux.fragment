@@ -184,6 +184,9 @@ CONFIG_SND_SOC_HDMI_CODEC=y
 CONFIG_SND_SIMPLE_CARD=y
 CONFIG_SND_USB=y
 CONFIG_SND_USB_AUDIO=m
+# ALSA loopback: the Android Auto helper plays the phone's sound into it
+CONFIG_SND_DRIVERS=y
+CONFIG_SND_ALOOP=m
 
 # ---- Bluetooth: no on-board controller, USB dongles ----
 CONFIG_BT=m

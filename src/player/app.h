@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "aa.h"
 #include "audio.h"
 #include "bt.h"
 #include "font.h"
@@ -21,8 +22,8 @@
 #endif
 
 /* sidebar order; keys 1-9 select the first nine, 0 = Settings */
-enum { V_NOW, V_LIBRARY, V_VIDEOS, V_YOUTUBE, V_YTMUSIC, V_FOLDERS, V_QUEUE, V_PLAYLISTS, V_DEVICES, V_BT,
-       V_NETWORK, V_EQ, V_THEMES, V_SETTINGS, V_COUNT };
+enum { V_NOW, V_LIBRARY, V_VIDEOS, V_YOUTUBE, V_YTMUSIC, V_AAUTO, V_FOLDERS, V_QUEUE, V_PLAYLISTS, V_DEVICES,
+       V_BT, V_NETWORK, V_EQ, V_THEMES, V_SETTINGS, V_COUNT };
 
 enum { FE_DIR, FE_AUDIO, FE_PLAYLIST, FE_VOLUME };
 
@@ -40,6 +41,8 @@ enum {
     A_V_CHIP, A_V_BACK, A_V_PICTURE, A_V_PLAY, A_V_REW, A_V_FWD, A_V_PREV, A_V_NEXT, A_V_ATRACK, A_V_SUBS,
     A_V_OPTIONS, A_V_SHEET_AUDIO, A_V_SHEET_SUB, A_V_SHEET_FIT, A_V_DELAY, A_V_DELAY_AUTO, A_V_SHEET_CLOSE,
     A_V_UPNEXT, A_V_STRIP,
+    /* Android Auto */
+    A_AA_OPEN,
 };
 enum { HIT_CONTENT, HIT_BAR, HIT_DIALOG };
 
@@ -223,6 +226,11 @@ typedef struct {
     int osk_down;                      /* key held down: row*32+col+1, 0 none */
     int64_t osk_shift_t;               /* last Shift tap (double tap: caps lock) */
 
+    /* Android Auto: full screen (the phone's picture, touch goes to the phone) */
+    int aa_full;
+    int aa_touching;      /* a finger / the mouse button is down on the picture */
+    int aa_prev_state;    /* AA_* at the last status event */
+    aa_status_t aa;
     /* settings view: process CPU sampling */
     long cpu_prev_ticks;
     int64_t cpu_prev_ms;
@@ -238,6 +246,7 @@ int list_count(int view);
 /* ui.c */
 void ui_render(int full);
 void ui_render_video(int dirty); /* fullscreen video screen */
+void ui_render_aa(int dirty);    /* fullscreen Android Auto */
 int ui_bar_top(void);
 int ui_row_h(void); /* list row height in pixels */
 int osk_visible(void); /* main.c: the on-screen keyboard is up */

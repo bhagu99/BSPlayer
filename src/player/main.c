@@ -203,7 +203,7 @@ static void reset_art(void)
 static int live_now(void)
 {
     audio_get_status(&G.as);
-    return G.as.live && G.as.state != AS_STOPPED;
+    return G.as.live == LIVE_BT && G.as.state != AS_STOPPED;
 }
 
 static void play_pos(int opos, double start, int paused)
@@ -1065,7 +1065,7 @@ static void video_start(const char *path, double pos)
     audio_get_status(&G.as);
     if (!v->active) {
         v->had_music = 0;
-        if (G.as.live && G.as.state != AS_STOPPED) {
+        if (G.as.live == LIVE_BT && G.as.state != AS_STOPPED) {
             bt_player("Pause"); /* the phone keeps its place */
         } else if (G.as.path[0] && !G.as.video &&
                    (G.as.state == AS_PLAYING || G.as.state == AS_PAUSED || G.as.state == AS_LOADING)) {
@@ -1717,11 +1717,14 @@ static void handle_audio(void)
         G.dirty |= DIRTY_FULL;
     }
     if (ev & AEV_LIVE_END) {
-        toast("Bluetooth stream ended");
+        toast(G.as.live == LIVE_AA ? "Android Auto sound stopped" : "Bluetooth stream ended");
         G.dirty |= DIRTY_FULL;
     }
     if ((ev & AEV_ERROR) && G.as.live) {
-        toast("Could not receive Bluetooth audio (%s)", G.as.error);
+        if (G.as.live == LIVE_AA)
+            toast("Android Auto sound unavailable (%s)", G.as.error);
+        else
+            toast("Could not receive Bluetooth audio (%s)", G.as.error);
         ev &= ~(unsigned)AEV_ERROR;
     }
     if ((ev & AEV_TRACK_END) && G.as.state == AS_STOPPED)
@@ -1809,7 +1812,7 @@ static void bt_stream_start(void)
     }
     char pcm[96];
     snprintf(pcm, sizeof pcm, "bluealsa:DEV=%s,PROFILE=a2dp", BT.stream_addr);
-    audio_play_capture(pcm, BT.stream_name);
+    audio_play_capture(pcm, BT.stream_name, "Bluetooth SBC", LIVE_BT);
     reset_art();
     toast("Playing from %s over Bluetooth", BT.stream_name);
 }
@@ -1820,6 +1823,170 @@ static void bt_stream_stop(void)
         audio_stop();
         toast("%s stopped streaming \xE2\x80\x94 press Space to resume your music", BT.stream_name[0] ? BT.stream_name : "The phone");
     }
+}
+
+/* ---------------- Android Auto ----------------
+ * The phone's screen fills the display; touch and a few keys go to the phone.
+ * Its sound (music, navigation voice) plays through the loopback like a
+ * Bluetooth stream, and keeps playing after leaving the full screen. */
+
+#define AA_CAPTURE "hw:Loopback,1,0"
+
+static void aa_sound_start(void)
+{
+    audio_get_status(&G.as);
+    if (G.as.live == LIVE_AA && G.as.state != AS_STOPPED && G.as.state != AS_ERROR)
+        return;
+    if (G.as.live == LIVE_BT && G.as.state != AS_STOPPED) {
+        bt_player("Pause"); /* the phone keeps its place */
+    } else if (!G.as.live) {
+        capture_position(); /* the library resumes from here later */
+        if (G.set.resume_path[0])
+            G.resume_pending = 1;
+    }
+    audio_play_capture(AA_CAPTURE, "Android Auto", "Android Auto", LIVE_AA);
+    reset_art();
+}
+
+/* screen -> picture pixels (the picture is fitted and centred) */
+static int aa_map(int sx, int sy, int *x, int *y)
+{
+    int sw, sh;
+    video_screen(&sw, &sh);
+    int vw = G.aa.vw, vh = G.aa.vh;
+    if (vw <= 0 || vh <= 0)
+        return 0;
+    double k = MIN((double)sw / vw, (double)sh / vh);
+    double dx = (sw - vw * k) / 2, dy = (sh - vh * k) / 2;
+    *x = CLAMP((int)((sx - dx) / k), 0, vw - 1);
+    *y = CLAMP((int)((sy - dy) / k), 0, vh - 1);
+    return sx >= dx && sx < dx + vw * k && sy >= dy && sy < dy + vh * k;
+}
+
+static void aa_enter(void)
+{
+    aa_get_status(&G.aa);
+    if (G.aa.state != AA_PROJECTING) {
+        G.view = V_AAUTO;
+        G.dirty |= DIRTY_FULL;
+        return;
+    }
+    if (G.vp.active)
+        video_exit();
+    if (G.dialog)
+        G.dialog = DLG_NONE;
+    aa_sound_start(); /* before the picture: starting the sound closes any video */
+    int sw, sh;
+    video_screen(&sw, &sh);
+    video_set_screen(sw, sh, VFIT_FIT);
+    video_set_planes(1);
+    video_live_begin(G.aa.vw, G.aa.vh, G.set.v_hw);
+    aa_set_showing(1);
+    aa_focus(1);
+    G.aa_full = 1;
+    G.aa_touching = 0;
+    G.osk_want = 0;
+    G.view = V_AAUTO;
+    lib_pause_thumbs(1);
+    G.dirty |= DIRTY_FULL;
+    LOG("aa: showing Android Auto (%dx%d)", G.aa.vw, G.aa.vh);
+}
+
+static void aa_leave(void)
+{
+    if (!G.aa_full)
+        return;
+    if (G.aa_touching) {
+        aa_touch(AA_TOUCH_UP, 0, 0);
+        G.aa_touching = 0;
+    }
+    G.aa_full = 0;
+    aa_set_showing(0);
+    aa_focus(0);
+    video_close();
+    lib_pause_thumbs(0);
+    G.view = V_AAUTO;
+    G.dirty |= DIRTY_FULL;
+    LOG("aa: back to the player");
+}
+
+static void handle_aa(void)
+{
+    unsigned ev = aa_take_events();
+    aa_get_status(&G.aa);
+    if (ev & AAE_NATIVE) /* "Exit" in Android Auto */
+        aa_leave();
+    if (ev & AAE_STATUS) {
+        int st = G.aa.state, prev = G.aa_prev_state;
+        G.aa_prev_state = st;
+        if (st == AA_PROJECTING && prev != AA_PROJECTING) {
+            toast("Android Auto: %s connected", G.aa.phone[0] ? G.aa.phone : "phone");
+            aa_enter();
+        } else if (st != AA_PROJECTING && prev == AA_PROJECTING) {
+            aa_leave();
+            audio_get_status(&G.as);
+            if (G.as.live == LIVE_AA)
+                audio_stop();
+            toast("Android Auto disconnected");
+        } else if (st == AA_CONNECTING && prev != AA_CONNECTING) {
+            toast("Android Auto: connecting to %s\xE2\x80\xA6", G.aa.phone[0] ? G.aa.phone : "the phone");
+        } else if (st == AA_ERROR && prev != AA_ERROR && G.aa.error[0]) {
+            toast("Android Auto: %s", G.aa.error);
+        }
+        G.dirty |= DIRTY_FULL;
+    }
+}
+
+/* keys while Android Auto is on the screen */
+static void aa_on_key(int code, int val)
+{
+    int k = 0;
+    switch (code) {
+    case KEY_BACKSPACE: case KEY_BACK: k = AA_KEY_BACK; break;
+    case KEY_ENTER: case KEY_KPENTER: k = AA_KEY_ENTER; break;
+    case KEY_HOME: case KEY_H: case KEY_HOMEPAGE: k = AA_KEY_HOME; break;
+    case KEY_SPACE: case KEY_PLAYPAUSE: k = AA_KEY_PLAY_PAUSE; break;
+    case KEY_N: case KEY_NEXTSONG: k = AA_KEY_NEXT; break;
+    case KEY_B: case KEY_PREVIOUSSONG: k = AA_KEY_PREVIOUS; break;
+    case KEY_SEARCH: case KEY_S: k = AA_KEY_SEARCH; break;
+    }
+    if (k) {
+        if (val != 2)
+            aa_key(k, val != 0);
+        return;
+    }
+    if (val == 0)
+        return;
+    switch (code) {
+    case KEY_ESC: case KEY_F1:
+        if (val == 1)
+            aa_leave();
+        break;
+    case KEY_EQUAL: case KEY_KPPLUS: case KEY_VOLUMEUP: case KEY_UP: set_volume(G.set.volume + 5); break;
+    case KEY_MINUS: case KEY_KPMINUS: case KEY_VOLUMEDOWN: case KEY_DOWN: set_volume(G.set.volume - 5); break;
+    case KEY_M: case KEY_MUTE:
+        if (val == 1)
+            toggle_mute();
+        break;
+    }
+}
+
+/* pointer while Android Auto is on the screen: a finger or the mouse button
+ * is a touch on the phone's screen */
+static void aa_pointer(int action)
+{
+    int x, y;
+    int inside = aa_map(G.mouse_x, G.mouse_y, &x, &y);
+    if (action == AA_TOUCH_DOWN) {
+        if (!inside || G.aa_touching)
+            return;
+        G.aa_touching = 1;
+    } else if (!G.aa_touching) {
+        return;
+    } else if (action == AA_TOUCH_UP) {
+        G.aa_touching = 0;
+    }
+    aa_touch(action, x, y);
 }
 
 /* speakers/headphones: switch to them when they connect, back when they go */
@@ -2217,6 +2384,10 @@ static void activate(void)
         toggle_play();
         return;
     }
+    if (G.view == V_AAUTO) {
+        aa_enter();
+        return;
+    }
     int i = G.lists[G.view].sel, n = list_count(G.view);
     if (i < 0 || i >= n)
         return;
@@ -2593,6 +2764,10 @@ static void on_key(int code, int val)
         G.ctrl = val != 0;
         return;
     }
+    if (G.aa_full) { /* releases matter too: the phone sees key down and up */
+        aa_on_key(code, val);
+        return;
+    }
     if (val == 0)
         return;
     if (G.osk_want) { /* a real keyboard: the on-screen one is not needed */
@@ -2919,6 +3094,7 @@ static void mouse_down(void)
         set_volume((int)(G.drag_frac * 100 + 0.5f));
         break;
     case A_VIEW: set_view(h.arg); break;
+    case A_AA_OPEN: aa_enter(); break;
     case A_LIST:
         if (yt_kind(G.view) >= 0)
             G.search_focus[yt_kind(G.view)] = 0;
@@ -3070,6 +3246,37 @@ static void on_input(const in_event_t *e, void *ud)
     (void)ud;
     surface_t *s = gfx_surface();
     int sw = s ? s->w : 1280, sh = s ? s->h : 720;
+    if (G.aa_full && e->type != IE_KEY) {
+        switch (e->type) {
+        case IE_MOVE:
+            G.mouse_x = CLAMP(G.mouse_x + e->dx, 0, sw - 1);
+            G.mouse_y = CLAMP(G.mouse_y + e->dy, 0, sh - 1);
+            G.mouse_seen = now_ms();
+            G.cursor_vis = 1;
+            cursor_dirty = 1;
+            aa_pointer(AA_TOUCH_MOVE);
+            break;
+        case IE_ABS: {
+            int ax = e->ax, ay = e->ay;
+            if (e->touch)
+                touch_transform(&ax, &ay);
+            G.mouse_x = (int)((int64_t)ax * (sw - 1) / 65535);
+            G.mouse_y = (int)((int64_t)ay * (sh - 1) / 65535);
+            aa_pointer(AA_TOUCH_MOVE);
+            break;
+        }
+        case IE_BUTTON:
+            if (e->code == BTN_LEFT)
+                aa_pointer(e->value ? AA_TOUCH_DOWN : AA_TOUCH_UP);
+            else if (e->code == BTN_RIGHT && e->value)
+                aa_leave();
+            break;
+        case IE_WHEEL:
+            set_volume(G.set.volume + e->value * 5);
+            break;
+        }
+        return;
+    }
     switch (e->type) {
     case IE_KEY:
         on_key(e->code, e->value);
@@ -3223,6 +3430,11 @@ static int periodic(void)
     static int64_t last_bt_tick;
     input_tick();
     diag_check();
+    static int64_t last_aa_tick;
+    if (now - last_aa_tick >= 1000) {
+        last_aa_tick = now;
+        aa_tick();
+    }
     if (G.bt_ok && now - last_bt_tick >= 1000) {
         last_bt_tick = now;
         bt_tick();
@@ -3430,6 +3642,57 @@ static int run_render_test(const char *prefix)
     G.search[YT_VIDEO][0] = 0;
     memset(G.wifi_pass, 0, sizeof G.wifi_pass);
 
+    /* Android Auto: with TM_AAHELPER set to the fake helper (tests/fake-bsp-aa.py)
+     * a "phone" connects and projects; the picture must show, and a tap in
+     * the middle of the screen must reach the phone in picture pixels */
+    if (getenv("TM_AAHELPER")) {
+        surface_t *sf = gfx_surface();
+        aa_init(sf ? sf->w : 1280, sf ? sf->h : 720);
+        int64_t t1 = now_ms();
+        while (!G.aa_full && now_ms() - t1 < 10000) {
+            handle_aa();
+            usleep(20000);
+        }
+        vframe_t f;
+        int got = 0;
+        while (G.aa_full && !got && now_ms() - t1 < 15000) {
+            handle_aa();
+            video_take(NULL, NULL);
+            got = video_current(&f);
+            usleep(20000);
+        }
+        usleep(300000); /* a few more pictures: the newest is shown */
+        video_take(NULL, NULL);
+        printf("android auto: %s, first picture %s\n", G.aa_full ? "projecting" : "NOT PROJECTING",
+               got ? "shown" : "MISSING");
+        if (!got)
+            rc = 1;
+        ui_render_aa(DIRTY_FULL);
+        snprintf(path, sizeof path, "%s-android-auto.ppm", prefix);
+        if (gfx_save_ppm(path) < 0)
+            rc = 1;
+        printf("wrote %s\n", path);
+        G.mouse_x = sf ? sf->w / 2 : 640;
+        G.mouse_y = sf ? sf->h / 2 : 360;
+        aa_pointer(AA_TOUCH_DOWN);
+        aa_pointer(AA_TOUCH_UP);
+        aa_on_key(KEY_ENTER, 1);
+        aa_on_key(KEY_ENTER, 0);
+        aa_on_key(KEY_ESC, 1);
+        aa_on_key(KEY_ESC, 0);
+        printf("android auto: %s after Esc\n", G.aa_full ? "STILL FULL SCREEN" : "back to the player");
+        if (G.aa_full)
+            rc = 1;
+        audio_stop();
+    }
+    G.view = V_AAUTO;
+    ui_render(1);
+    snprintf(path, sizeof path, "%s-android-auto-view.ppm", prefix);
+    if (gfx_save_ppm(path) < 0)
+        rc = 1;
+    printf("wrote %s\n", path);
+    aa_shutdown();
+
     /* video playback: the overlay, the Options sheet, the resume question */
     if (G.vidn > 0) {
         char *vp = xstrdup(G.vidv[0]->path);
@@ -3625,6 +3888,12 @@ int main(int argc, char **argv)
     if (render_prefix)
         return run_render_test(render_prefix);
 
+    {
+        int sw, sh;
+        video_screen(&sw, &sh);
+        aa_init(sw, sh);
+        aa_get_status(&G.aa);
+    }
     int sfd = signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC);
     G.running = 1;
     G.dirty = DIRTY_FULL;
@@ -3640,11 +3909,15 @@ int main(int argc, char **argv)
             audio_get_status(&G.as);
             if (wait >= 0 && G.as.state == AS_PLAYING)
                 timeout = MIN(timeout, CLAMP((int)(wait * 1000), 2, 250));
+        } else if (G.aa_full && video_take(NULL, NULL)) { /* live: the newest picture */
+            G.dirty |= DIRTY_VIDEO;
         }
-        if (!G.vp.active && gfx_vlayer_active())
+        if (!G.vp.active && !G.aa_full && gfx_vlayer_active())
             G.dirty |= DIRTY_FULL; /* back from a video */
         if (G.dirty && gfx_ready()) {
-            if (G.vp.active)
+            if (G.aa_full)
+                ui_render_aa(G.dirty);
+            else if (G.vp.active)
                 ui_render_video(G.dirty);
             else
                 ui_render(G.dirty & DIRTY_FULL);
@@ -3661,6 +3934,7 @@ int main(int argc, char **argv)
         pfd[n++] = (struct pollfd){ .fd = G.bt_ok ? bt_fd() : -1, .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = video_event_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = yt_event_fd(), .events = POLLIN };
+        pfd[n++] = (struct pollfd){ .fd = aa_event_fd(), .events = POLLIN };
         int in0 = n;
         n += input_pollfds(pfd + n, (int)ARRAY_LEN(pfd) - n);
 
@@ -3688,6 +3962,8 @@ int main(int argc, char **argv)
             video_take_events(); /* a new picture: taken at the top of the loop */
         if (pfd[5].revents)
             yt_take_events(); /* results: picked up by periodic() */
+        if (pfd[6].revents)
+            handle_aa();
         input_dispatch(pfd + in0, n - in0, on_input, NULL);
     }
 
@@ -3696,6 +3972,7 @@ int main(int argc, char **argv)
     if (G.data_ok && G.vpos_due)
         vpos_save();
     save_state_now();
+    aa_shutdown();
     audio_stop();
     audio_shutdown();
     video_shutdown();

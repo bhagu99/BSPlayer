@@ -3,6 +3,8 @@
 BSPlayer (called TinyMusicOS up to version 1.3.1) is a dedicated music player operating system. Flash it, plug in a USB drive with music,
 connect speakers and a screen, power on, and the board boots straight into a fullscreen music player.
 There is no desktop and no login. With a network cable or Wi-Fi it also plays **YouTube** and **YouTube Music**.
+Plug in an Android phone with a USB cable and it shows **Android Auto**: Google Maps live navigation
+with voice guidance, and the phone's other car apps, on the player's screen (new in 1.8.0).
 
 | Board | Image | Status |
 |---|---|---|
@@ -95,7 +97,7 @@ Differences from the Raspberry Pi:
 | ↑ / ↓ | Volume up / down | Esc | Back to the music library |
 | Shift + → / ← (or `.` `,`) | Seek ±10 s | Enter | Play / open selection |
 | Shift + ↑ / ↓, PgUp/PgDn, Home/End | Move in lists | Backspace | Folder up |
-| 1 – 9, 0, Tab | Switch view (3 = Videos, 4 = YouTube, 5 = YouTube Music, 0 = Settings) | A | Add selection to the queue |
+| 1 – 9, 0, Tab | Switch view (3 = Videos, 4 = YouTube, 5 = YouTube Music, 6 = Android Auto, 0 = Settings) | A | Add selection to the queue |
 | X | Stop | Del | Remove from queue / delete playlist |
 | M | Mute | P (Queue view) | Save queue as a playlist |
 | O | Cycle audio output | C (Queue view) | Clear the queue |
@@ -172,6 +174,40 @@ Notes: the first search after power-on takes longer on the Raspberry Pi 3B (the 
 starts in the background, and the clock must be set from the internet first). Age-restricted and
 private videos, and anything that needs a sign-in, cannot be played. Playing YouTube outside
 YouTube's own apps is not allowed by YouTube's terms of service; that is your decision.
+
+### Android Auto: maps and navigation from your phone
+BSPlayer works as an Android Auto car screen. Connect an Android phone with a USB cable and the
+phone's car screen appears full screen: **Google Maps** with live turn-by-turn navigation, voice
+guidance, traffic and re-routing, destination search, and other Android Auto apps (Waze, music and
+podcast apps, messages).
+
+* **Location and internet come from the phone**: its GPS and its mobile data (or Wi-Fi). The
+  player itself needs no internet and no GPS receiver for navigation.
+* **You need:** an Android phone with Android Auto (built into Android 10 and newer; older phones:
+  install the *Android Auto* app), and a USB **data** cable (charge-only cables do not work).
+  Any USB port of the Raspberry Pi 3B or the Orange Pi 5 Plus.
+* **First time:**
+  1. Plug the phone in and unlock it. Allow Android Auto when it asks (and allow its permissions).
+  2. If nothing happens: on the phone open *Settings → Connected devices → Connection preferences →
+     Android Auto* (or the Android Auto app), scroll down and tap **Version** ten times to unlock
+     developer settings. Then, in the ⋮ menu, open **Developer settings** and turn on
+     **Unknown sources** (BSPlayer is not a certified car screen). Unplug and plug the phone in again.
+* **Using it:** the screen opens by itself when the phone connects; **6** or *Android Auto* in the
+  menu shows its status. Touch works like on the phone (a mouse works too: click and drag). Keyboard:
+  Enter select, Backspace back, H home, Space play/pause, N / B next / previous, ↑/↓ or +/− volume.
+  **Esc** or right-click goes back to BSPlayer; navigation keeps talking while you use the player
+  (playing your own music or a video takes over the sound until you open Android Auto again).
+  *Exit* in Android Auto's app list also returns to BSPlayer.
+* The sound (music, navigation voice) plays through the output chosen in *Settings*, with the
+  volume and the equalizer, including Bluetooth speakers.
+* Picture size: 800×480 on screens below 720 lines, 1280×720 otherwise (scaled to fill the screen).
+* **Not yet supported:** wireless Android Auto, the microphone ("Hey Google", voice search, phone
+  calls), steering-wheel or rotary controllers.
+* Set your destination before you drive; use voice guidance while driving.
+* BSPlayer uses the open-source **aasdk** library for the Android Auto protocol and the head-unit
+  certificate that project publishes. It is not certified by Google, and a future Android Auto
+  update could stop it from working. Problems: make a diagnostics report (it includes the
+  Android Auto log, `bsp-aa.log`).
 
 ### Network
 Open **Network** in the menu.
@@ -253,7 +289,7 @@ The images are layout previews; CI renders real screenshots of every theme
 
 ### Views
 Now Playing (art, title, artist, album, format, duration, up next) · Library (all tracks) ·
-Videos (thumbnail grid) · YouTube · YouTube Music · Folders (browse drives) · Queue · Playlists ·
+Videos (thumbnail grid) · YouTube · YouTube Music · Android Auto · Folders (browse drives) · Queue · Playlists ·
 Devices (connected storage) · Bluetooth · Network (Ethernet, Wi-Fi) · Equalizer
 (10 bands from 31 Hz to 16 kHz, ±12 dB, presets: Flat, Bass boost, Treble, Vocal, Rock, Pop,
 Jazz, Classical, Electronic, Loudness) · Themes · Settings (audio output 3.5 mm/HDMI/USB, arrow-key
@@ -341,8 +377,11 @@ br2-external/                    Buildroot external tree
   board/opi5plus/                Orange Pi 5 Plus: board.conf, buildroot.fragment,
                                  linux.fragment, extlinux.conf, post-image.sh, inittab
   package/tinymusic/             Buildroot package for the player
-src/player/                      the player (C, about 4,300 lines)
+  package/bsp-aa/                Buildroot package for the Android Auto helper (pins aasdk)
+src/player/                      the player (C)
+src/aa/                          bsp-aa, the Android Auto helper (C++, GPL-3.0, uses aasdk)
 tests/host-test.sh, qemu-smoke.sh, youtube-live.py
+tests/aa-build.sh, fake-bsp-aa.py   Android Auto: helper build + smoke run, fake phone for the UI test
 ```
 
 ---
@@ -419,6 +458,9 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | MP3/FLAC/OGG/Opus/WAV/AAC decoding, seeking, tags, cover art | **Simulated**: CI, x86-64 | `tests/host-test.sh` (`--decode-test`) |
 | Equalizer frequency response (every band, 44.1 and 48 kHz) | **Simulated**: CI, x86-64 | `--eq-test` |
 | UI rendering at 1920×1080 and 1280×720 | **Simulated**: off-screen render | `--render-test` screenshots |
+| Android Auto helper (aasdk) compiles and starts | **CI**, Ubuntu x86-64 | `android-auto` job, `tests/aa-build.sh` |
+| Android Auto in the player: status, live H.264 picture, touch and keys to the phone, back to the player | **Simulated** with a fake phone (`tests/fake-bsp-aa.py`) | `--render-test` (`*-android-auto.png`) |
+| Android Auto with a real phone (USB, Google Maps, sound) | **Not yet tested** | Android Auto section |
 | OS image builds, size report | **CI** | `image` job, `size-report.txt` |
 | YouTube: search, play (picture + sound), seeking, through the helper's stream proxy | **Live, on a PC** before each YouTube change (not in CI: YouTube blocks data-centre addresses) | `tests/youtube-live.py --ytdlp yt-dlp --js node` (and `--js none`) |
 | Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |
@@ -461,7 +503,10 @@ repeatedly while music plays. Each boot should resume at the saved position.
   DRM, or use `--render-test` anywhere), then rebuild the image.
 
 ## License
-Build scripts and player: MIT. The image contains Linux (GPL-2.0), BusyBox (GPL-2.0),
+Build scripts and player: MIT. The Android Auto helper (`src/aa`, `/usr/bin/bsp-aa`) is a separate
+program under GPL-3.0 (see `src/aa/COPYING`): it is built with aasdk (GPL-3.0), Boost (BSL-1.0),
+Protocol Buffers (BSD-3-Clause), libusb (LGPL-2.1) and OpenSSL (Apache-2.0); its source is in this
+repository and in the source zip of each release. The image contains Linux (GPL-2.0), BusyBox (GPL-2.0),
 FFmpeg (LGPL-2.1, built without GPL parts), alsa-lib (LGPL-2.1), FreeType (FTL), DejaVu fonts
 (Bitstream Vera license), and the Raspberry Pi firmware (Broadcom redistributable licence).
 Buildroot's `make legal-info` lists all licences.

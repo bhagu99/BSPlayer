@@ -157,7 +157,10 @@ enum { CMD_NONE, CMD_PLAY, CMD_STOP, CMD_SEEK, CMD_CAPTURE };
  * Non-blocking, so a stalled sender can never freeze the decoder thread. */
 static snd_pcm_t *capture_open(const char *name, int *rate, char *err, size_t errn)
 {
-    static const int rates[] = { 44100, 48000 };
+    /* the ALSA loopback (Android Auto) runs at 48 kHz: asking for 44.1 kHz
+     * first would lock it to that rate while the sender is not running */
+    int loop = strstr(name, "Loopback") != NULL;
+    const int rates[] = { loop ? 48000 : 44100, loop ? 44100 : 48000 };
     for (int i = 0; i < 2; i++) {
         snd_pcm_t *c = NULL;
         int r = snd_pcm_open(&c, name, SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK);
@@ -1438,7 +1441,7 @@ void audio_get_tracks(media_tracks_t *t)
     pthread_mutex_unlock(&A.lk);
 }
 
-void audio_play_capture(const char *pcm, const char *label)
+void audio_play_capture(const char *pcm, const char *label, const char *codec, int kind)
 {
     pthread_mutex_lock(&A.lk);
     free(A.cmd_path);
@@ -1451,11 +1454,11 @@ void audio_play_capture(const char *pcm, const char *label)
     A.st.video = 0;
     A.st.serial++;
     A.st.state = AS_LOADING;
-    A.st.live = 1;
+    A.st.live = kind;
     str_copy(A.st.path, sizeof A.st.path, pcm);
     str_copy(A.st.title, sizeof A.st.title, label);
     A.st.artist[0] = A.st.album[0] = A.st.error[0] = 0;
-    str_copy(A.st.codec, sizeof A.st.codec, "Bluetooth SBC");
+    str_copy(A.st.codec, sizeof A.st.codec, codec);
     A.st.dur = 0;
     A.st.rate = A.st.channels = A.st.bitrate = 0;
     A.base_pos = 0;
@@ -1648,6 +1651,10 @@ int audio_list_outputs(audio_output_t *out, int max)
         }
         const char *id = snd_ctl_card_info_get_id(info);
         const char *name = snd_ctl_card_info_get_name(info);
+        if (!strcmp(id, "Loopback")) { /* Android Auto sound comes in here: not a speaker */
+            snd_ctl_close(ctl);
+            continue;
+        }
         audio_output_t *o = &out[n];
         memset(o, 0, sizeof *o);
         /* Raspberry Pi: "Headphones"; Orange Pi 5 Plus (ES8388 codec): "Analog" */

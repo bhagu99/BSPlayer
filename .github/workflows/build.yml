@@ -1,14 +1,14 @@
 name: Build BSPlayer
 
 # What runs when:
-#   push to main/master, pull request -> player tests only (~5 min)
+#   push to main/master/dev/*, pull request -> player + Android Auto helper tests only (~5 min)
 #   push a v* tag                     -> player tests + OS images (Raspberry Pi 3B and
 #                                        Orange Pi 5 Plus, in parallel) + GitHub release
 #   "Run workflow" button             -> player tests + OS images (no release)
 # Pushing a commit and its tag together therefore builds the image once (for the tag).
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, 'dev/**']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -60,7 +60,26 @@ jobs:
             output/host-test/video-test.txt
             output/host-test/eq-test.txt
             output/host-test/render-*.log
+            output/host-test/aa-commands-*.txt
           if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # Fast job: build the Android Auto helper (src/aa) natively against the
+  # aasdk commit the images use, and start it once.
+  # ---------------------------------------------------------------------------
+  android-auto:
+    name: Android Auto helper - host build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config             libboost-system-dev libboost-log-dev libusb-1.0-0-dev libssl-dev             libprotobuf-dev protobuf-compiler libasound2-dev
+
+      - name: Build and smoke-run bsp-aa
+        run: bash tests/aa-build.sh output/aa-build
 
   # ---------------------------------------------------------------------------
   # Full OS images with Buildroot (inside the project's Docker build image),
@@ -70,7 +89,7 @@ jobs:
     name: OS image - ${{ matrix.name }}
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    needs: player
+    needs: [player, android-auto]
     timeout-minutes: 330
     strategy:
       fail-fast: false        # one board failing must not cancel the other
