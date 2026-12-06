@@ -3,6 +3,20 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.7.3 - 2026-12-06
+
+**Wi-Fi fix.** Since 1.7.0, Wi-Fi never started on any board: the player
+showed "No Wi-Fi adapter" or "Wi-Fi is starting…" even with a working adapter.
+The network service started the Wi-Fi program (wpa_supplicant) with an option
+that this build of it does not have, so it quit at once. The Wi-Fi adapter
+itself was found and its driver loaded fine (confirmed with a diagnostics
+report from an Orange Pi 5 Plus with a Tenda MT7601U stick).
+
+- A Wi-Fi adapter is now ready within seconds of starting. Before, each
+  Ethernet port without a cable delayed it by about 10 seconds (35 seconds on
+  the Orange Pi 5 Plus with its two ports and a USB-C hub).
+- The diagnostics report now includes the Wi-Fi program's log.
+
 ## 1.7.2 - 2026-12-05
 
 **Two more images: the same player with newer Linux kernels.** Each board now

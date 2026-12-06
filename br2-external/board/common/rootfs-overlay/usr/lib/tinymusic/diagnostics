@@ -96,6 +96,7 @@ hexdump_() { # FILE: hex bytes, 16 per line
 	run ip addr
 	run ip route
 	show /tmp/resolv.conf
+	show /run/tinymusic/net/wpa-*.err /tmp/log/wpa_supplicant-*.log
 	for w in /run/wpa_supplicant/*; do
 		[ -S "$w" ] && run wpa_cli -p /run/wpa_supplicant -i "${w##*/}" status
 	done

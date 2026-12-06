@@ -25,16 +25,23 @@ up() {
 	ifconfig "$IF" up 2>/dev/null || return 1
 	if is_wifi "$IF"; then
 		log "network: Wi-Fi $IF"
-		wpa_supplicant -B -s -i "$IF" -D nl80211 -c "$WPA_CONF" -P "$RUN/wpa-$IF.pid" >/dev/null 2>&1
+		# no -s: Buildroot builds wpa_supplicant without syslog support, and it
+		# refuses to start when given -s (1.7.0 - 1.7.2: Wi-Fi never started)
+		if ! wpa_supplicant -B -i "$IF" -D nl80211 -c "$WPA_CONF" -P "$RUN/wpa-$IF.pid" \
+			-f "/tmp/log/wpa_supplicant-$IF.log" > "$RUN/wpa-$IF.err" 2>&1; then
+			log "network: wpa_supplicant failed on $IF: $(head -c 300 "$RUN/wpa-$IF.err" | tr '\n' ' ')"
+		fi
 		# renew the address whenever Wi-Fi (re)connects
 		wpa_cli -B -i "$IF" -p /run/wpa_supplicant -a /usr/lib/tinymusic/net-event \
 			-P "$RUN/wpacli-$IF.pid" >/dev/null 2>&1
 	else
 		log "network: Ethernet $IF"
 	fi
-	# -b: keep trying in the background (no cable / not connected yet)
+	# -b: keep trying in the background (no cable / not connected yet). The
+	# first tries take ~10 s, so start it in the background too: otherwise
+	# every unplugged Ethernet port delays the next interface (Wi-Fi) by 10 s.
 	udhcpc -b -S -i "$IF" -p "$RUN/dhcp-$IF.pid" -s /usr/lib/tinymusic/net-event \
-		-x hostname:bsplayer -t 3 -T 3 -A 5 >/dev/null 2>&1
+		-x hostname:bsplayer -t 3 -T 3 -A 5 >/dev/null 2>&1 &
 	touch "$RUN/up-$IF"
 }
 
