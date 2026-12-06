@@ -1144,6 +1144,7 @@ static void video_start(const char *path, double pos)
     video_set_planes(1); /* the display scales the picture, where it can */
     video_apply_delay();
     video_opts_t o = { -1, v->sstream, G.set.v_hw, yt_quality() };
+    audio_take_events(); /* not yet handled events of what played before are not the video's */
     audio_play_video(path, pos, 0, &o);
     audio_get_status(&G.as);
     lib_pause_thumbs(1);
