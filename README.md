@@ -342,7 +342,7 @@ br2-external/                    Buildroot external tree
                                  linux.fragment, extlinux.conf, post-image.sh, inittab
   package/tinymusic/             Buildroot package for the player
 src/player/                      the player (C, about 4,300 lines)
-tests/host-test.sh, qemu-smoke.sh
+tests/host-test.sh, qemu-smoke.sh, youtube-live.py
 ```
 
 ---
@@ -420,6 +420,7 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | Equalizer frequency response (every band, 44.1 and 48 kHz) | **Simulated**: CI, x86-64 | `--eq-test` |
 | UI rendering at 1920×1080 and 1280×720 | **Simulated**: off-screen render | `--render-test` screenshots |
 | OS image builds, size report | **CI** | `image` job, `size-report.txt` |
+| YouTube: search, play (picture + sound), seeking, through the helper's stream proxy | **Live, on a PC** before each YouTube change (not in CI: YouTube blocks data-centre addresses) | `tests/youtube-live.py --ytdlp yt-dlp --js node` (and `--js none`) |
 | Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |
 | Pi 3B boot, HDMI output, USB storage, keyboard/mouse, audio jack/HDMI, volume | **Tested by the user on a Pi 3B (v1.0)** | checklist below |
 | Orange Pi 5 Plus: boot, HDMI 1/2, jack, HDMI audio, USB, Bluetooth dongle | **Not yet tested on hardware**; the image is built by CI | Orange Pi 5 Plus section |

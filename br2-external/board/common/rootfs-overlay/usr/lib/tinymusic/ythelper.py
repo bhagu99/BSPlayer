@@ -215,6 +215,8 @@ def do_search(req, kind, query):
         vid = e.get('id')
         if not vid or vid in seen or len(vid) != 11:   # videos only (no channels/playlists)
             continue
+        if e.get('live_status') in ('is_live', 'is_upcoming'):
+            continue    # live streams are HLS playlists, not files: not playable here
         seen.add(vid)
         channel = e.get('channel') or e.get('uploader') or ''
         artists = e.get('artists')
@@ -230,13 +232,20 @@ def do_search(req, kind, query):
         _thumb_pool.submit(fetch_thumb, vid, u)
 
 
+# Which YouTube clients (apps) yt-dlp pretends to be. Measured on 2026-12-06
+# with yt-dlp 2026.11.23 (tests/youtube-live.py):
+#   visionos              2.5 s, 720p H.264 + AAC, no JavaScript, no wait
+#   default (tv_samsung)  slow: solves a JavaScript challenge (QuickJS on a
+#                         Pi 3 takes long) and the stream opens ~3 s later
+#   android_vr/ios_prod.  2 s, 720p
+#   tv/tv_simply, web_safari/mweb: 360p only
 # YouTube sometimes answers "Sign in to confirm you're not a bot" for one kind
-# of client (app) and not for another. On that answer the next group of
-# clients is tried; the group that worked is tried first next time. None:
-# yt-dlp's own choice. Every name must exist in the yt-dlp in use (2026.11.23:
-# extractor/youtube/_base.py INNERTUBE_CLIENTS); unknown names are skipped
-# by yt-dlp with a warning.
-CLIENT_GROUPS = [None, ('tv', 'tv_simply'), ('android_vr', 'ios_producer'), ('web_safari', 'mweb')]
+# of client and not for another: on that answer the next group is tried, and
+# the group that worked is tried first next time. None: yt-dlp's own choice.
+# Every name must exist in the yt-dlp in use (extractor/youtube/_base.py
+# INNERTUBE_CLIENTS); unknown names are skipped by yt-dlp with a warning.
+CLIENT_GROUPS = [('visionos',), None, ('android_vr', 'ios_producer'), ('tv', 'tv_simply'),
+                 ('web_safari', 'mweb')]
 _good_group = 0
 
 # Last resort when YouTube blocks the connection itself: cookies of a browser
@@ -307,11 +316,15 @@ def extract_video(url, fmt):
             with yt_dlp.YoutubeDL(p) as ydl:
                 info = ydl.extract_info(url, download=False)
         except Exception as e:
-            if not is_bot_check(e):
+            if is_bot_check(e):
+                log('bot check with clients %s%s' % (CLIENT_GROUPS[i] or 'default',
+                                                     ' and cookies' if cookies else ''))
+            elif 'requested format is not available' in str(e).lower():
+                log('no playable format with clients %s' % (CLIENT_GROUPS[i] or 'default',))
+            else:
                 raise
-            log('bot check with clients %s%s' % (CLIENT_GROUPS[i] or 'default',
-                                                 ' and cookies' if cookies else ''))
-            last = e
+            if last is None or not is_bot_check(last):
+                last = e     # report the bot check if there was one
             continue
         if i != _good_group:
             log('clients %s work: using them first from now on' % (CLIENT_GROUPS[i] or 'default',))
@@ -336,6 +349,8 @@ def do_resolve(req, vid, mode, maxh):
                'bestvideo[vcodec^=avc1][height<=%d]+bestaudio[ext=m4a]/'
                'bestvideo[height<=%d]+bestaudio/best[height<=%d]/best' % (h, h, h, h))
     info = extract_video('https://www.youtube.com/watch?v=' + vid, fmt)
+    if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming'):
+        raise RuntimeError('live streams cannot be played')
     fmts = info.get('requested_formats') or [info]
     vurl = aurl = '-'
     for f in fmts:
@@ -354,6 +369,15 @@ def do_resolve(req, vid, mode, maxh):
         raise RuntimeError('no playable picture format')
     if mode == 'audio' and aurl == '-':
         raise RuntimeError('no playable sound format')
+    # Some YouTube clients (the TV ones, used when a JavaScript runtime is
+    # available) only allow the stream a few seconds later, like an ad that
+    # can be skipped after 5 s; before that it answers 403 Forbidden. yt-dlp
+    # marks this with available_at; wait for it here (the player shows that
+    # it is loading) so the first read of the stream works.
+    wait = max([f.get('available_at') or 0 for f in fmts] + [info.get('available_at') or 0]) - time.time()
+    if wait > 0:
+        log('%s: YouTube allows the stream in %.1f s, waiting' % (vid, wait))
+        time.sleep(min(wait, 30) + 0.5)
     dur = info.get('duration')
     channel = info.get('artist') or info.get('channel') or info.get('uploader') or ''
     send('url', req, vurl, aurl, info.get('track') or info.get('title') or vid, channel,

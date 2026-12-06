@@ -3,6 +3,23 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.7.5 - 2026-12-06
+
+**YouTube playback fix.** Tested this time against live YouTube on a PC, with the
+player's own YouTube code (search, play, seeking) before the release.
+
+- YouTube refused the streams (403 Forbidden): with a JavaScript engine on
+  board, yt-dlp asks as YouTube's TV app, whose streams may only be read a few
+  seconds later. The player now asks as the Apple Vision app first: 720p H.264
+  with sound, in about 2 seconds, without JavaScript (which is slow on the
+  Raspberry Pi 3) and without waiting. Other apps are tried when YouTube
+  refuses (bot check, no playable format); for the TV app the player waits
+  until YouTube allows the stream.
+- Live streams (24/7 radios) are no longer listed in YouTube search: they
+  cannot be played here.
+- New `tests/youtube-live.py`: runs the player's YouTube helper against live
+  YouTube on a PC.
+
 ## 1.7.4 - 2026-12-06
 
 **YouTube "not a bot" check, and garbled text.**
