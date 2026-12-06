@@ -13,6 +13,7 @@ BSP_AA_LICENSE_FILES = bsp-aa/COPYING
 BSP_AA_SUBDIR = bsp-aa
 BSP_AA_DEPENDENCIES = alsa-lib boost host-pkgconf host-protobuf libusb openssl protobuf
 BSP_AA_CONF_OPTS = \
+	-DCMAKE_VERBOSE_MAKEFILE=ON \
 	-DAASDK_DIR=$(@D) \
 	-DBSP_AA_VERSION=$(TINYMUSIC_VERSION) \
 	-DProtobuf_PROTOC_EXECUTABLE=$(HOST_DIR)/bin/protoc

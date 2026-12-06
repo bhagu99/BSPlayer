@@ -31,6 +31,30 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)
 pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET alsa)
 
+# When cross-compiling (Buildroot), the packages above report the sysroot's
+# usr/include as their include directory.  Passed on the command line it comes
+# before the C++ headers, and libstdc++'s "#include_next <stdlib.h>" then
+# fails.  The compiler searches that directory anyway, so leave it out.
+set(BSP_IMPORTED_TARGETS Boost::headers Boost::boost Boost::system Boost::log Boost::log_setup
+    Boost::filesystem Boost::thread Boost::regex Boost::chrono Boost::atomic Boost::date_time
+    OpenSSL::SSL OpenSSL::Crypto protobuf::libprotobuf PkgConfig::LIBUSB PkgConfig::ALSA)
+if(CMAKE_CROSSCOMPILING)
+    list(FILTER Protobuf_INCLUDE_DIRS EXCLUDE REGEX "/usr/include/?$")
+    foreach(tgt ${BSP_IMPORTED_TARGETS})
+        if(TARGET ${tgt})
+            get_target_property(aliased ${tgt} ALIASED_TARGET)
+            if(aliased)
+                set(tgt ${aliased})
+            endif()
+            get_target_property(dirs ${tgt} INTERFACE_INCLUDE_DIRECTORIES)
+            if(dirs)
+                list(FILTER dirs EXCLUDE REGEX "/usr/include/?$")
+                set_target_properties(${tgt} PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${dirs}")
+            endif()
+        endif()
+    endforeach()
+endif()
+
 # Protocol buffers.  protoc runs on the build machine; when cross-compiling
 # pass -DProtobuf_PROTOC_EXECUTABLE=/path/to/host/protoc.
 set(PROTO_ROOT "${AASDK_DIR}/protobuf")
