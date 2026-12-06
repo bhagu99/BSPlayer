@@ -615,7 +615,7 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
         if (YT.update_msg[0])
             str_copy(v, sizeof v, YT.update_msg);
         else if (YT.version[0])
-            snprintf(v, sizeof v, "yt-dlp %s Â· Enter: update", YT.version);
+            snprintf(v, sizeof v, "yt-dlp %s \xC2\xB7 Enter: update", YT.version);
         else
             str_copy(v, sizeof v, "Enter: download the newest yt-dlp");
         yt_unlock();
@@ -1556,15 +1556,15 @@ static void draw_view(surface_t *s, int x, int w, int ch)
         break;
     }
     case V_YOUTUBE:
-        draw_header(s, x, w, "YouTube", "/ search Â· Enter play Â· A add the sound to the queue");
+        draw_header(s, x, w, "YouTube", "/ search \xC2\xB7 Enter play \xC2\xB7 A add the sound to the queue");
         draw_youtube(s, x, ly, w, lh);
         break;
     case V_YTMUSIC:
-        draw_header(s, x, w, "YouTube Music", "/ search Â· Enter play Â· A add to queue");
+        draw_header(s, x, w, "YouTube Music", "/ search \xC2\xB7 Enter play \xC2\xB7 A add to queue");
         draw_ytmusic(s, x, ly, w, lh);
         break;
     case V_NETWORK:
-        snprintf(sub, sizeof sub, "%s", NET.online ? "Connected to the internet" : "Ethernet and Wi-Fi Â· for YouTube");
+        snprintf(sub, sizeof sub, "%s", NET.online ? "Connected to the internet" : "Ethernet and Wi-Fi \xC2\xB7 for YouTube");
         draw_header(s, x, w, "Network", sub);
         draw_network(s, x, ly, w, lh);
         break;
@@ -1895,13 +1895,13 @@ static void draw_dialog(surface_t *s)
     }
     case DLG_WIFI_PASS:
         title = "Wi-Fi password";
-        snprintf(m, sizeof m, "Password for â%sâ:", G.wifi_ssid);
+        snprintf(m, sizeof m, "Password for \xE2\x80\x9C%s\xE2\x80\x9D:", G.wifi_ssid);
         msg = m;
         yes = "Connect";
         break;
     case DLG_WIFI_FORGET:
         title = "Forget this Wi-Fi network?";
-        snprintf(m, sizeof m, "â%sâ and its password are removed.", G.dialog_arg);
+        snprintf(m, sizeof m, "\xE2\x80\x9C%s\xE2\x80\x9D and its password are removed.", G.dialog_arg);
         msg = m;
         yes = "Forget";
         danger = 1;
@@ -1938,7 +1938,7 @@ static void draw_dialog(surface_t *s)
         else {
             for (const char *p = G.wifi_pass; *p && n + 3 < sizeof shown; p++)
                 if (((unsigned char)*p & 0xC0) != 0x80) {
-                    memcpy(shown + n, "â¢", 3); /* bullet */
+                    memcpy(shown + n, "\xE2\x80\xA2", 3); /* bullet */
                     n += 3;
                 }
             shown[n] = 0;

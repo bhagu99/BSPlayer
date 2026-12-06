@@ -156,6 +156,17 @@ Type with the on-screen keyboard (tap or click the search box) or a USB keyboard
 * YouTube changes its site from time to time and then needs a newer **yt-dlp** (the program that
   finds the streams). *Settings → YouTube: update support* downloads the newest one (kept on the
   card, active after a restart).
+* **"YouTube bot check"**: YouTube sometimes answers *"Sign in to confirm you're not a bot"*.
+  The player then tries other ways of asking automatically (and remembers the one that worked).
+  If it still fails:
+  1. *Settings → YouTube: update support*, then restart the player.
+  2. Still blocked: give the player your YouTube cookies. On a PC, sign in to youtube.com in a
+     browser (a spare Google account is safer: YouTube can restrict an account that is used like
+     this), export the cookies for youtube.com in *Netscape cookies.txt* format with a browser
+     extension, and save the file as **`youtube-cookies.txt`** on a USB drive or the card's MUSIC
+     partition. The player copies it to the card the next time it plays a video and uses it from
+     then on. Cookies expire after a while: replace the file if the message comes back. The file
+     gives access to that Google account: delete it from the USB drive afterwards.
 
 Notes: the first search after power-on takes longer on the Raspberry Pi 3B (the YouTube support
 starts in the background, and the clock must be set from the internet first). Age-restricted and

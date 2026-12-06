@@ -3,6 +3,19 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.7.4 - 2026-12-06
+
+**YouTube "not a bot" check, and garbled text.**
+
+- When YouTube answers *"Sign in to confirm you're not a bot"*, the player now
+  tries other ways of asking (YouTube's TV, Android VR / iOS and Safari / mobile
+  clients) and remembers the one that worked. If YouTube still refuses, the
+  message says what to do: update the YouTube support in Settings, or give the
+  player your YouTube cookies as `youtube-cookies.txt` on a USB drive or the
+  MUSIC partition (see the README).
+- The Wi-Fi password field showed broken characters instead of dots, and some
+  messages showed "â" instead of a dash, quotes or "…" (since 1.7.0).
+
 ## 1.7.3 - 2026-12-06
 
 **Wi-Fi fix.** Since 1.7.0, Wi-Fi never started on any board: the player

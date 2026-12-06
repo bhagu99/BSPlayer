@@ -1731,7 +1731,7 @@ static void handle_audio(void)
         G.fail_count++;
         if (is_yt(G.as.path)) {
             if (G.fail_count < MIN(G.qn, 3)) {
-                toast("YouTube: %s â skipping", G.as.error);
+                toast("YouTube: %s \xE2\x80\x94 skipping", G.as.error);
                 next_track(NEXT_SKIP);
             } else {
                 toast("YouTube: %s", G.as.error);
@@ -2035,7 +2035,7 @@ static void dialog_confirm(void)
             break;
         }
         if (net_connect(G.wifi_ssid, G.wifi_pass, G.wifi_sae) == 0)
-            toast("Connecting to %sâ¦", G.wifi_ssid);
+            toast("Connecting to %s\xE2\x80\xA6", G.wifi_ssid);
         else
             toast("Could not use this password for %s", G.wifi_ssid);
         memset(G.wifi_pass, 0, sizeof G.wifi_pass);
@@ -2107,7 +2107,7 @@ static void yt_submit(int kind)
     if (!*q)
         return;
     if (!NET.online)
-        toast("Not connected to the internet â see Network");
+        toast("Not connected to the internet \xE2\x80\x94 see Network");
     yt_search(kind, q);
     G.search_focus[kind] = 0;
     G.lists[kind == YT_VIDEO ? V_YOUTUBE : V_YTMUSIC].sel = 0;
@@ -2139,10 +2139,10 @@ static void wifi_choose(int i)
         return;
     net_ap_t a = NET.aps[i];
     if (a.current) {
-        toast("Connected to %s%s%s", a.ssid, NET.online_ip[0] ? " Â· " : "", NET.online_ip);
+        toast("Connected to %s%s%s", a.ssid, NET.online_ip[0] ? " \xC2\xB7 " : "", NET.online_ip);
     } else if (a.saved || !a.secure) {
         if (net_connect(a.ssid, a.secure ? NULL : "", 0) == 0)
-            toast("Connecting to %sâ¦", a.ssid);
+            toast("Connecting to %s\xE2\x80\xA6", a.ssid);
         else
             toast("Could not connect to %s", a.ssid);
     } else {
@@ -2357,7 +2357,7 @@ static void activate(void)
             }
             case SET_YT_UPDATE:
                 if (!NET.online)
-                    toast("Not connected to the internet â see Network");
+                    toast("Not connected to the internet \xE2\x80\x94 see Network");
                 else
                     yt_update();
                 break;
@@ -3251,7 +3251,7 @@ static int periodic(void)
         int was_online = NET.online;
         net_tick();
         if (NET.connecting[0] && now - NET.connect_since > 25000) {
-            toast("Could not join %s â check the password", NET.connecting);
+            toast("Could not join %s \xE2\x80\x94 check the password", NET.connecting);
             NET.connecting[0] = 0;
         }
         if (NET.online != was_online && G.net_gen_seen) /* not at start-up */

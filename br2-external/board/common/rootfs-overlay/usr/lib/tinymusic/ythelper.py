@@ -153,6 +153,8 @@ def friendly(e):
         return 'no internet connection'
     if 'certificate' in low:
         return 'secure connection failed (is the clock right?)'
+    if is_bot_check(s):
+        return 'YouTube bot check: try later, update YouTube support, or add youtube-cookies.txt'
     if 'sign in to confirm your age' in low or 'age-restricted' in low:
         return 'this video is age-restricted'
     if 'private video' in low:
@@ -228,6 +230,96 @@ def do_search(req, kind, query):
         _thumb_pool.submit(fetch_thumb, vid, u)
 
 
+# YouTube sometimes answers "Sign in to confirm you're not a bot" for one kind
+# of client (app) and not for another. On that answer the next group of
+# clients is tried; the group that worked is tried first next time. None:
+# yt-dlp's own choice. Every name must exist in the yt-dlp in use (2026.11.23:
+# extractor/youtube/_base.py INNERTUBE_CLIENTS); unknown names are skipped
+# by yt-dlp with a warning.
+CLIENT_GROUPS = [None, ('tv', 'tv_simply'), ('android_vr', 'ios_producer'), ('web_safari', 'mweb')]
+_good_group = 0
+
+# Last resort when YouTube blocks the connection itself: cookies of a browser
+# session on youtube.com, exported in Netscape format ("cookies.txt"). Put
+# youtube-cookies.txt on a USB drive or the MUSIC partition: it is copied to
+# /data and used from then on. yt-dlp rewrites the file it uses, so it gets a
+# copy in /tmp.
+COOKIES_NAME = 'youtube-cookies.txt'
+DATA_COOKIES = '/data/tinymusic/' + COOKIES_NAME
+TMP_COOKIES = '/tmp/tinymusic-yt/cookies.txt'
+
+
+def is_bot_check(msg):
+    low = str(msg).lower()
+    return 'not a bot' in low
+
+
+def cookie_file():
+    """path of a cookies file for yt-dlp, None if there is none"""
+    import glob
+    import shutil
+    for src in sorted(glob.glob('/media/*/' + COOKIES_NAME)):
+        try:
+            with open(src, 'rb') as f:
+                new = f.read(1024 * 1024)
+            old = b''
+            if os.path.exists(DATA_COOKIES):
+                with open(DATA_COOKIES, 'rb') as f:
+                    old = f.read(1024 * 1024)
+            if new and new != old:
+                os.makedirs(os.path.dirname(DATA_COOKIES), exist_ok=True)
+                tmp = DATA_COOKIES + '.tmp'
+                with open(tmp, 'wb') as f:
+                    f.write(new)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, DATA_COOKIES)
+                log('cookies: copied %s to %s' % (src, DATA_COOKIES))
+            break
+        except OSError as e:
+            log('cookies: %s: %s' % (src, e))
+    if not os.path.exists(DATA_COOKIES):
+        return None
+    try:
+        os.makedirs(os.path.dirname(TMP_COOKIES), exist_ok=True)
+        shutil.copyfile(DATA_COOKIES, TMP_COOKIES)
+        os.chmod(TMP_COOKIES, 0o600)
+        return TMP_COOKIES
+    except OSError as e:
+        log('cookies: %s' % e)
+        return None
+
+
+def extract_video(url, fmt):
+    """yt-dlp's info for one video, trying other clients on a bot check"""
+    global _good_group
+    cookies = cookie_file()
+    order = [_good_group] + [i for i in range(len(CLIENT_GROUPS)) if i != _good_group]
+    last = None
+    for i in order:
+        p = ydl_params(format=fmt)
+        if CLIENT_GROUPS[i]:
+            p['extractor_args'] = {'youtube': {'player_client': list(CLIENT_GROUPS[i])}}
+        if cookies:
+            p['cookiefile'] = cookies
+        try:
+            with yt_dlp.YoutubeDL(p) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception as e:
+            if not is_bot_check(e):
+                raise
+            log('bot check with clients %s%s' % (CLIENT_GROUPS[i] or 'default',
+                                                 ' and cookies' if cookies else ''))
+            last = e
+            continue
+        if i != _good_group:
+            log('clients %s work: using them first from now on' % (CLIENT_GROUPS[i] or 'default',))
+            _good_group = i
+        return info
+    raise last
+
+
 def do_resolve(req, vid, mode, maxh):
     if yt_dlp is None:
         raise RuntimeError('yt-dlp is not installed')
@@ -243,9 +335,7 @@ def do_resolve(req, vid, mode, maxh):
         fmt = ('bestvideo[vcodec^=avc1][height<=%d][fps<=30]+bestaudio[ext=m4a]/'
                'bestvideo[vcodec^=avc1][height<=%d]+bestaudio[ext=m4a]/'
                'bestvideo[height<=%d]+bestaudio/best[height<=%d]/best' % (h, h, h, h))
-    url = 'https://www.youtube.com/watch?v=' + vid
-    with yt_dlp.YoutubeDL(ydl_params(format=fmt)) as ydl:
-        info = ydl.extract_info(url, download=False)
+    info = extract_video('https://www.youtube.com/watch?v=' + vid, fmt)
     fmts = info.get('requested_formats') or [info]
     vurl = aurl = '-'
     for f in fmts:

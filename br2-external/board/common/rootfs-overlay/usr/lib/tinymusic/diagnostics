@@ -104,6 +104,9 @@ hexdump_() { # FILE: hex bytes, 16 per line
 	[ -f /data/tinymusic/wpa_supplicant.conf ] &&
 		echo "saved Wi-Fi networks: $(grep -c 'ssid=' /data/tinymusic/wpa_supplicant.conf)"
 	run ls -la /data/tinymusic/yt-dlp /usr/lib/tinymusic/yt-dlp
+	# only whether there are YouTube cookies, never their content
+	[ -f /data/tinymusic/youtube-cookies.txt ] &&
+		echo "YouTube cookies: yes ($(wc -l < /data/tinymusic/youtube-cookies.txt) lines)"
 	show /tmp/log/ythelper.log
 
 	echo; echo "=================== display / audio ==================="
