@@ -145,6 +145,7 @@ static int codec_channels(const AVCodecContext *cc)
 #define CHUNK_FRAMES 1024
 #define LOW_WATER    8192    /* decoder waits until this much room is free */
 #define PCM_LATENCY  200000  /* ALSA buffer in microseconds */
+#define PCM_LATENCY_GAME 80000 /* games: the sound must follow the buttons */
 
 #define DEC_EOF (-1)
 #define DEC_ERR (-2)
@@ -1161,7 +1162,7 @@ static void *dec_main(void *arg)
 /* output thread                                                      */
 /* ------------------------------------------------------------------ */
 
-static snd_pcm_t *pcm_open_output(const audio_output_t *o, int rate, char *used, size_t usedn)
+static snd_pcm_t *pcm_open_output(const audio_output_t *o, int rate, int latency_us, char *used, size_t usedn)
 {
     const char *cands[4];
     int nc = 0;
@@ -1174,7 +1175,7 @@ static snd_pcm_t *pcm_open_output(const audio_output_t *o, int rate, char *used,
         if (snd_pcm_open(&p, cands[i], SND_PCM_STREAM_PLAYBACK, 0) < 0)
             continue;
         if (snd_pcm_set_params(p, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2,
-                               (unsigned)rate, 1, PCM_LATENCY) < 0) {
+                               (unsigned)rate, 1, (unsigned)latency_us) < 0) {
             snd_pcm_close(p);
             continue;
         }
@@ -1188,7 +1189,7 @@ static void *out_main(void *arg)
 {
     (void)arg;
     snd_pcm_t *pcm = NULL;
-    int pcm_rate = 0, pcm_paused = 0, reported = 0;
+    int pcm_rate = 0, pcm_paused = 0, reported = 0, pcm_game = 0;
     uint32_t seen_gen = 0;
     int64_t retry_at = 0;
     int16_t *buf = xmalloc(CHUNK_FRAMES * 2 * sizeof(int16_t));
@@ -1251,7 +1252,8 @@ static void *out_main(void *arg)
             continue;
         }
 
-        if (!pcm || pcm_rate != A.rate) {
+        int game = A.st.live == LIVE_GAME;
+        if (!pcm || pcm_rate != A.rate || pcm_game != game) {
             if (pcm) {
                 snd_pcm_close(pcm);
                 pcm = NULL;
@@ -1265,7 +1267,7 @@ static void *out_main(void *arg)
             int rate = A.rate;
             pthread_mutex_unlock(&A.lk);
             char used[96] = "";
-            snd_pcm_t *p = pcm_open_output(&o, rate, used, sizeof used);
+            snd_pcm_t *p = pcm_open_output(&o, rate, game ? PCM_LATENCY_GAME : PCM_LATENCY, used, sizeof used);
             pthread_mutex_lock(&A.lk);
             if (!p) {
                 retry_at = now_ms() + 2000;
@@ -1279,6 +1281,7 @@ static void *out_main(void *arg)
             }
             pcm = p;
             pcm_rate = rate;
+            pcm_game = game;
             pcm_paused = 0;
             reported = 0;
             seen_gen = A.gen;
@@ -1466,6 +1469,59 @@ void audio_play_capture(const char *pcm, const char *label, const char *codec, i
     A.art = NULL;
     pthread_cond_broadcast(&A.cv);
     pthread_mutex_unlock(&A.lk);
+}
+
+void audio_play_push(int rate, const char *label)
+{
+    pthread_mutex_lock(&A.lk);
+    free(A.cmd_path);
+    A.cmd_path = NULL;
+    A.cmd = CMD_STOP; /* the decoder thread closes the file or capture it had */
+    ring_flush();
+    video_close();
+    A.paused = 0;
+    A.rate = rate > 0 ? rate : 48000;
+    A.st.video = 0;
+    A.st.serial++;
+    A.st.state = AS_PLAYING;
+    A.st.live = LIVE_GAME;
+    A.st.path[0] = 0;
+    str_copy(A.st.title, sizeof A.st.title, label);
+    A.st.artist[0] = A.st.album[0] = A.st.error[0] = 0;
+    str_copy(A.st.codec, sizeof A.st.codec, "Game sound");
+    A.st.dur = 0;
+    A.st.rate = A.st.out_rate = A.rate;
+    A.st.channels = 2;
+    A.st.bitrate = 0;
+    A.base_pos = 0;
+    free(A.art);
+    A.art = NULL;
+    notify(AEV_META);
+    pthread_cond_broadcast(&A.cv);
+    pthread_mutex_unlock(&A.lk);
+}
+
+int audio_push(const int16_t *frames, int n, int max_ms)
+{
+    pthread_mutex_lock(&A.lk);
+    if (A.st.live != LIVE_GAME || A.st.state != AS_PLAYING || A.rate <= 0) {
+        pthread_mutex_unlock(&A.lk);
+        return -1;
+    }
+    size_t lim = MIN((size_t)RING_FRAMES, (size_t)A.rate * (size_t)MAX(max_ms, 10) / 1000);
+    while (n > 0 && A.fill < lim) {
+        size_t wr = (A.rd + A.fill) % RING_FRAMES;
+        size_t chunk = MIN((size_t)n, lim - A.fill);
+        chunk = MIN(chunk, RING_FRAMES - wr);
+        memcpy(A.ring + wr * 2, frames, chunk * 2 * sizeof(int16_t));
+        A.fill += chunk;
+        frames += chunk * 2;
+        n -= (int)chunk;
+    }
+    int ms = (int)(A.fill * 1000 / (size_t)A.rate);
+    pthread_cond_broadcast(&A.cv);
+    pthread_mutex_unlock(&A.lk);
+    return ms;
 }
 
 void audio_stop(void)

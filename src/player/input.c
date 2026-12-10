@@ -1,4 +1,4 @@
-/* input.c - evdev keyboards, mice and touch panels with hotplug (inotify) */
+/* input.c - evdev keyboards, mice, touch panels and game pads with hotplug (inotify) */
 #include "input.h"
 #include "util.h"
 
@@ -33,7 +33,15 @@ typedef struct {
     int nbtn, btn_code[4], btn_val[4];
     int taps, tap_x, tap_y; /* shown in Settings to check the touch screen */
     long nev;               /* raw events read (touch check: does the kernel send anything?) */
+    /* game pad: D-pad (hat) and left stick become arrow keys */
+    int pad;
+    struct input_absinfo pax[4]; /* ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y */
+    int has_pax[4];
+    unsigned stick_dir, hat_dir, dir; /* PD_* bits */
 } dev_t_;
+
+enum { PD_LEFT = 1, PD_RIGHT = 2, PD_UP = 4, PD_DOWN = 8 };
+static const int pad_axes[4] = { ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y };
 
 static dev_t_ devs[MAX_DEV];
 static int ndev;
@@ -72,6 +80,9 @@ static void dev_open(const char *name)
     int has_mt = TEST_BIT(ABS_MT_POSITION_X, abs) && TEST_BIT(ABS_MT_POSITION_Y, abs);
     int has_btn = TEST_BIT(BTN_TOUCH, keys) || TEST_BIT(BTN_LEFT, keys);
     int pointer_abs = TEST_BIT(EV_ABS, ev) && (has_st || has_mt) && (has_btn || has_mt);
+    /* game pads and joysticks (USB, or Bluetooth through the HID drivers) */
+    int pad = !pointer_abs && (TEST_BIT(BTN_GAMEPAD, keys) || TEST_BIT(BTN_JOYSTICK, keys) ||
+                               TEST_BIT(BTN_TRIGGER, keys) || TEST_BIT(BTN_START, keys));
     char dname[128] = "?";
     ioctl(fd, EVIOCGNAME(sizeof dname), dname);
     if (!has_key && !has_rel && !pointer_abs) {
@@ -102,6 +113,12 @@ static void dev_open(const char *name)
         ioctl(fd, EVIOCGABS(d->mt ? ABS_MT_POSITION_X : ABS_X), &d->ax);
         ioctl(fd, EVIOCGABS(d->mt ? ABS_MT_POSITION_Y : ABS_Y), &d->ay);
     }
+    if (pad) {
+        d->pad = 1;
+        for (int k = 0; k < 4; k++)
+            if (TEST_BIT(pad_axes[k], abs) && ioctl(fd, EVIOCGABS(pad_axes[k]), &d->pax[k]) == 0)
+                d->has_pax[k] = d->pax[k].maximum > d->pax[k].minimum;
+    }
     if (grab_mode && has_key)
         ioctl(fd, EVIOCGRAB, 1);
     str_copy(d->label, sizeof d->label, dname);
@@ -109,7 +126,8 @@ static void dev_open(const char *name)
     memset(&id, 0, sizeof id);
     ioctl(fd, EVIOCGID, &id);
     LOG("input: %s '%s' %04x:%04x%s st=%d mt=%d btn=%d x %d..%d y %d..%d", path, dname, id.vendor, id.product,
-        d->touch ? " (touch screen)" : d->is_abs ? " (absolute pointer)" : "", has_st, has_mt, has_btn,
+        d->touch ? " (touch screen)" : d->is_abs ? " (absolute pointer)" : d->pad ? " (game pad)" : "", has_st, has_mt,
+        has_btn,
         d->ax.minimum, d->ax.maximum, d->ay.minimum, d->ay.maximum);
 }
 
@@ -229,6 +247,38 @@ static int norm(int v, const struct input_absinfo *a)
     return (int)CLAMP(r, 0, 65535);
 }
 
+/* a pad axis as -1 / 0 / 1 (the stick needs more than half of its travel) */
+static int pad_axis(const dev_t_ *d, int k, int v)
+{
+    const struct input_absinfo *a = &d->pax[k];
+    if (!d->has_pax[k])
+        return 0;
+    if (k >= 2) /* hats: -1..1 */
+        return v < 0 ? -1 : v > 0 ? 1 : 0;
+    long mid = ((long)a->minimum + a->maximum) / 2, half = ((long)a->maximum - a->minimum) / 2;
+    if (half <= 0)
+        return 0;
+    long off = (long)v - mid;
+    return off < -half / 2 ? -1 : off > half / 2 ? 1 : 0;
+}
+
+/* arrow key presses and releases for the pad's changed directions */
+static void pad_dirs(dev_t_ *d, input_cb cb, void *ud)
+{
+    unsigned now = d->stick_dir | d->hat_dir;
+    static const struct {
+        unsigned bit;
+        int key;
+    } m[4] = { { PD_LEFT, KEY_LEFT }, { PD_RIGHT, KEY_RIGHT }, { PD_UP, KEY_UP }, { PD_DOWN, KEY_DOWN } };
+    for (int k = 0; k < 4; k++) {
+        if ((now ^ d->dir) & m[k].bit) {
+            in_event_t o = { .type = IE_KEY, .code = m[k].key, .value = (now & m[k].bit) ? 1 : 0, .pad = 1 };
+            cb(&o, ud);
+        }
+    }
+    d->dir = now;
+}
+
 static void read_dev(int i, input_cb cb, void *ud)
 {
     dev_t_ *d = &devs[i];
@@ -268,6 +318,7 @@ static void read_dev(int i, input_cb cb, void *ud)
                     o.type = IE_KEY;
                     o.code = e->code;
                     o.value = e->value;
+                    o.pad = d->pad;
                 }
                 cb(&o, ud);
             } else if (e->type == EV_REL) {
@@ -279,6 +330,16 @@ static void read_dev(int i, input_cb cb, void *ud)
                     o.type = IE_WHEEL;
                     o.value = e->value;
                     cb(&o, ud);
+                }
+            } else if (e->type == EV_ABS && d->pad) {
+                for (int k = 0; k < 4; k++) {
+                    if (e->code != pad_axes[k])
+                        continue;
+                    int v = pad_axis(d, k, e->value);
+                    unsigned *dir = k < 2 ? &d->stick_dir : &d->hat_dir;
+                    unsigned neg = (k & 1) ? PD_UP : PD_LEFT, pos = (k & 1) ? PD_DOWN : PD_RIGHT;
+                    *dir = (*dir & ~(neg | pos)) | (v < 0 ? neg : v > 0 ? pos : 0);
+                    pad_dirs(d, cb, ud);
                 }
             } else if (e->type == EV_ABS && d->is_abs) {
                 if (!d->mt && e->code == ABS_X) {

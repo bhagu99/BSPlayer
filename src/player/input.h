@@ -1,4 +1,4 @@
-/* input.h - evdev keyboards, mice and touch panels with hotplug */
+/* input.h - evdev keyboards, mice, touch panels and game pads with hotplug */
 #ifndef TM_INPUT_H
 #define TM_INPUT_H
 
@@ -14,6 +14,8 @@ typedef struct {
     int dx, dy; /* IE_MOVE */
     int ax, ay; /* IE_ABS: 0..65535 */
     int touch;  /* event comes from a touch screen (no cursor, tap/drag gestures) */
+    int pad;    /* IE_KEY from a game pad: its buttons (BTN_*), and its D-pad and
+                 * stick as KEY_LEFT/RIGHT/UP/DOWN */
 } in_event_t;
 
 typedef void (*input_cb)(const in_event_t *ev, void *ud);

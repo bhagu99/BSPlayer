@@ -5,6 +5,9 @@ connect speakers and a screen, power on, and the board boots straight into a ful
 There is no desktop and no login. With a network cable or Wi-Fi it also plays **YouTube** and **YouTube Music**.
 Plug in an Android phone with a USB cable and it shows **Android Auto**: Google Maps live navigation
 with voice guidance, and the phone's other car apps, on the player's screen (new in 1.8.0).
+**Retro Games** (new in 1.9.0) plays Game Boy and Game Boy Color games: download the free
+Homebrew Hub library once (over 1,300 games, demos and tools) and it plays offline from then on.
+It opens on a **Home** dashboard with a tile for every menu.
 
 | Board | Image | Status |
 |---|---|---|
@@ -94,11 +97,12 @@ Differences from the Raspberry Pi:
 |---|---|---|---|
 | Space | Play / pause | S | Shuffle on/off |
 | → / ← | Next / previous track | R | Repeat: all → one → off |
-| ↑ / ↓ | Volume up / down | Esc | Back to the music library |
+| ↑ / ↓ | Volume up / down | | |
 | Shift + → / ← (or `.` `,`) | Seek ±10 s | Enter | Play / open selection |
 | Shift + ↑ / ↓, PgUp/PgDn, Home/End | Move in lists | Backspace | Folder up |
-| 1 – 9, 0, Tab | Switch view (3 = Videos, 4 = YouTube, 5 = YouTube Music, 6 = Android Auto, 0 = Settings) | A | Add selection to the queue |
+| 1 – 9, 0, Tab | Switch view (1 = Home, 2 = Now Playing, 3 = Library, 4 = Videos, 5 = Retro Games, 6 = YouTube, 7 = YouTube Music, 8 = Android Auto, 9 = Folders, 0 = Settings) | A | Add selection to the queue |
 | X | Stop | Del | Remove from queue / delete playlist |
+| Esc | Back to Home | | |
 | M | Mute | P (Queue view) | Save queue as a playlist |
 | O | Cycle audio output | C (Queue view) | Clear the queue |
 | F5 | Rescan library | +/− , media keys | Volume, play, next, … |
@@ -175,6 +179,42 @@ starts in the background, and the clock must be set from the internet first). Ag
 private videos, and anything that needs a sign-in, cannot be played. Playing YouTube outside
 YouTube's own apps is not allowed by YouTube's terms of service; that is your decision.
 
+### Retro Games: Game Boy and Game Boy Color
+**Retro Games** (key 5) plays Game Boy (`.gb`) and Game Boy Color (`.gbc`) games, with sound,
+on the built-in emulator. Games run offline: nothing is streamed.
+
+* **The free library:** with a network connection, press **Download library** (or D) once. BSPlayer
+  fetches the Homebrew Hub collection (hh.gbdev.io): new games, demos and tools made for the Game
+  Boy by its homebrew community, about 1,370 entries (about 930 of them games), each with a
+  screenshot. It is about 250 MB and goes to the music drive, in `Games/Homebrew Hub/`, so the
+  drive needs some free space and must be writable (FAT32, exFAT, NTFS or ext4). *Update* later
+  fetches only what is new. After that the library works without a network.
+* **Why a download and not built in:** most entries on Homebrew Hub do not say under which licence
+  they may be passed on, so BSPlayer cannot put them in its image. Downloading them for yourself
+  from the site is how they are meant to be played.
+* **Your own games:** put `.gb` / `.gbc` files in a folder called `Games` or `ROMs` on the drive.
+  Only use games you own or that are free to play. Game Boy Advance games are not supported.
+* **Finding games:** search by title, developer or tag; filters for Recent, Game Boy, Game Boy
+  Color, Games only, Demos and tools, and your own games (F cycles them).
+* **Controls:**
+
+  | Game Boy | Keyboard | Game pad |
+  |---|---|---|
+  | D-pad | Arrow keys | D-pad or left stick |
+  | A | X, K or Space | right button (B / ○ / A on Nintendo pads) |
+  | B | Z, J or Alt | bottom button (A / ✕ / B on Nintendo pads) |
+  | Start | Enter | Start / Options / + |
+  | Select | Backspace, Tab or Right Shift | Select / Share / − |
+  | Menu (resume, restart, quit) | Esc or F1 | Home / PS / guide button |
+
+  USB game pads (Xbox, PlayStation, Switch Pro and most generic pads) also move through the menus.
+  On a touch screen, buttons appear around the game. +/− change the volume.
+* **Saving:** in-game saves (battery saves) are kept in `/data/games/saves`. Quitting keeps your place
+  in the 12 most recent games: they continue where you stopped, also after a power cut.
+* Music pauses while you play and continues after you quit.
+* The emulator is **Peanut-GB** (MIT) with the **minigb_apu** sound chip (MIT). A few games that need
+  rare cartridge hardware (camera, rumble, infrared, MBC6/7) may not run.
+
 ### Android Auto: maps and navigation from your phone
 BSPlayer works as an Android Auto car screen. Connect an Android phone with a USB cable and the
 phone's car screen appears full screen: **Google Maps** with live turn-by-turn navigation, voice
@@ -192,7 +232,7 @@ podcast apps, messages).
      Android Auto* (or the Android Auto app), scroll down and tap **Version** ten times to unlock
      developer settings. Then, in the ⋮ menu, open **Developer settings** and turn on
      **Unknown sources** (BSPlayer is not a certified car screen). Unplug and plug the phone in again.
-* **Using it:** the screen opens by itself when the phone connects; **6** or *Android Auto* in the
+* **Using it:** the screen opens by itself when the phone connects; **8** or *Android Auto* in the
   menu shows its status. Touch works like on the phone (a mouse works too: click and drag). Keyboard:
   Enter select, Backspace back, H home, Space play/pause, N / B next / previous, ↑/↓ or +/− volume.
   **Esc** or right-click goes back to BSPlayer; navigation keeps talking while you use the player
@@ -288,8 +328,9 @@ The images are layout previews; CI renders real screenshots of every theme
 (`*-theme-NN-<id>-library.png` and `*-now-playing.png` in the `ui-screenshots` artifact).
 
 ### Views
+Home (a dashboard: what is playing, the last game, a tile with the status of every menu) ·
 Now Playing (art, title, artist, album, format, duration, up next) · Library (all tracks) ·
-Videos (thumbnail grid) · YouTube · YouTube Music · Android Auto · Folders (browse drives) · Queue · Playlists ·
+Videos (thumbnail grid) · Retro Games · YouTube · YouTube Music · Android Auto · Folders (browse drives) · Queue · Playlists ·
 Devices (connected storage) · Bluetooth · Network (Ethernet, Wi-Fi) · Equalizer
 (10 bands from 31 Hz to 16 kHz, ±12 dB, presets: Flat, Bass boost, Treble, Vocal, Rock, Pop,
 Jazz, Classical, Electronic, Loudness) · Themes · Settings (audio output 3.5 mm/HDMI/USB, arrow-key
@@ -506,7 +547,8 @@ repeatedly while music plays. Each boot should resume at the saved position.
 Build scripts and player: MIT. The Android Auto helper (`src/aa`, `/usr/bin/bsp-aa`) is a separate
 program under GPL-3.0 (see `src/aa/COPYING`): it is built with aasdk (GPL-3.0), Boost (BSL-1.0),
 Protocol Buffers (BSD-3-Clause), libusb (LGPL-2.1) and OpenSSL (Apache-2.0); its source is in this
-repository and in the source zip of each release. The image contains Linux (GPL-2.0), BusyBox (GPL-2.0),
+repository and in the source zip of each release. The Game Boy emulator uses Peanut-GB (MIT,
+github.com/deltabeard/Peanut-GB, cgb branch) and minigb_apu (MIT), both in `src/player`. The image contains Linux (GPL-2.0), BusyBox (GPL-2.0),
 FFmpeg (LGPL-2.1, built without GPL parts), alsa-lib (LGPL-2.1), FreeType (FTL), DejaVu fonts
 (Bitstream Vera license), and the Raspberry Pi firmware (Broadcom redistributable licence).
 Buildroot's `make legal-info` lists all licences.

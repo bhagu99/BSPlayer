@@ -8,6 +8,7 @@
 #  3. --decode-test: decodes every file, checks seeking and tag/art reading
 #     --video-test: decodes every video picture, converts it, checks seeking and subtitles
 #     --eq-test: measures the equalizer's response at every band
+#     --game-test: runs generated Game Boy and Game Boy Color ROMs (tests/make-gb-rom.py)
 #  4. --render-test: renders every UI view off-screen at 1920x1080 and 1280x720,
 #     including Android Auto with a fake phone (tests/fake-bsp-aa.py streams
 #     H.264; the picture must show and touch/keys must reach the "phone")
@@ -87,6 +88,28 @@ ff -f lavfi -i "testsrc2=s=640x480:r=24:d=6" -f lavfi -i "$(tone 523 6)" -f lavf
 ff -f lavfi -i "testsrc2=s=800x480:r=30:d=3" -c:v libx264 -profile:v baseline -preset veryfast -tune zerolatency \
 	-x264-params "aud=1:sliced-threads=0:keyint=30" -pix_fmt yuv420p -f h264 "$OUT/android-auto.h264"
 
+echo "==> generating test games"
+# a small Homebrew Hub library as gamesync.py leaves it, and one game of the user's own
+HUB="$MUSIC/Games/Homebrew Hub"
+mkdir -p "$HUB/stripes" "$HUB/colour-stripes" "$MUSIC/ROMs"
+python3 "$ROOT/tests/make-gb-rom.py" "$HUB/stripes/game.gb" --title STRIPES
+python3 "$ROOT/tests/make-gb-rom.py" "$HUB/colour-stripes/game.gbc" --color --title COLOURS
+python3 "$ROOT/tests/make-gb-rom.py" "$MUSIC/ROMs/My Own Game.gb" --title MYGAME
+ff -f lavfi -i "testsrc=s=160x144:d=1" -frames:v 1 "$HUB/stripes/shot.png"
+ff -f lavfi -i "testsrc2=s=160x144:d=1" -frames:v 1 "$HUB/colour-stripes/shot.png"
+printf '#bsplayer-games 1\nstripes\tGB\tGame\tStripes\tTest Developer\t2024-01-02\tstripes/game.gb\tstripes/shot.png\tPuzzle\ncolour-stripes\tGBC\tDemo\tColour Stripes\tTest Developer\t2025-03-04\tcolour-stripes/game.gbc\tcolour-stripes/shot.png\tDemo, Music\n' \
+	> "$HUB/catalog.tsv"
+
+echo "==> game test"
+for rom in "$HUB/stripes/game.gb" "$HUB/colour-stripes/game.gbc"; do
+	"$PLAYER" --game-test "$rom" 600 "$OUT/$(basename "$(dirname "$rom")").ppm" | tee -a "$OUT/game-test.txt"
+done
+grep -q 'Game Boy Color, 600 frames' "$OUT/game-test.txt" || { echo "game test: the colour ROM did not run in colour"; exit 1; }
+if grep -q -e 'sound silent' -e 'with 1 colours' -e 'stopped' "$OUT/game-test.txt"; then
+	echo "game test: no picture or no sound"
+	exit 1
+fi
+
 echo "==> decode test"
 mapfile -d '' FILES < <(find "$MUSIC" -type f \( -name '*.mp3' -o -name '*.flac' -o -name '*.ogg' -o -name '*.m4a' -o -name '*.wav' -o -name '*.opus' \) -print0 | sort -z)
 "$PLAYER" --decode-test "${FILES[@]}" | tee "$OUT/decode-test.txt"
@@ -113,7 +136,7 @@ for size in 1920x1080 1280x720; do
 		grep -qx "$want" "$OUT/aa-commands-$size.txt" || { echo "Android Auto: missing \"$want\" ($size)"; exit 1; }
 	done
 done
-for f in "$OUT"/screens/*.ppm; do
+for f in "$OUT"/screens/*.ppm "$OUT"/*.ppm; do
 	ff -i "$f" "${f%.ppm}.png" && rm -f "$f"
 done
 ls -l "$OUT/screens"

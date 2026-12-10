@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 
 /* colours come from the active theme (theme.c); set at the start of every frame */
@@ -55,9 +56,15 @@ static font_t *F(int bold, int size)
     return font_get(bold, S((float)size));
 }
 
-static const char *view_names[V_COUNT] = { "Now Playing", "Library",   "Videos",    "YouTube",   "YouTube Music",
-                                            "Android Auto", "Folders",  "Queue",     "Playlists", "Devices",
-                                            "Bluetooth",   "Network",   "Equalizer", "Themes",    "Settings" };
+static const char *view_names[V_COUNT] = { "Home",      "Now Playing", "Library",   "Videos",       "Retro Games",
+                                            "YouTube",   "YouTube Music", "Android Auto", "Folders",   "Queue",
+                                            "Playlists", "Devices",     "Bluetooth", "Network",      "Equalizer",
+                                            "Themes",    "Settings" };
+
+/* each menu's colour (icons on the sidebar and the Home tiles) */
+static const uint32_t view_hue[V_COUNT] = { 0x6C8CFF, 0x3DDC97, 0x5B9CFF, 0xFF7A59, 0xB36BFF, 0xFF4E45,
+                                            0xFF5C8A, 0x34C3A0, 0xF2B544, 0x4FC3F7, 0x9C7CFF, 0x8FA3B8,
+                                            0x3D8BFF, 0x2EC4B6, 0xFF9F43, 0xE76BD6, 0x94A3B8 };
 
 /* ---------------- hit regions ---------------- */
 
@@ -229,6 +236,150 @@ static void icon_drive(surface_t *s, int x, int y, int sz, uint32_t c)
     draw_circle(s, (float)x + sz * 0.8f, (float)y + sz * 0.5f, sz * 0.07f, C_DARK);
 }
 
+/* ---------------- menu icons (drawn, so they scale and follow the theme) ---------------- */
+
+/* a + (b - a) * t for each channel (t 0..256) */
+static uint32_t mix_rgb(uint32_t a, uint32_t b, int t)
+{
+    uint32_t r = 0;
+    for (int sh = 0; sh <= 16; sh += 8) {
+        int ca = (a >> sh) & 255, cb = (b >> sh) & 255;
+        r |= (uint32_t)(ca + (cb - ca) * t / 256) << sh;
+    }
+    return r & 0xFFFFFF;
+}
+
+/* the menu colour, a little darker on light themes so it stays readable */
+static uint32_t hue_of(int v)
+{
+    uint32_t h = view_hue[CLAMP(v, 0, V_COUNT - 1)];
+    return OPAQUE(TH->light ? mix_rgb(h, 0x000000, 50) : h);
+}
+
+static void line_w(surface_t *s, float x0, float y0, float x1, float y1, float w, uint32_t c)
+{
+    float dx = x1 - x0, dy = y1 - y0, l = sqrtf(dx * dx + dy * dy);
+    if (l < 0.01f)
+        return;
+    float nx = -dy / l * w / 2, ny = dx / l * w / 2;
+    draw_tri(s, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, c);
+    draw_tri(s, x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, c);
+    draw_circle(s, x0, y0, w / 2, c);
+    draw_circle(s, x1, y1, w / 2, c);
+}
+
+/* the icon of view v in a u x u box centred on (cx, cy); bg = what is behind it */
+static void draw_view_icon(surface_t *s, int v, float cx, float cy, float u, uint32_t c, uint32_t bg)
+{
+    int R = MAX(1, (int)(u * 0.12f));
+    switch (v) {
+    case V_HOME:
+        draw_tri(s, cx - u * 0.48f, cy - u * 0.02f, cx, cy - u * 0.46f, cx + u * 0.48f, cy - u * 0.02f, c);
+        draw_rect(s, (int)(cx - u * 0.32f), (int)(cy - u * 0.06f), (int)(u * 0.64f), (int)(u * 0.48f), c);
+        draw_rect(s, (int)(cx - u * 0.08f), (int)(cy + u * 0.14f), (int)(u * 0.16f), (int)(u * 0.28f), bg);
+        break;
+    case V_NOW:
+        draw_circle(s, cx, cy, u * 0.46f, c);
+        icon_play(s, cx + u * 0.04f, cy, u * 0.42f, bg);
+        break;
+    case V_LIBRARY:
+        draw_circle(s, cx - u * 0.24f, cy + u * 0.28f, u * 0.15f, c);
+        draw_circle(s, cx + u * 0.24f, cy + u * 0.20f, u * 0.15f, c);
+        draw_rect(s, (int)(cx - u * 0.14f), (int)(cy - u * 0.36f), MAX(2, (int)(u * 0.09f)), (int)(u * 0.64f), c);
+        draw_rect(s, (int)(cx + u * 0.34f), (int)(cy - u * 0.44f), MAX(2, (int)(u * 0.09f)), (int)(u * 0.64f), c);
+        line_w(s, cx - u * 0.10f, cy - u * 0.36f, cx + u * 0.38f, cy - u * 0.44f, u * 0.13f, c);
+        break;
+    case V_VIDEOS:
+        draw_rrect(s, (int)(cx - u * 0.46f), (int)(cy - u * 0.32f), (int)(u * 0.92f), (int)(u * 0.64f), R, c);
+        icon_play(s, cx + u * 0.02f, cy, u * 0.34f, bg);
+        break;
+    case V_GAMES:
+        draw_rrect(s, (int)(cx - u * 0.48f), (int)(cy - u * 0.26f), (int)(u * 0.96f), (int)(u * 0.54f),
+                   (int)(u * 0.22f), c);
+        draw_rect(s, (int)(cx - u * 0.34f), (int)(cy - u * 0.04f), (int)(u * 0.24f), MAX(2, (int)(u * 0.08f)), bg);
+        draw_rect(s, (int)(cx - u * 0.26f), (int)(cy - u * 0.12f), MAX(2, (int)(u * 0.08f)), (int)(u * 0.24f), bg);
+        draw_circle(s, cx + u * 0.18f, cy + u * 0.05f, u * 0.065f, bg);
+        draw_circle(s, cx + u * 0.32f, cy - u * 0.07f, u * 0.065f, bg);
+        break;
+    case V_YOUTUBE:
+        draw_rrect(s, (int)(cx - u * 0.47f), (int)(cy - u * 0.32f), (int)(u * 0.94f), (int)(u * 0.64f),
+                   (int)(u * 0.18f), c);
+        icon_play(s, cx + u * 0.02f, cy, u * 0.32f, bg);
+        break;
+    case V_YTMUSIC:
+        draw_circle(s, cx, cy, u * 0.46f, c);
+        draw_circle(s, cx, cy, u * 0.34f, bg);
+        icon_play(s, cx + u * 0.03f, cy, u * 0.30f, c);
+        break;
+    case V_AAUTO:
+        draw_tri(s, cx, cy - u * 0.46f, cx + u * 0.36f, cy + u * 0.42f, cx, cy + u * 0.22f, c);
+        draw_tri(s, cx, cy - u * 0.46f, cx, cy + u * 0.22f, cx - u * 0.36f, cy + u * 0.42f, c);
+        break;
+    case V_FOLDERS:
+        icon_folder(s, (int)(cx - u * 0.46f), (int)(cy - u * 0.48f), (int)(u * 0.92f), c);
+        break;
+    case V_QUEUE:
+        for (int k = -1; k <= 1; k++) {
+            draw_circle(s, cx - u * 0.36f, cy + k * u * 0.28f, u * 0.075f, c);
+            draw_rrect(s, (int)(cx - u * 0.2f), (int)(cy + k * u * 0.28f - u * 0.05f), (int)(u * 0.64f),
+                       MAX(2, (int)(u * 0.1f)), MAX(1, (int)(u * 0.05f)), c);
+        }
+        break;
+    case V_PLAYLISTS:
+        for (int k = 0; k < 3; k++)
+            draw_rrect(s, (int)(cx - u * 0.46f), (int)(cy - u * 0.34f + k * u * 0.24f), (int)(u * (k < 2 ? 0.56f : 0.36f)),
+                       MAX(2, (int)(u * 0.1f)), MAX(1, (int)(u * 0.05f)), c);
+        draw_circle(s, cx + u * 0.22f, cy + u * 0.3f, u * 0.14f, c);
+        draw_rect(s, (int)(cx + u * 0.29f), (int)(cy - u * 0.4f), MAX(2, (int)(u * 0.08f)), (int)(u * 0.7f), c);
+        break;
+    case V_DEVICES:
+        draw_rrect(s, (int)(cx - u * 0.46f), (int)(cy - u * 0.24f), (int)(u * 0.92f), (int)(u * 0.48f), R, c);
+        draw_circle(s, cx + u * 0.28f, cy, u * 0.07f, bg);
+        draw_rect(s, (int)(cx - u * 0.32f), (int)(cy - u * 0.03f), (int)(u * 0.3f), MAX(1, (int)(u * 0.06f)), bg);
+        break;
+    case V_BT: {
+        float w = u * 0.09f;
+        line_w(s, cx - u * 0.22f, cy - u * 0.2f, cx + u * 0.2f, cy + u * 0.2f, w, c);
+        line_w(s, cx + u * 0.2f, cy + u * 0.2f, cx, cy + u * 0.42f, w, c);
+        line_w(s, cx, cy + u * 0.42f, cx, cy - u * 0.42f, w, c);
+        line_w(s, cx, cy - u * 0.42f, cx + u * 0.2f, cy - u * 0.2f, w, c);
+        line_w(s, cx + u * 0.2f, cy - u * 0.2f, cx - u * 0.22f, cy + u * 0.2f, w, c);
+        break;
+    }
+    case V_NETWORK:
+        for (int k = 0; k < 4; k++) {
+            int bh = (int)(u * (0.22f + k * 0.22f));
+            draw_rrect(s, (int)(cx - u * 0.44f + k * u * 0.24f), (int)(cy + u * 0.44f) - bh, MAX(2, (int)(u * 0.16f)),
+                       bh, MAX(1, (int)(u * 0.04f)), c);
+        }
+        break;
+    case V_EQ: {
+        static const float knob[3] = { 0.15f, -0.2f, 0.05f };
+        for (int k = -1; k <= 1; k++) {
+            float x = cx + k * u * 0.3f;
+            draw_rect(s, (int)(x - u * 0.035f), (int)(cy - u * 0.42f), MAX(2, (int)(u * 0.07f)), (int)(u * 0.84f), c);
+            draw_circle(s, x, cy + knob[k + 1] * u * 2, u * 0.12f, c);
+        }
+        break;
+    }
+    case V_THEMES:
+        draw_circle(s, cx, cy, u * 0.46f, c);
+        draw_circle(s, cx - u * 0.18f, cy - u * 0.16f, u * 0.08f, bg);
+        draw_circle(s, cx + u * 0.12f, cy - u * 0.22f, u * 0.08f, bg);
+        draw_circle(s, cx + u * 0.24f, cy + u * 0.06f, u * 0.08f, bg);
+        draw_circle(s, cx - u * 0.1f, cy + u * 0.22f, u * 0.11f, bg);
+        break;
+    case V_SETTINGS:
+        for (int k = 0; k < 8; k++) {
+            float a = (float)k * 0.785398f;
+            draw_circle(s, cx + cosf(a) * u * 0.36f, cy + sinf(a) * u * 0.36f, u * 0.1f, c);
+        }
+        draw_circle(s, cx, cy, u * 0.34f, c);
+        draw_circle(s, cx, cy, u * 0.14f, bg);
+        break;
+    }
+}
+
 /* ---------------- artwork ---------------- */
 
 void ui_invalidate_art(void)
@@ -322,16 +473,19 @@ static void draw_sidebar(surface_t *s)
     text(s, 1, 24, S(52), S(42) - text_h(1, 24) / 2, C_TEXT, TM_PLAYER_NAME, w - S(60));
 
     /* entry height adapts so all views fit, from 1080p down to 480x320 */
-    int footer = (h - S(88) - S(108)) / V_COUNT - S(4) >= S(30) ? S(108) : 0;
-    int y = S(88), ih = MIN(S(40), (h - y - footer) / V_COUNT - S(4));
+    int footer = (h - S(80) - S(108)) / V_COUNT - S(3) >= S(30) ? S(108) : 0;
+    int y = S(80), ih = MIN(S(40), (h - y - footer) / V_COUNT - S(3));
     for (int v = 0; v < V_COUNT; v++) {
         int act = v == G.view;
         if (act) {
             draw_rrect(s, S(12), y, w - S(24), ih, S(10), C_ROW_SEL);
             draw_rrect(s, S(12), y + S(10), S(4), ih - S(20), S(2), C_ACCENT);
         }
-        text(s, act, 19, S(32), y + (ih - text_h(act, 19)) / 2, act ? C_TEXT : C_DIM, view_names[v],
-             w - S(80));
+        int isz = MIN(S(20), ih - S(8));
+        uint32_t hue = hue_of(v);
+        draw_view_icon(s, v, (float)S(40), (float)(y + ih / 2), (float)isz,
+                       act ? hue : OPAQUE(mix_rgb(hue & 0xFFFFFF, TH->sidebar, 90)), act ? C_ROW_SEL : C_SIDEBAR);
+        text(s, act, 18, S(60), y + (ih - text_h(act, 18)) / 2, act ? C_TEXT : C_DIM, view_names[v], w - S(100));
         char k[4] = ""; /* keys 1-9 for the first nine views, 0 = Settings */
         if (v < 9)
             snprintf(k, sizeof k, "%d", v + 1);
@@ -340,7 +494,7 @@ static void draw_sidebar(surface_t *s)
         if (k[0])
             text_right(s, 0, 14, w - S(28), y + (ih - text_h(0, 14)) / 2, C_FAINT, k);
         hit_add(0, y, w, ih, A_VIEW, v, HIT_CONTENT);
-        y += ih + S(4);
+        y += ih + S(3);
     }
 
     int nv = 0, nt, nvid = 0, scanning = 0;
@@ -1581,11 +1735,477 @@ static void draw_aauto(surface_t *s, int x, int y, int w, int h)
     }
 }
 
+/* ---------------- Home ---------------- */
+
+/* 1234567 -> "1,234,567" */
+static const char *fmt_num(char *buf, size_t n, long v)
+{
+    char t[32];
+    snprintf(t, sizeof t, "%ld", v < 0 ? -v : v);
+    size_t len = strlen(t), j = 0;
+    if (v < 0 && j + 1 < n)
+        buf[j++] = '-';
+    for (size_t i = 0; i < len && j + 1 < n; i++) {
+        if (i && (len - i) % 3 == 0 && j + 1 < n)
+            buf[j++] = ',';
+        buf[j++] = t[i];
+    }
+    buf[j] = 0;
+    return buf;
+}
+
+static int games_playable(void)
+{
+    return GL.n;
+}
+
+/* the second line of a Home tile: what is there or going on */
+static void tile_status(int v, char *b, size_t n)
+{
+    char a[32];
+    b[0] = 0;
+    switch (v) {
+    case V_NOW: {
+        const char *t = now_title();
+        if (G.as.live == LIVE_GAME)
+            snprintf(b, n, "Playing %s", G.as.title);
+        else if (t[0] && G.as.state != AS_STOPPED)
+            snprintf(b, n, "%s %s", G.as.state == AS_PAUSED ? "Paused:" : "\xE2\x99\xAA", t);
+        else
+            snprintf(b, n, "Nothing playing");
+        break;
+    }
+    case V_LIBRARY: snprintf(b, n, "%s tracks", fmt_num(a, sizeof a, G.libn)); break;
+    case V_VIDEOS: snprintf(b, n, "%s videos", fmt_num(a, sizeof a, G.vidn)); break;
+    case V_GAMES: {
+        gsync_t st;
+        games_sync_status(&st);
+        if (st.running && st.total)
+            snprintf(b, n, "Downloading \xC2\xB7 %d%%", st.done * 100 / MAX(st.total, 1));
+        else if (st.running)
+            snprintf(b, n, "Downloading\xE2\x80\xA6");
+        else if (games_playable())
+            snprintf(b, n, "%s games \xC2\xB7 offline", fmt_num(a, sizeof a, games_playable()));
+        else
+            snprintf(b, n, "Get 1,300+ free games");
+        break;
+    }
+    case V_YOUTUBE: snprintf(b, n, "%s", NET.online ? "Search and watch" : "Needs the internet"); break;
+    case V_YTMUSIC: snprintf(b, n, "%s", NET.online ? "Songs, artists, albums" : "Needs the internet"); break;
+    case V_AAUTO:
+        snprintf(b, n, "%s", !G.aa.available                ? "Not installed"
+                             : G.aa.state == AA_PROJECTING ? "Phone connected"
+                             : G.aa.state == AA_CONNECTING ? "Connecting\xE2\x80\xA6"
+                                                           : "Plug in a phone");
+        break;
+    case V_FOLDERS:
+    case V_DEVICES: {
+        int nv = list_count(V_DEVICES);
+        snprintf(b, n, "%d %s connected", nv, nv == 1 ? "drive" : "drives");
+        break;
+    }
+    case V_QUEUE: snprintf(b, n, "%d %s", G.qn, G.qn == 1 ? "track" : "tracks"); break;
+    case V_PLAYLISTS: snprintf(b, n, "%d saved", G.pln); break;
+    case V_BT: {
+        int c = 0;
+        for (int i = 0; i < BT.ndev; i++)
+            c += BT.dev[i].connected;
+        if (!G.bt_ok || !BT.available)
+            snprintf(b, n, "Not available");
+        else if (!BT.powered)
+            snprintf(b, n, "Off");
+        else
+            snprintf(b, n, c ? "On \xC2\xB7 %d connected" : "On", c);
+        break;
+    }
+    case V_NETWORK:
+        if (NET.online)
+            snprintf(b, n, "Online \xC2\xB7 %s", NET.online_ip);
+        else
+            snprintf(b, n, "Not connected");
+        break;
+    case V_EQ: {
+        int p = G.set.eq_preset;
+        snprintf(b, n, "%s", !G.set.eq_on ? "Off" : p >= 0 && p < eq_npresets ? eq_presets[p].name : "Custom");
+        break;
+    }
+    case V_THEMES: snprintf(b, n, "%s", themes[CLAMP(G.theme_idx, 0, nthemes - 1)].name); break;
+    case V_SETTINGS: snprintf(b, n, "Version %s", TM_VERSION); break;
+    }
+}
+
+/* index of the most recently played game in GL, -1 = none */
+static int last_game(void)
+{
+    int best = -1;
+    for (int i = 0; i < GL.n; i++)
+        if (GL.v[i].played && (best < 0 || GL.v[i].played > GL.v[best].played))
+            best = i;
+    return best;
+}
+
+/* a game's picture fitted into w x h (screenshot, or a drawn cartridge) */
+static void game_picture(surface_t *s, const game_t *g, int x, int y, int w, int h, int r)
+{
+    const uint32_t *img = g && g->img ? thumb_file(g->img, w, h) : NULL;
+    if (img) {
+        draw_image(s, img, w, h, x, y);
+        return;
+    }
+    uint32_t hue = hue_of(V_GAMES);
+    draw_rrect(s, x, y, w, h, r, OPAQUE(mix_rgb(TH->panel2, hue & 0xFFFFFF, 40)));
+    float u = (float)MIN(w, h) * 0.42f;
+    draw_view_icon(s, V_GAMES, (float)(x + w / 2), (float)(y + h / 2), u, OPAQUE(mix_rgb(TH->panel2, hue & 0xFFFFFF, 140)),
+                   OPAQUE(mix_rgb(TH->panel2, hue & 0xFFFFFF, 40)));
+}
+
+static void draw_home(surface_t *s, int x, int y, int w, int h)
+{
+    char line[300], a[32];
+    int gap = S(14);
+    w -= S(16);
+    /* top row: what plays, and the game to continue */
+    int hh = h >= S(430) ? S(112) : 0;
+    if (hh) {
+        int w1 = (w - gap) * 58 / 100, w2 = w - gap - w1;
+        /* now playing */
+        draw_rrect(s, x, y, w1, hh, S(14), C_PANEL);
+        int asz = hh - S(24);
+        if (G.as.live == LIVE_GAME) {
+            draw_rrect(s, x + S(12), y + S(12), asz, asz, S(10), C_PANEL2);
+            draw_view_icon(s, V_GAMES, (float)(x + S(12) + asz / 2), (float)(y + S(12) + asz / 2), asz * 0.55f,
+                           hue_of(V_GAMES), C_PANEL2);
+        } else {
+            draw_art(s, x + S(12), y + S(12), asz, 0);
+        }
+        int tx = x + asz + S(28), tw = w1 - asz - S(44);
+        const char *t = now_title();
+        int playing = G.as.state == AS_PLAYING || G.as.state == AS_PAUSED;
+        text(s, 0, 13, tx, y + S(16), C_ACCENT, playing ? (G.as.state == AS_PAUSED ? "PAUSED" : "NOW PLAYING") : "MUSIC",
+             tw);
+        text(s, 1, 20, tx, y + S(36), C_TEXT, playing && t[0] ? t : "Nothing playing", tw);
+        const char *ar = now_artist();
+        text(s, 0, 15, tx, y + S(64), C_DIM,
+             playing ? (ar[0] ? ar : "") : G.libn ? "Pick something in the Library" : "Connect a drive with music", tw);
+        if (playing && G.as.dur > 0) {
+            int bw = tw - S(8), by = y + hh - S(18);
+            draw_rrect(s, tx, by, bw, S(4), S(2), C_ROW_SEL);
+            draw_rrect(s, tx, by, (int)(bw * CLAMP(G.as.pos / G.as.dur, 0.0, 1.0)), S(4), S(2), C_ACCENT);
+        }
+        hit_add(x, y, w1, hh, A_VIEW, V_NOW, HIT_CONTENT);
+
+        /* retro games */
+        int gx = x + w1 + gap;
+        draw_rrect(s, gx, y, w2, hh, S(14), C_PANEL);
+        int lg = last_game();
+        int pw = (hh - S(24)) * 10 / 9, ph = hh - S(24);
+        game_picture(s, lg >= 0 ? &GL.v[lg] : NULL, gx + S(12), y + S(12), pw, ph, S(8));
+        tx = gx + pw + S(26);
+        tw = w2 - pw - S(40);
+        if (lg >= 0) {
+            text(s, 0, 13, tx, y + S(16), hue_of(V_GAMES), "CONTINUE PLAYING", tw);
+            text(s, 1, 19, tx, y + S(36), C_TEXT, GL.v[lg].title, tw);
+            text(s, 0, 15, tx, y + S(64), C_DIM, GL.v[lg].platform == GP_GBC ? "Game Boy Color" : "Game Boy", tw);
+            hit_add(gx, y, w2, hh, A_HOME_TILE, 1000 + lg, HIT_CONTENT);
+        } else {
+            text(s, 0, 13, tx, y + S(16), hue_of(V_GAMES), "RETRO GAMES", tw);
+            if (GL.n)
+                snprintf(line, sizeof line, "%s games ready", fmt_num(a, sizeof a, GL.n));
+            else
+                snprintf(line, sizeof line, "1,300+ free games");
+            text(s, 1, 19, tx, y + S(36), C_TEXT, line, tw);
+            text(s, 0, 15, tx, y + S(64), C_DIM, GL.n ? "Game Boy and Game Boy Color" : "Download once, play offline", tw);
+            hit_add(gx, y, w2, hh, A_VIEW, V_GAMES, HIT_CONTENT);
+        }
+        y += hh + gap + S(4);
+        h -= hh + gap + S(4);
+    }
+
+    /* a tile for every menu */
+    int ntiles = V_COUNT - 1;
+    int cols = w >= S(900) ? 4 : w >= S(620) ? 3 : 2;
+    int rows = (ntiles + cols - 1) / cols;
+    int tw = (w - gap * (cols - 1)) / cols;
+    int th = CLAMP((h - gap * (rows - 1)) / rows, S(54), S(104));
+    G.home_cols = cols;
+    G.home_sel = CLAMP(G.home_sel, 0, ntiles - 1);
+    /* scroll by rows when they do not all fit */
+    int vis = MAX(1, (h + gap) / (th + gap));
+    int srow = G.home_sel / cols, top = srow >= vis ? srow - vis + 1 : 0;
+    gfx_clip(s, x - S(4), y - S(4), w + S(8), h + S(8));
+    for (int i = 0; i < ntiles; i++) {
+        int r = i / cols - top, c = i % cols, v = i + 1;
+        if (r < 0 || r >= vis + 1)
+            continue;
+        int tx = x + c * (tw + gap), ty = y + r * (th + gap);
+        int sel = i == G.home_sel;
+        if (sel)
+            draw_rrect(s, tx - S(3), ty - S(3), tw + S(6), th + S(6), S(16), C_ACCENT);
+        draw_rrect(s, tx, ty, tw, th, S(13), sel ? C_ROW_SEL : C_PANEL);
+        uint32_t hue = hue_of(v);
+        int isz = MIN(th - S(24), S(52));
+        int ix = tx + S(12), iy = ty + (th - isz) / 2;
+        uint32_t chip = OPAQUE(mix_rgb(sel ? TH->sel : TH->panel, hue & 0xFFFFFF, TH->light ? 46 : 52));
+        draw_rrect(s, ix, iy, isz, isz, isz / 4, chip);
+        draw_view_icon(s, v, (float)(ix + isz / 2), (float)(iy + isz / 2), isz * 0.56f, hue, chip);
+        int lx = ix + isz + S(14), lw = tw - isz - S(40);
+        int fh = text_h(1, 18), sh2 = text_h(0, 14);
+        int ly = ty + (th - fh - sh2 - S(4)) / 2;
+        text(s, 1, 18, lx, ly, C_TEXT, view_names[v], lw);
+        tile_status(v, line, sizeof line);
+        text(s, 0, 14, lx, ly + fh + S(4), C_DIM, line, lw);
+        char k[4] = "";
+        if (v < 9)
+            snprintf(k, sizeof k, "%d", v + 1);
+        else if (v == V_SETTINGS)
+            str_copy(k, sizeof k, "0");
+        if (k[0])
+            text_right(s, 0, 13, tx + tw - S(12), ty + S(10), C_FAINT, k);
+        hit_add(tx, ty, tw, th, A_HOME_TILE, i, HIT_CONTENT);
+    }
+    gfx_unclip(s);
+}
+
+/* ---------------- Retro Games ---------------- */
+
+static const char *gchip_name(int c)
+{
+    static const char *n[GCHIP_COUNT] = { "All", "Recent", "Game Boy", "Game Boy Color", "Games", "Demos & more",
+                                          "My files" };
+    return n[CLAMP(c, 0, GCHIP_COUNT - 1)];
+}
+
+/* the search box of the Retro Games view (filters as you type) */
+static int draw_game_search(surface_t *s, int x, int y, int w)
+{
+    int bh = S(44), focus = G.search_focus[SEARCH_GAMES];
+    const char *q = G.search[SEARCH_GAMES];
+    draw_rrect(s, x - 1, y - 1, w + 2, bh + 2, bh / 2 + 1, focus ? C_ACCENT : C_LINE);
+    draw_rrect(s, x, y, w, bh, bh / 2, C_PANEL);
+    /* magnifier */
+    float mx = (float)(x + S(24)), my = (float)(y + bh / 2 - S(2));
+    draw_circle(s, mx, my, (float)S(8), C_FAINT);
+    draw_circle(s, mx, my, (float)S(5), C_PANEL);
+    line_w(s, mx + S(5), my + S(5), mx + S(10), my + S(10), (float)S(3), C_FAINT);
+    int tx = x + S(44), ty = y + (bh - text_h(0, 17)) / 2;
+    if (q[0]) {
+        const char *show = q;
+        while (*show && text_w(0, 17, show) > w - S(70))
+            show++;
+        int tw = text(s, 0, 17, tx, ty, C_TEXT, show, w - S(60));
+        if (focus)
+            draw_rect(s, tx + tw + S(2), y + S(11), MAX(S(2), 1), bh - S(22), C_ACCENT);
+    } else {
+        if (focus)
+            draw_rect(s, tx, y + S(11), MAX(S(2), 1), bh - S(22), C_ACCENT);
+        text(s, 0, 17, tx + (focus ? S(8) : 0), ty, C_FAINT, "Search games, makers, tags", w - S(60));
+    }
+    hit_add(x, y, w, bh, A_SEARCH_BOX, SEARCH_GAMES, HIT_CONTENT);
+    return bh;
+}
+
+static void draw_games(surface_t *s, int x, int y, int w, int h)
+{
+    char line[300];
+    gsync_t st;
+    games_sync_status(&st);
+    char dest[600];
+    int have_drive = games_sync_dest(dest, sizeof dest);
+
+    /* top row: search, and download / progress on the right */
+    int bw = st.running ? S(110) : pill_w(GL.n ? "Update library" : "Download games");
+    int sw = w - S(16) - bw - S(14);
+    if (st.running && st.total) {
+        snprintf(line, sizeof line, "%d / %d", st.done, st.total);
+        sw -= text_w(0, 15, line) + S(150);
+    }
+    int sh = draw_game_search(s, x, y, MAX(sw, S(160)));
+    int rx = x + w - S(16) - bw;
+    if (st.running) {
+        int pw = S(140), px = rx - pw - S(14), py = y + sh / 2 - S(3);
+        draw_rrect(s, px, py, pw, S(6), S(3), C_ROW_SEL);
+        if (st.total)
+            draw_rrect(s, px, py, MAX(S(6), pw * st.done / MAX(st.total, 1)), S(6), S(3), C_ACCENT);
+        if (st.total) {
+            snprintf(line, sizeof line, "%d / %d", st.done, st.total);
+            text_right(s, 0, 15, px - S(10), y + (sh - text_h(0, 15)) / 2, C_DIM, line);
+        }
+        draw_rrect(s, rx, y + (sh - S(40)) / 2, bw, S(40), S(20), C_ROW_SEL);
+        text_center(s, 1, 15, rx + bw / 2, y + (sh - text_h(1, 15)) / 2, C_TEXT, "Stop", bw);
+        hit_add(rx, y, bw, sh, A_G_SYNC, 0, HIT_CONTENT);
+    } else if (have_drive) {
+        pill(s, rx, y + (sh - S(40)) / 2, GL.n ? "Update library" : "Download games", GL.n ? PILL_NORMAL : PILL_ON,
+             A_G_SYNC);
+    }
+
+    /* chips */
+    int cy = y + sh + S(14), chh = S(34), cx = x;
+    int own = 0;
+    for (int i = 0; i < GL.n; i++)
+        own += GL.v[i].own;
+    for (int c = 0; c < GCHIP_COUNT; c++) {
+        if (c == GCHIP_OWN && !own)
+            continue;
+        int act = c == G.gchip;
+        const char *lab = gchip_name(c);
+        int cw = text_w(act, 15, lab) + S(30);
+        if (cx + cw > x + w - S(16))
+            break;
+        draw_rrect(s, cx, cy, cw, chh, chh / 2, act ? C_ROW_SEL : C_PANEL);
+        text_center(s, act, 15, cx + cw / 2, cy + (chh - text_h(act, 15)) / 2, act ? C_ACCENT : C_DIM, lab, cw);
+        hit_add(cx, cy, cw, chh, A_G_CHIP, c, HIT_CONTENT);
+        cx += cw + S(8);
+    }
+
+    int gy = cy + chh + S(16), gh = y + h - gy;
+    list_t *l = &G.lists[V_GAMES];
+    int n = G.gfn;
+    if (n <= 0) {
+        l->sel = l->top = 0;
+        int ty = gy + S(20);
+        if (G.search[SEARCH_GAMES][0] && GL.n) {
+            text_center(s, 1, 22, x + w / 2, gy + gh / 3, C_DIM, "No games match", w - S(40));
+            text_center(s, 0, 17, x + w / 2, gy + gh / 3 + S(40), C_FAINT, "Try other words, or the All filter",
+                        w - S(40));
+        } else if (GL.n && G.gchip == GCHIP_RECENT) {
+            text_center(s, 1, 22, x + w / 2, gy + gh / 3, C_DIM, "Nothing played yet", w - S(40));
+            text_center(s, 0, 17, x + w / 2, gy + gh / 3 + S(40), C_FAINT, "Games you start appear here", w - S(40));
+        } else if (GL.n) {
+            text_center(s, 1, 22, x + w / 2, gy + gh / 3, C_DIM, "None in this group", w - S(40));
+        } else {
+            /* first visit: what this is and how to get the games */
+            int pw = MIN(w - S(16), S(760)), px = x + (w - S(16) - pw) / 2;
+            int ph = MIN(gh - S(10), S(330));
+            draw_rrect(s, px, ty, pw, ph, S(18), C_PANEL);
+            float u = (float)S(64);
+            draw_rrect(s, px + S(28), ty + S(28), (int)u + S(20), (int)u + S(20), S(18),
+                       OPAQUE(mix_rgb(TH->panel, view_hue[V_GAMES], 60)));
+            draw_view_icon(s, V_GAMES, px + S(38) + u / 2, ty + S(38) + u / 2, u * 0.8f, hue_of(V_GAMES),
+                           OPAQUE(mix_rgb(TH->panel, view_hue[V_GAMES], 60)));
+            int tx = px + S(132), tw = pw - S(160), ly = ty + S(30);
+            text(s, 1, 24, tx, ly, C_TEXT, st.running ? "Downloading the games\xE2\x80\xA6" : "1,300+ free Game Boy games",
+                 tw);
+            ly += S(42);
+            ly += text_wrap(s, 0, 16, tx, ly, C_DIM,
+                            "Homebrew Hub's library of new games, demos and tools for the Game Boy and Game Boy "
+                            "Color, made by the gbdev community. Download it once over Ethernet or Wi-Fi to the "
+                            "SD card or a USB drive; after that everything plays offline.",
+                            tw, 5, 0) + S(16);
+            if (st.running) {
+                snprintf(line, sizeof line, "%s", st.msg);
+                text(s, 0, 16, tx, ly, C_ACCENT, line, tw);
+                ly += S(34);
+            } else if (!have_drive) {
+                text(s, 1, 16, tx, ly, C_DANGER, "No storage: the MUSIC partition or a USB drive is needed", tw);
+                ly += S(34);
+            } else if (!NET.online) {
+                text(s, 1, 16, tx, ly, C_DANGER, "Not connected: join a network in the Network view first", tw);
+                ly += S(34);
+            } else {
+                pill(s, tx, ly, "Download games", PILL_ON, A_G_SYNC);
+                text(s, 0, 14, tx + pill_w("Download games") + S(14), ly + (S(40) - text_h(0, 14)) / 2, C_FAINT,
+                     "about 250 MB \xC2\xB7 takes a few minutes", tw - pill_w("Download games") - S(20));
+                ly += S(56);
+            }
+            if (st.finished < 0 && !st.running) {
+                snprintf(line, sizeof line, "Last try: %s", st.msg);
+                text(s, 0, 14, tx, ly, C_DANGER, line, tw);
+                ly += S(26);
+            }
+            text_wrap(s, 0, 14, tx, ly, C_FAINT,
+                      "Your own .gb and .gbc files work too: put them in a folder called Games or ROMs on a USB "
+                      "drive or the MUSIC partition.",
+                      tw, 3, 0);
+        }
+        return;
+    }
+    int gw = w - S(16), gap = S(16);
+    int cols = gw >= S(1150) ? 6 : gw >= S(900) ? 5 : gw >= S(640) ? 4 : 3;
+    int cw = (gw - gap * (cols - 1)) / cols;
+    int th = cw * 9 / 10, cap = S(52);
+    int rh = th + cap + gap;
+    int rows = (n + cols - 1) / cols, vis = MAX(1, gh / rh);
+    G.game_cols = cols;
+    G.game_row_h = rh;
+    l->visible = vis * cols;
+    l->sel = CLAMP(l->sel, 0, n - 1);
+    int srow = l->sel / cols;
+    if (!l->free_scroll) {
+        if (srow < l->top)
+            l->top = srow;
+        if (srow >= l->top + vis)
+            l->top = srow - vis + 1;
+    }
+    l->top = CLAMP(l->top, 0, MAX(0, rows - vis));
+
+    gfx_clip(s, x - S(6), gy - S(6), w + S(6), gh + S(6));
+    for (int r = l->top; r < rows && r <= l->top + vis; r++) {
+        for (int c = 0; c < cols; c++) {
+            int k = r * cols + c;
+            if (k >= n)
+                break;
+            const game_t *g = &GL.v[G.gf[k]];
+            int px = x + c * (cw + gap), py = gy + (r - l->top) * rh;
+            int sel = k == l->sel && !G.search_focus[SEARCH_GAMES];
+            if (sel)
+                draw_rrect(s, px - S(4), py - S(4), cw + S(8), th + S(8), S(12), C_ACCENT);
+            game_picture(s, g, px, py, cw, th, S(9));
+            /* platform badge */
+            const char *badge = g->platform == GP_GBC ? "COLOR" : "GB";
+            int bw2 = text_w(1, 11, badge) + S(12), bh2 = S(20);
+            draw_rrect(s, px + S(8), py + S(8), bw2, bh2, S(5),
+                       g->platform == GP_GBC ? OPAQUE(view_hue[V_GAMES]) : 0xD0303030u);
+            text_center(s, 1, 11, px + S(8) + bw2 / 2, py + S(8) + (bh2 - text_h(1, 11)) / 2, 0xFFFFFFFFu, badge, 0);
+            int ty = py + th + S(7);
+            text(s, sel, 16, px + S(2), ty, sel ? C_TEXT : C_DIM, g->title, cw - S(4));
+            const char *kind = g->kind == GK_DEMO ? "Demo" : g->kind == GK_OTHER ? "Tool / music" : "";
+            char year[8] = "";
+            if (g->date && strlen(g->date) >= 4)
+                snprintf(year, sizeof year, "%.4s", g->date);
+            snprintf(line, sizeof line, "%s%s%s%s%s", g->dev && g->dev[0] ? g->dev : g->own ? "Your file" : "",
+                     year[0] ? " \xC2\xB7 " : "", year, kind[0] ? " \xC2\xB7 " : "", kind);
+            text(s, 0, 13, px + S(2), ty + S(23), C_FAINT, line, cw - S(4));
+            hit_add(px, py, cw, th + cap, A_LIST, k, HIT_CONTENT);
+        }
+    }
+    gfx_unclip(s);
+    if (rows > vis) {
+        int sbh = MAX(S(30), gh * vis / rows);
+        int sy = gy + (int)((int64_t)(gh - sbh) * l->top / MAX(1, rows - vis));
+        draw_rrect(s, x + w - S(6), sy, S(4), sbh, S(2), C_FAINT);
+    }
+}
+
 static void draw_view(surface_t *s, int x, int w, int ch)
 {
     char sub[256];
     int ly = S(HEADER_H), lh = ch - ly - S(12);
     switch (G.view) {
+    case V_HOME: {
+        char a[32], b[32], c[32];
+        snprintf(sub, sizeof sub, "%s tracks Â· %s videos Â· %s games", fmt_num(a, sizeof a, G.libn),
+                 fmt_num(b, sizeof b, G.vidn), fmt_num(c, sizeof c, GL.n));
+        draw_header(s, x, w, "Home", sub);
+        /* the time, once the clock has been set from the network */
+        time_t now = time(NULL);
+        struct tm tm;
+        if (localtime_r(&now, &tm) && tm.tm_year + 1900 >= 2025) {
+            char t[64];
+            strftime(t, sizeof t, "%a %d %b Â· %H:%M", &tm);
+            text_right(s, 0, 17, x + w - S(16), S(24) + text_h(1, 30) - text_h(0, 17) - S(3), C_DIM, t);
+        }
+        draw_home(s, x, ly, w, lh);
+        break;
+    }
+    case V_GAMES: {
+        char a[32];
+        int shown = G.gfn;
+        snprintf(sub, sizeof sub, "%s%s Â· Game Boy & Game Boy Color Â· Enter play Â· F filter",
+                 fmt_num(a, sizeof a, shown), shown == 1 ? " game" : " games");
+        draw_header(s, x, w, "Retro Games", sub);
+        draw_games(s, x, ly, w, lh);
+        break;
+    }
     case V_NOW:
         draw_header(s, x, w, "Now Playing", NULL);
         draw_now(s, x, ly, w, lh);
@@ -2546,4 +3166,163 @@ void ui_render_aa(int dirty)
     }
     leave_video_planes();
     gfx_present(0, 0, W, H);
+}
+
+/* ---------------- retro game: full screen ---------------- */
+
+static int GX, GY, GK; /* where the game's picture is and its scale */
+
+/* the 160 x 144 picture scaled k times at (dx, dy), pixels kept sharp */
+static void blit_game(surface_t *s, const uint32_t *src, int k, int dx, int dy)
+{
+    int ow = GAME_W * k;
+    for (int y = 0; y < GAME_H; y++) {
+        int y0 = dy + y * k;
+        if (y0 < 0 || y0 + k > s->h || dx < 0 || dx + ow > s->w)
+            continue;
+        uint32_t *row = s->px + (size_t)y0 * s->stride + dx;
+        const uint32_t *sp = src + (size_t)y * GAME_W;
+        for (int x = 0; x < GAME_W; x++) {
+            uint32_t c = sp[x];
+            for (int i = 0; i < k; i++)
+                row[x * k + i] = c;
+        }
+        for (int i = 1; i < k; i++)
+            memcpy(s->px + (size_t)(y0 + i) * s->stride + dx, row, (size_t)ow * 4);
+    }
+}
+
+/* a round touch button with a label */
+static void gpad_button(surface_t *s, int cx, int cy, int r, const char *label, unsigned bit, int down)
+{
+    draw_circle(s, (float)cx, (float)cy, (float)r, down ? 0xFFFFFFFFu : 0x40FFFFFFu);
+    text_center(s, 1, 20, cx, cy - text_h(1, 20) / 2, down ? 0xFF000000u : 0xC0FFFFFFu, label, 0);
+    hit_add(cx - r, cy - r, 2 * r, 2 * r, A_G_PAD, (int)bit, HIT_CONTENT);
+}
+
+static void gpad_pill(surface_t *s, int x, int y, int w, int h, const char *label, int action, int arg, int down)
+{
+    draw_rrect(s, x, y, w, h, h / 2, down ? 0xFFFFFFFFu : 0x40FFFFFFu);
+    text_center(s, 1, 14, x + w / 2, y + (h - text_h(1, 14)) / 2, down ? 0xFF000000u : 0xC0FFFFFFu, label, w - S(8));
+    hit_add(x, y, w, h, action, arg, HIT_CONTENT);
+}
+
+/* on-screen controls beside the picture (touch screens) */
+static void draw_game_pad(surface_t *s, int left_w)
+{
+    unsigned held = G.game_touch | G.game_keys;
+    int u = MIN(left_w * 2 / 7, S(70));
+    /* D-pad, left */
+    int cx = left_w / 2, cy = H * 62 / 100;
+    struct {
+        int dx, dy;
+        unsigned bit;
+    } d[4] = { { -1, 0, GB_LEFT }, { 1, 0, GB_RIGHT }, { 0, -1, GB_UP }, { 0, 1, GB_DOWN } };
+    draw_rrect(s, cx - u / 2, cy - u * 3 / 2, u, u * 3, S(10), 0x40FFFFFFu);
+    draw_rrect(s, cx - u * 3 / 2, cy - u / 2, u * 3, u, S(10), 0x40FFFFFFu);
+    for (int i = 0; i < 4; i++) {
+        int bx = cx + d[i].dx * u - u / 2, by = cy + d[i].dy * u - u / 2;
+        if (held & d[i].bit)
+            draw_rrect(s, bx, by, u, u, S(10), 0xFFFFFFFFu);
+        float ax = (float)(bx + u / 2), ay = (float)(by + u / 2), a = u * 0.22f;
+        uint32_t ac = (held & d[i].bit) ? 0xFF000000u : 0xA0FFFFFFu;
+        if (d[i].dx)
+            draw_tri(s, ax + d[i].dx * a, ay, ax - d[i].dx * a, ay - a, ax - d[i].dx * a, ay + a, ac);
+        else
+            draw_tri(s, ax, ay + d[i].dy * a, ax - a, ay - d[i].dy * a, ax + a, ay - d[i].dy * a, ac);
+        hit_add(bx, by, u, u, A_G_PAD, (int)d[i].bit, HIT_CONTENT);
+    }
+    /* A and B, right */
+    int rx0 = W - left_w, rc = rx0 + left_w / 2, r = MIN(u * 6 / 10, S(42));
+    gpad_button(s, rc + r * 9 / 10, cy - r * 6 / 10, r, "A", GB_A, (held & GB_A) != 0);
+    gpad_button(s, rc - r * 9 / 10, cy + r * 6 / 10, r, "B", GB_B, (held & GB_B) != 0);
+    /* Select and Start, under them */
+    int pw = MIN(left_w * 2 / 5, S(96)), ph = S(34), py = H - ph - S(30);
+    gpad_pill(s, rc - pw - S(6), py, pw, ph, "SELECT", A_G_PAD, GB_SELECT, (held & GB_SELECT) != 0);
+    gpad_pill(s, rc + S(6), py, pw, ph, "START", A_G_PAD, GB_START, (held & GB_START) != 0);
+}
+
+static void draw_game_menu(surface_t *s)
+{
+    draw_rect(s, 0, 0, W, H, 0xA0000000u);
+    int pw = MIN(W - S(40), S(440)), bh = S(50), gap = S(12);
+    const char *err = game_error();
+    int ph = S(110) + GMENU_COUNT * (bh + gap) + (err[0] ? S(40) : 0);
+    int px = (W - pw) / 2, py = (H - ph) / 2;
+    draw_rrect(s, px, py, pw, ph, S(18), C_PANEL);
+    text_center(s, 1, 22, W / 2, py + S(24), C_TEXT, game_title(), pw - S(40));
+    text_center(s, 0, 14, W / 2, py + S(58), C_FAINT,
+                game_is_color() ? "Game Boy Color \xC2\xB7 progress is kept when you quit"
+                                : "Game Boy \xC2\xB7 progress is kept when you quit",
+                pw - S(40));
+    int y = py + S(92);
+    if (err[0]) {
+        char m[200];
+        snprintf(m, sizeof m, "The game stopped: %s", err);
+        text_center(s, 0, 15, W / 2, y, C_DANGER, m, pw - S(40));
+        y += S(40);
+    }
+    static const char *labels[GMENU_COUNT] = { "Resume", "Restart from the beginning", "Quit to Retro Games" };
+    for (int i = 0; i < GMENU_COUNT; i++) {
+        int sel = i == G.game_menu_sel;
+        draw_rrect(s, px + S(24), y, pw - S(48), bh, bh / 2, sel ? C_ACCENT : C_ROW_SEL);
+        text_center(s, 1, 17, W / 2, y + (bh - text_h(1, 17)) / 2, sel ? C_DARK : C_TEXT, labels[i], pw - S(70));
+        hit_add(px + S(24), y, pw - S(48), bh, A_G_MENU, i, HIT_DIALOG);
+        y += bh + gap;
+    }
+}
+
+void ui_render_game(int dirty)
+{
+    surface_t *s = gfx_surface();
+    if (!s)
+        return;
+    frame_begin(s);
+    gfx_unclip(s);
+    if (game_take_frame(G.game_px))
+        G.game_px_ok = 1;
+    int k = MAX(1, MIN(W / GAME_W, H / GAME_H));
+    int gw = GAME_W * k, gh = GAME_H * k;
+    int dx = (W - gw) / 2, dy = (H - gh) / 2;
+    int full = (dirty & DIRTY_FULL) || dx != GX || dy != GY || k != GK || G.game_menu;
+    if (full) {
+        GX = dx;
+        GY = dy;
+        GK = k;
+        leave_video_planes();
+        hits_clear(HIT_CONTENT);
+        hits_clear(HIT_BAR);
+        hits_clear(HIT_DIALOG);
+        draw_rect(s, 0, 0, W, H, 0xFF0B0B0Eu);
+        if (G.game_px_ok)
+            blit_game(s, G.game_px, k, dx, dy);
+        else
+            draw_rect(s, dx, dy, gw, gh, 0xFF000000u);
+        hit_add(dx, dy, gw, gh, A_G_PAD, 0, HIT_CONTENT); /* the picture: no button */
+        int side = dx;
+        if (side >= S(140)) {
+            gpad_pill(s, S(20), S(20), S(104), S(38), "\xE2\x98\xB0  Menu", A_G_OPEN_MENU, 0, 0);
+            if (G.touch_mode) {
+                draw_game_pad(s, side);
+            } else {
+                int ty = S(80), tw = side - S(40);
+                static const char *help[] = { "Arrows", "move", "X / K", "A button", "Z / J", "B button", "Enter",
+                                              "Start", "Backspace", "Select", "Esc", "menu" };
+                for (size_t i = 0; i + 1 < ARRAY_LEN(help) && ty < H - S(40); i += 2) {
+                    text(s, 1, 14, S(24), ty, 0xFF8A8A90u, help[i], tw);
+                    text(s, 0, 14, S(24), ty + S(18), 0xFF5E5E66u, help[i + 1], tw);
+                    ty += S(46);
+                }
+                text_wrap(s, 0, 13, W - side + S(20), S(24), 0xFF5E5E66u, game_title(), side - S(40), 3, 0);
+            }
+        }
+        if (G.game_menu)
+            draw_game_menu(s);
+        gfx_present(0, 0, W, H);
+        return;
+    }
+    if (G.game_px_ok) {
+        blit_game(s, G.game_px, k, dx, dy);
+        gfx_present(dx, dy, gw, gh);
+    }
 }

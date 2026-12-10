@@ -39,6 +39,7 @@ static int64_t last_lib_rebuild, last_meta_redraw, display_retry_at, last_info_r
 static int last_state = -1, last_sec = -1, toast_visible;
 static uint32_t last_serial;
 static int cursor_dirty;
+static int key_from_pad; /* the key being handled comes from a game pad */
 
 /* ---------------- small helpers ---------------- */
 
@@ -97,6 +98,7 @@ int list_count(int v)
     switch (v) {
     case V_LIBRARY: return G.libn;
     case V_VIDEOS: return G.vfn;
+    case V_GAMES: return G.gfn;
     case V_FOLDERS: return G.fen;
     case V_QUEUE: return G.qn;
     case V_PLAYLISTS: return G.pln;
@@ -300,6 +302,9 @@ static void library_play_all(int start)
 }
 
 static void try_resume(void);
+static void gfilter_rebuild(void);
+static void games_refresh(void);
+static void game_close(void);
 
 static void toggle_play(void)
 {
@@ -1652,6 +1657,7 @@ static void handle_mounts(int force)
             toast("Playback stopped: storage removed");
         }
         try_resume();
+        games_refresh();
         G.dirty |= DIRTY_FULL;
     }
 }
@@ -1722,7 +1728,9 @@ static void handle_audio(void)
         G.dirty |= DIRTY_FULL;
     }
     if ((ev & AEV_ERROR) && G.as.live) {
-        if (G.as.live == LIVE_AA)
+        if (G.as.live == LIVE_GAME)
+            toast("Game sound unavailable (%s)", G.as.error);
+        else if (G.as.live == LIVE_AA)
             toast("Android Auto sound unavailable (%s)", G.as.error);
         else
             toast("Could not receive Bluetooth audio (%s)", G.as.error);
@@ -1874,6 +1882,8 @@ static void aa_enter(void)
     }
     if (G.vp.active)
         video_exit();
+    if (G.game_full)
+        game_close();
     if (G.dialog)
         G.dialog = DLG_NONE;
     aa_sound_start(); /* before the picture: starting the sound closes any video */
@@ -2235,6 +2245,8 @@ static void set_view(int v)
         list_outputs();
     if (v == V_FOLDERS && !G.cwd)
         folder_open(NULL, NULL);
+    if (v == V_GAMES && G.games_gen_seen != GL.gen)
+        gfilter_rebuild();
     if (v == V_YOUTUBE || v == V_YTMUSIC) {
         int k = v == V_YOUTUBE ? YT_VIDEO : YT_MUSIC;
         yt_start(); /* warm up: yt-dlp takes seconds to load */
@@ -2281,6 +2293,354 @@ static void yt_submit(int kind)
     G.lists[kind == YT_VIDEO ? V_YOUTUBE : V_YTMUSIC].sel = 0;
     G.lists[kind == YT_VIDEO ? V_YOUTUBE : V_YTMUSIC].top = 0;
     G.dirty |= DIRTY_FULL;
+}
+
+/* ---------------- Retro Games ---------------- */
+
+static int game_cmp_title(const void *a, const void *b)
+{
+    return natcmp(GL.v[*(const int *)a].title, GL.v[*(const int *)b].title);
+}
+
+static int game_cmp_played(const void *a, const void *b)
+{
+    int64_t x = GL.v[*(const int *)a].played, y = GL.v[*(const int *)b].played;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
+/* the search words all appear in the title, maker or tags */
+static int game_matches(const game_t *g, const char *q)
+{
+    char word[64];
+    while (*q) {
+        while (*q == ' ')
+            q++;
+        size_t n = 0;
+        while (q[n] && q[n] != ' ' && n + 1 < sizeof word) {
+            word[n] = q[n];
+            n++;
+        }
+        word[n] = 0;
+        q += n;
+        while (*q && *q != ' ')
+            q++;
+        if (!n)
+            continue;
+        if (!strcasestr(g->title, word) && !(g->dev && strcasestr(g->dev, word)) &&
+            !(g->tags && strcasestr(g->tags, word)))
+            return 0;
+    }
+    return 1;
+}
+
+/* the games shown for the chip and the search, keeping the selection */
+static void gfilter_rebuild(void)
+{
+    G.gf = xrealloc(G.gf, (size_t)MAX(GL.n, 1) * sizeof *G.gf);
+    G.gfn = 0;
+    const char *q = G.search[SEARCH_GAMES];
+    for (int i = 0; i < GL.n; i++) {
+        const game_t *g = &GL.v[i];
+        int ok = 1;
+        switch (G.gchip) {
+        case GCHIP_RECENT: ok = g->played != 0; break;
+        case GCHIP_GB: ok = g->platform == GP_GB; break;
+        case GCHIP_GBC: ok = g->platform == GP_GBC; break;
+        case GCHIP_GAMES: ok = g->kind == GK_GAME; break;
+        case GCHIP_DEMOS: ok = g->kind != GK_GAME; break;
+        case GCHIP_OWN: ok = g->own; break;
+        }
+        if (ok && q[0])
+            ok = game_matches(g, q);
+        if (ok)
+            G.gf[G.gfn++] = i;
+    }
+    qsort(G.gf, (size_t)G.gfn, sizeof *G.gf, G.gchip == GCHIP_RECENT ? game_cmp_played : game_cmp_title);
+    list_t *l = &G.lists[V_GAMES];
+    l->sel = CLAMP(l->sel, 0, MAX(0, G.gfn - 1));
+    G.games_gen_seen = GL.gen;
+    G.dirty |= DIRTY_FULL;
+}
+
+static void games_refresh(void)
+{
+    games_rescan();
+    gfilter_rebuild();
+}
+
+static void game_buttons_apply(void)
+{
+    game_set_buttons(G.game_menu ? 0 : (G.game_keys | G.game_touch));
+}
+
+static void game_open(int idx)
+{
+    if (idx < 0 || idx >= GL.n)
+        return;
+    if (G.vp.active)
+        video_exit();
+    if (G.aa_full)
+        return;
+    audio_get_status(&G.as);
+    if (G.as.live == LIVE_BT && G.as.state != AS_STOPPED) {
+        bt_player("Pause");
+    } else if (!G.as.live) {
+        capture_position(); /* the music continues from here afterwards (paused) */
+        if (G.set.resume_path[0])
+            G.resume_pending = 1;
+        G.set.resume_playing = 0;
+    }
+    char err[200];
+    if (game_start(&GL.v[idx], err, sizeof err) < 0) {
+        toast("Cannot start %s: %s", GL.v[idx].title, err);
+        return;
+    }
+    games_mark_played(idx);
+    G.game_full = 1;
+    G.game_menu = 0;
+    G.game_menu_sel = 0;
+    G.game_keys = G.game_touch = 0;
+    G.game_px_ok = 0;
+    G.osk_want = 0;
+    G.dialog = DLG_NONE;
+    lib_pause_thumbs(1);
+    game_buttons_apply();
+    G.dirty |= DIRTY_FULL;
+}
+
+static void game_close(void)
+{
+    if (!G.game_full)
+        return;
+    game_stop();
+    G.game_full = 0;
+    G.game_menu = 0;
+    G.game_keys = G.game_touch = 0;
+    lib_pause_thumbs(0);
+    G.view = V_GAMES;
+    gfilter_rebuild(); /* Recent changed */
+    try_resume();
+    G.dirty |= DIRTY_FULL;
+}
+
+static void game_menu_open(int open)
+{
+    G.game_menu = open;
+    G.game_menu_sel = 0;
+    game_pause(open);
+    game_buttons_apply();
+    G.dirty |= DIRTY_FULL;
+}
+
+static void game_menu_choose(int i)
+{
+    switch (i) {
+    case GMENU_RESUME:
+        if (game_error()[0]) { /* nothing to resume: start again */
+            game_restart();
+        }
+        game_menu_open(0);
+        break;
+    case GMENU_RESTART:
+        game_restart();
+        game_menu_open(0);
+        toast("Restarted from the beginning");
+        break;
+    case GMENU_QUIT: game_close(); break;
+    }
+}
+
+/* Game Boy button for a key or a game pad button, 0 = none */
+static unsigned game_button_of(int code)
+{
+    switch (code) {
+    case KEY_LEFT: return GB_LEFT;
+    case KEY_RIGHT: return GB_RIGHT;
+    case KEY_UP: return GB_UP;
+    case KEY_DOWN: return GB_DOWN;
+    case KEY_X: case KEY_K: case KEY_SPACE:
+    case BTN_EAST: case BTN_NORTH: case BTN_THUMB: /* positions as on a Game Boy: A on the right */
+        return GB_A;
+    case KEY_Z: case KEY_J: case KEY_LEFTALT:
+    case BTN_SOUTH: case BTN_WEST: case BTN_THUMB2:
+        return GB_B;
+    case KEY_ENTER: case KEY_KPENTER: case BTN_START: case BTN_BASE4: return GB_START;
+    case KEY_BACKSPACE: case KEY_RIGHTSHIFT: case KEY_TAB: case BTN_SELECT: case BTN_BASE3: return GB_SELECT;
+    }
+    return 0;
+}
+
+/* keys while a game is on the screen (releases matter: buttons are held) */
+static void game_on_key(int code, int val)
+{
+    if (G.game_menu) {
+        if (val == 0)
+            return;
+        switch (code) {
+        case KEY_UP: G.game_menu_sel = (G.game_menu_sel + GMENU_COUNT - 1) % GMENU_COUNT; break;
+        case KEY_DOWN: G.game_menu_sel = (G.game_menu_sel + 1) % GMENU_COUNT; break;
+        case KEY_ENTER: case KEY_KPENTER: case KEY_SPACE: case BTN_SOUTH: case BTN_EAST: case BTN_START:
+        case BTN_THUMB: case BTN_BASE4:
+            if (val == 1)
+                game_menu_choose(G.game_menu_sel);
+            return;
+        case KEY_ESC: case KEY_F1: case BTN_MODE: case BTN_SELECT:
+            if (val == 1)
+                game_menu_open(0);
+            return;
+        case KEY_Q:
+            if (val == 1)
+                game_close();
+            return;
+        case KEY_EQUAL: case KEY_KPPLUS: case KEY_VOLUMEUP: set_volume(G.set.volume + 5); return;
+        case KEY_MINUS: case KEY_KPMINUS: case KEY_VOLUMEDOWN: set_volume(G.set.volume - 5); return;
+        }
+        G.dirty |= DIRTY_FULL;
+        return;
+    }
+    if ((code == KEY_ESC || code == KEY_F1 || code == BTN_MODE) && val == 1) {
+        game_menu_open(1);
+        return;
+    }
+    if (val != 2) {
+        switch (code) {
+        case KEY_EQUAL: case KEY_KPPLUS: case KEY_VOLUMEUP:
+            if (val)
+                set_volume(G.set.volume + 5);
+            return;
+        case KEY_MINUS: case KEY_KPMINUS: case KEY_VOLUMEDOWN:
+            if (val)
+                set_volume(G.set.volume - 5);
+            return;
+        case KEY_M: case KEY_MUTE:
+            if (val)
+                toggle_mute();
+            return;
+        }
+    }
+    unsigned b = game_button_of(code);
+    if (!b || val == 2)
+        return;
+    unsigned before = G.game_keys;
+    if (val)
+        G.game_keys |= b;
+    else
+        G.game_keys &= ~b;
+    /* both directions of an axis at once confuse some games */
+    if (val && (b & (GB_LEFT | GB_RIGHT)))
+        G.game_keys &= ~((GB_LEFT | GB_RIGHT) & ~b);
+    if (val && (b & (GB_UP | GB_DOWN)))
+        G.game_keys &= ~((GB_UP | GB_DOWN) & ~b);
+    game_buttons_apply();
+    if (before != G.game_keys && G.touch_mode)
+        G.dirty |= DIRTY_FULL; /* the on-screen buttons show it */
+}
+
+/* pointer on the game screen: on-screen buttons, the menu */
+static void game_pointer(int down)
+{
+    if (!down) {
+        if (G.game_touch) {
+            G.game_touch = 0;
+            game_buttons_apply();
+            G.dirty |= DIRTY_FULL;
+        }
+        return;
+    }
+    const hit_t *hp = ui_hit_test(G.mouse_x, G.mouse_y);
+    if (!hp)
+        return;
+    hit_t h = *hp;
+    if (h.action == A_G_MENU) {
+        G.game_menu_sel = h.arg;
+        game_menu_choose(h.arg);
+    } else if (h.action == A_G_OPEN_MENU) {
+        game_menu_open(!G.game_menu);
+    } else if (h.action == A_G_PAD && !G.game_menu && h.arg) {
+        G.game_touch = (unsigned)h.arg;
+        game_buttons_apply();
+        G.dirty |= DIRTY_FULL;
+    }
+}
+
+/* a finger sliding over the D-pad changes direction */
+static void game_pointer_moved(void)
+{
+    if (!G.game_touch || G.game_menu)
+        return;
+    const hit_t *hp = ui_hit_test(G.mouse_x, G.mouse_y);
+    unsigned b = hp && hp->action == A_G_PAD ? (unsigned)hp->arg : 0;
+    if (b && b != G.game_touch) {
+        G.game_touch = b;
+        game_buttons_apply();
+        G.dirty |= DIRTY_FULL;
+    }
+}
+
+static void games_sync_toggle(void)
+{
+    gsync_t st;
+    games_sync_status(&st);
+    if (st.running) {
+        games_sync_stop();
+        toast("Stopping the downloadâ¦");
+        return;
+    }
+    if (!NET.online) {
+        toast("Not connected to the internet â see Network");
+        return;
+    }
+    char err[200];
+    if (games_sync_start(err, sizeof err) < 0)
+        toast("%s", err);
+    G.dirty |= DIRTY_FULL;
+}
+
+static void handle_games(void)
+{
+    unsigned ev = games_take_events();
+    if (ev & GE_FRAME)
+        G.dirty |= DIRTY_VIDEO;
+    if ((ev & GE_STOPPED) && G.game_full && !G.game_menu)
+        game_menu_open(1); /* shows why */
+    if (ev & GE_SYNC) {
+        gsync_t st;
+        games_sync_status(&st);
+        static int was_running, last_ok;
+        /* new games appear while it downloads (the catalogue is written as it goes) */
+        if ((!st.running && was_running) || (st.running && st.ok >= last_ok + 100)) {
+            last_ok = st.ok;
+            games_refresh();
+        }
+        if (!st.running && was_running) {
+            if (st.finished > 0)
+                toast("Retro Games: %d games ready to play offline", GL.n);
+            else
+                toast("Game download: %s", st.msg);
+            last_ok = 0;
+        }
+        was_running = st.running;
+        if (G.view == V_GAMES || G.view == V_HOME)
+            G.dirty |= DIRTY_FULL;
+    }
+}
+
+/* the view a search box belongs to: YouTube kinds, then Retro Games */
+static int search_kind(int view)
+{
+    return view == V_GAMES ? SEARCH_GAMES : yt_kind(view);
+}
+
+static void search_submit(int kind)
+{
+    if (kind == SEARCH_GAMES) {
+        G.search_focus[kind] = 0;
+        G.osk_want = 0;
+        G.lists[V_GAMES].sel = G.lists[V_GAMES].top = 0;
+        gfilter_rebuild();
+        return;
+    }
+    yt_submit(kind);
 }
 
 /* YouTube Music: the results become the queue, from the chosen song on */
@@ -2376,6 +2736,7 @@ static void rescan(void)
 {
     lib_rescan_all();
     libview_rebuild();
+    games_refresh();
     toast("Rescanning music library\xE2\x80\xA6");
 }
 
@@ -2387,6 +2748,16 @@ static void activate(void)
     }
     if (G.view == V_AAUTO) {
         aa_enter();
+        return;
+    }
+    if (G.view == V_HOME) {
+        set_view(G.home_sel + 1);
+        return;
+    }
+    if (G.view == V_GAMES) {
+        int i = G.lists[V_GAMES].sel;
+        if (i >= 0 && i < G.gfn)
+            game_open(G.gf[i]);
         return;
     }
     int i = G.lists[G.view].sel, n = list_count(G.view);
@@ -2698,7 +3069,7 @@ static char *osk_target(size_t *n, int *kind)
     }
     if (G.dialog || G.vp.active)
         return NULL;
-    int k = yt_kind(G.view);
+    int k = search_kind(G.view);
     if (k < 0 || !G.search_focus[k])
         return NULL;
     *n = sizeof G.search[k];
@@ -2725,11 +3096,17 @@ static void osk_press(int arg)
     switch (k->code) {
     case OSK_CHAR:
         text_append(buf, n, G.osk_shift && k->hi ? k->hi : k->lo);
+        if (kind == SEARCH_GAMES)
+            gfilter_rebuild();
         if (G.osk_shift == 1 && k->hi)
             G.osk_shift = 0;
         break;
     case OSK_SPACE: text_append(buf, n, " "); break;
-    case OSK_BKSP: text_backspace(buf); break;
+    case OSK_BKSP:
+        text_backspace(buf);
+        if (kind == SEARCH_GAMES)
+            gfilter_rebuild();
+        break;
     case OSK_SHIFT: /* tap: next letter; double tap: caps lock; tap again: off */
         if (G.osk_shift == 1 && now - G.osk_shift_t < 400)
             G.osk_shift = 2;
@@ -2748,7 +3125,7 @@ static void osk_press(int arg)
         if (kind < 0)
             dialog_confirm();
         else
-            yt_submit(kind);
+            search_submit(kind);
         G.osk_shift = 0;
         break;
     }
@@ -2769,8 +3146,25 @@ static void on_key(int code, int val)
         aa_on_key(code, val);
         return;
     }
+    if (G.game_full) { /* releases matter too: buttons are held */
+        game_on_key(code, val);
+        return;
+    }
     if (val == 0)
         return;
+    /* game pad buttons in the menus: A/B select and go back, shoulders change the view */
+    switch (code) {
+    case BTN_SOUTH: case BTN_THUMB: case BTN_START: case BTN_BASE4: code = KEY_ENTER; break;
+    case BTN_EAST: case BTN_THUMB2: code = KEY_ESC; break;
+    case BTN_TL: case BTN_TOP2:
+        set_view((G.view + V_COUNT - 1) % V_COUNT);
+        return;
+    case BTN_TR: case BTN_PINKIE:
+        set_view((G.view + 1) % V_COUNT);
+        return;
+    case BTN_SELECT: case BTN_BASE3: code = KEY_TAB; break;
+    case BTN_MODE: code = KEY_ESC; break;
+    }
     if (G.osk_want) { /* a real keyboard: the on-screen one is not needed */
         G.osk_want = 0;
         G.dirty |= DIRTY_FULL;
@@ -2806,13 +3200,13 @@ static void on_key(int code, int val)
         video_key(code, rep);
         return;
     }
-    /* YouTube views: the search box takes the typing while it has the focus */
-    int yk = yt_kind(G.view);
+    /* YouTube and Retro Games: the search box takes the typing while it has the focus */
+    int yk = search_kind(G.view);
     if (yk >= 0 && G.search_focus[yk] && code != KEY_TAB) {
         switch (code) {
         case KEY_ENTER: case KEY_KPENTER:
             if (!rep)
-                yt_submit(yk);
+                search_submit(yk);
             break;
         case KEY_ESC:
             G.search_focus[yk] = 0;
@@ -2823,6 +3217,8 @@ static void on_key(int code, int val)
             break;
         default:
             text_key(G.search[yk], sizeof G.search[yk], code);
+            if (yk == SEARCH_GAMES)
+                gfilter_rebuild(); /* filters as you type */
         }
         G.dirty |= DIRTY_FULL;
         return;
@@ -2863,6 +3259,51 @@ static void on_key(int code, int val)
     if (G.view == V_NETWORK && code == KEY_F5 && !rep) {
         net_scan();
         return;
+    }
+    /* Home: the arrows move between the tiles */
+    if (G.view == V_HOME && !G.shift) {
+        int cols = MAX(G.home_cols, 1), n = V_COUNT - 1, i = G.home_sel;
+        switch (code) {
+        case KEY_LEFT: i--; break;
+        case KEY_RIGHT: i++; break;
+        case KEY_UP: i -= cols; break;
+        case KEY_DOWN: i += cols; break;
+        default: i = -100;
+        }
+        if (i != -100) {
+            if (i >= 0 && i < n)
+                G.home_sel = i;
+            G.dirty |= DIRTY_FULL;
+            return;
+        }
+    }
+    /* Retro Games: the arrows move through the grid, F changes the filter, D downloads */
+    if (G.view == V_GAMES && !G.shift) {
+        int cols = MAX(G.game_cols, 1), sel = G.lists[V_GAMES].sel;
+        switch (code) {
+        case KEY_LEFT: list_move(-1); return;
+        case KEY_RIGHT: list_move(1); return;
+        case KEY_UP:
+            if (sel < cols) {
+                G.search_focus[SEARCH_GAMES] = 1;
+                G.dirty |= DIRTY_FULL;
+            } else {
+                list_move(-cols);
+            }
+            return;
+        case KEY_DOWN: list_move(cols); return;
+        case KEY_F:
+            if (!rep) {
+                G.gchip = (G.gchip + 1) % GCHIP_COUNT;
+                G.lists[V_GAMES].sel = G.lists[V_GAMES].top = 0;
+                gfilter_rebuild();
+            }
+            return;
+        case KEY_D:
+            if (!rep)
+                games_sync_toggle();
+            return;
+        }
     }
     /* Videos view: the arrows move through the grid, F changes the folder */
     if (G.view == V_VIDEOS && !G.shift) {
@@ -2951,13 +3392,13 @@ static void on_key(int code, int val)
             prev_track();
         break;
     case KEY_UP:
-        if (in_list && (G.shift || G.ctrl || G.set.arrow_nav))
+        if (in_list && (G.shift || G.ctrl || G.set.arrow_nav || key_from_pad))
             list_move(-1);
         else
             set_volume(G.set.volume + 5);
         break;
     case KEY_DOWN:
-        if (in_list && (G.shift || G.ctrl || G.set.arrow_nav))
+        if (in_list && (G.shift || G.ctrl || G.set.arrow_nav || key_from_pad))
             list_move(1);
         else
             set_volume(G.set.volume - 5);
@@ -2976,7 +3417,7 @@ static void on_key(int code, int val)
         break;
     case KEY_ESC:
         if (!rep)
-            set_view(V_LIBRARY);
+            set_view(V_HOME);
         break;
     case KEY_S:
         if (!rep)
@@ -3096,9 +3537,26 @@ static void mouse_down(void)
         break;
     case A_VIEW: set_view(h.arg); break;
     case A_AA_OPEN: aa_enter(); break;
+    case A_HOME_TILE:
+        if (h.arg >= 1000) { /* the game to continue */
+            game_open(h.arg - 1000);
+        } else {
+            G.home_sel = h.arg;
+            set_view(h.arg + 1);
+        }
+        break;
+    case A_G_CHIP:
+        G.gchip = h.arg;
+        G.lists[V_GAMES].sel = G.lists[V_GAMES].top = 0;
+        gfilter_rebuild();
+        break;
+    case A_G_SYNC: games_sync_toggle(); break;
+    case A_G_MENU: game_menu_choose(h.arg); break;
+    case A_G_OPEN_MENU: game_menu_open(!G.game_menu); break;
+    case A_G_PAD: break;
     case A_LIST:
-        if (yt_kind(G.view) >= 0)
-            G.search_focus[yt_kind(G.view)] = 0;
+        if (search_kind(G.view) >= 0)
+            G.search_focus[search_kind(G.view)] = 0;
         if (G.lists[G.view].sel == h.arg && G.last_click_idx == h.arg && now - G.last_click < 450) {
             activate();
             G.last_click = 0;
@@ -3129,16 +3587,16 @@ static void mouse_down(void)
         break;
     case A_BT_RESET: open_dialog(DLG_BT_RESET, NULL); break;
     case A_SEARCH: /* the Search button */
-        if (h.arg >= 0 && h.arg < YT_KINDS) {
+        if (h.arg >= 0 && h.arg < SEARCH_KINDS) {
             if (G.search[h.arg][0])
-                yt_submit(h.arg);
+                search_submit(h.arg);
             else
                 G.search_focus[h.arg] = 1;
             G.dirty |= DIRTY_FULL;
         }
         break;
     case A_SEARCH_BOX: /* the box: type (on-screen keyboard) */
-        if (h.arg >= 0 && h.arg < YT_KINDS) {
+        if (h.arg >= 0 && h.arg < SEARCH_KINDS) {
             if (!G.search_focus[h.arg])
                 G.osk_page = G.osk_shift = 0;
             G.search_focus[h.arg] = 1;
@@ -3278,9 +3736,49 @@ static void on_input(const in_event_t *e, void *ud)
         }
         return;
     }
+    if (G.game_full && e->type != IE_KEY) { /* game screen: on-screen buttons and the menu */
+        switch (e->type) {
+        case IE_MOVE:
+            G.mouse_x = CLAMP(G.mouse_x + e->dx, 0, sw - 1);
+            G.mouse_y = CLAMP(G.mouse_y + e->dy, 0, sh - 1);
+            G.mouse_seen = now_ms();
+            G.cursor_vis = 1;
+            G.touch_mode = 0;
+            cursor_dirty = 1;
+            game_pointer_moved();
+            break;
+        case IE_ABS: {
+            int ax = e->ax, ay = e->ay;
+            if (e->touch)
+                touch_transform(&ax, &ay);
+            G.mouse_x = (int)((int64_t)ax * (sw - 1) / 65535);
+            G.mouse_y = (int)((int64_t)ay * (sh - 1) / 65535);
+            if (e->touch && !G.touch_mode) {
+                G.touch_mode = 1; /* show the on-screen buttons */
+                G.cursor_vis = 0;
+                cursor_dirty = 1;
+                G.dirty |= DIRTY_FULL;
+            }
+            game_pointer_moved();
+            break;
+        }
+        case IE_BUTTON:
+            if (e->code == BTN_LEFT)
+                game_pointer(e->value);
+            else if (e->code == BTN_RIGHT && e->value)
+                game_menu_open(!G.game_menu);
+            break;
+        case IE_WHEEL:
+            set_volume(G.set.volume + e->value * 5);
+            break;
+        }
+        return;
+    }
     switch (e->type) {
     case IE_KEY:
+        key_from_pad = e->pad;
         on_key(e->code, e->value);
+        key_from_pad = 0;
         break;
     case IE_MOVE: {
         int dx = e->dx, dy = e->dy;
@@ -3334,6 +3832,10 @@ static void on_input(const in_event_t *e, void *ud)
             theme_set(G.theme_idx - e->value, 0);
         else if (G.view == V_VIDEOS)
             list_move(-e->value * MAX(G.vid_cols, 1));
+        else if (G.view == V_GAMES)
+            list_move(-e->value * MAX(G.game_cols, 1));
+        else if (G.view == V_HOME)
+            break;
         else if (G.view == V_YOUTUBE)
             list_move(-e->value * MAX(G.yt_cols, 1));
         else
@@ -3386,7 +3888,10 @@ static void touch_move(void)
         return;
     }
     int dy = G.mouse_y - G.touch_start_y;
-    int rh = G.view == V_VIDEOS ? MAX(G.vid_row_h, 1) : G.view == V_YOUTUBE ? MAX(G.yt_row_h, 1) : ui_row_h();
+    int rh = G.view == V_VIDEOS    ? MAX(G.vid_row_h, 1)
+             : G.view == V_YOUTUBE ? MAX(G.yt_row_h, 1)
+             : G.view == V_GAMES   ? MAX(G.game_row_h, 1)
+                                   : ui_row_h();
     if (!G.touch_scrolling && abs(dy) > rh / 3)
         G.touch_scrolling = 1;
     if (G.touch_scrolling) {
@@ -3505,7 +4010,16 @@ static int periodic(void)
     if (sec != last_sec) {
         last_sec = sec;
         G.dirty |= DIRTY_BAR;
+        if (G.view == V_HOME && G.as.state == AS_PLAYING && !G.game_full)
+            G.dirty |= DIRTY_FULL; /* the progress on the Now Playing card */
     }
+    static int last_min = -1;
+    if (G.view == V_HOME && (int)(time(NULL) / 60) != last_min) { /* the clock */
+        last_min = (int)(time(NULL) / 60);
+        G.dirty |= DIRTY_FULL;
+    }
+    if (G.games_gen_seen != GL.gen && G.view == V_GAMES)
+        gfilter_rebuild();
     if (toast_visible && now > G.toast_until) {
         toast_visible = 0;
         G.dirty |= DIRTY_FULL;
@@ -3553,6 +4067,7 @@ static int run_render_test(const char *prefix)
     folder_open(NULL, NULL);
     playlists_reload();
     list_outputs();
+    games_refresh();
     if (G.libn > 0) {
         library_play_all(G.libn > 1 ? 1 : 0);
         int64_t t1 = now_ms();
@@ -3571,7 +4086,8 @@ static int run_render_test(const char *prefix)
     static const struct {
         int view;
         const char *name;
-    } shots[] = { { V_NOW, "now-playing" }, { V_LIBRARY, "library" }, { V_VIDEOS, "videos" }, { V_FOLDERS, "folders" },
+    } shots[] = { { V_HOME, "home" },       { V_GAMES, "retro-games" },
+                  { V_NOW, "now-playing" }, { V_LIBRARY, "library" }, { V_VIDEOS, "videos" }, { V_FOLDERS, "folders" },
                   { V_QUEUE, "queue" },     { V_DEVICES, "devices" }, { V_EQ, "equalizer" },
                   { V_THEMES, "themes" },   { V_SETTINGS, "settings" },
                   { V_BT, "bluetooth" },    { V_YOUTUBE, "youtube" }, { V_YTMUSIC, "youtube-music" },
@@ -3591,20 +4107,75 @@ static int run_render_test(const char *prefix)
             rc = 1;
         printf("wrote %s\n", path);
     }
-    /* the Library and Now Playing views in every theme */
+    /* Home, Library and Now Playing in every theme */
     for (int t = 0; t < nthemes; t++) {
         G.theme_idx = t;
-        static const int tv[2] = { V_LIBRARY, V_NOW };
-        for (int k = 0; k < 2; k++) {
+        static const int tv[3] = { V_LIBRARY, V_NOW, V_HOME };
+        static const char *tn[3] = { "library", "now-playing", "home" };
+        for (int k = 0; k < 3; k++) {
             G.view = tv[k];
             ui_render(1);
-            snprintf(path, sizeof path, "%s-theme-%02d-%s-%s.ppm", prefix, t + 1, themes[t].id,
-                     k ? "now-playing" : "library");
+            snprintf(path, sizeof path, "%s-theme-%02d-%s-%s.ppm", prefix, t + 1, themes[t].id, tn[k]);
             if (gfx_save_ppm(path) < 0)
                 rc = 1;
         }
     }
-    printf("wrote %d theme screenshots\n", nthemes * 2);
+    printf("wrote %d theme screenshots\n", nthemes * 3);
+
+    /* Retro Games: the search, then a game on the screen, its touch buttons and its menu */
+    G.view = V_GAMES;
+    str_copy(G.search[SEARCH_GAMES], sizeof G.search[SEARCH_GAMES], "test");
+    gfilter_rebuild();
+    ui_render(1);
+    snprintf(path, sizeof path, "%s-retro-games-search.ppm", prefix);
+    if (gfx_save_ppm(path) < 0)
+        rc = 1;
+    printf("wrote %s (%d of %d games match)\n", path, G.gfn, GL.n);
+    G.search[SEARCH_GAMES][0] = 0;
+    gfilter_rebuild();
+    if (GL.n > 0) {
+        int gi = G.gf[0];
+        printf("game: starting %s\n", GL.v[gi].title);
+        game_open(gi);
+        int frames = 0;
+        int64_t t1 = now_ms();
+        while (G.game_full && now_ms() - t1 < 3000) {
+            handle_games();
+            if (game_take_frame(G.game_px)) {
+                G.game_px_ok = 1;
+                frames++;
+            }
+            usleep(10000);
+        }
+        printf("game: %s, %d pictures in 3 s\n", G.game_full ? "running" : "NOT RUNNING", frames);
+        if (!G.game_full || frames < 30)
+            rc = 1;
+        static const struct {
+            int touch, menu;
+            const char *name;
+        } gs[] = { { 0, 0, "game" }, { 1, 0, "game-touch" }, { 0, 1, "game-menu" } };
+        for (size_t i = 0; i < ARRAY_LEN(gs) && G.game_full; i++) {
+            G.touch_mode = gs[i].touch;
+            if (gs[i].menu)
+                game_menu_open(1);
+            ui_render_game(DIRTY_FULL);
+            snprintf(path, sizeof path, "%s-%s.ppm", prefix, gs[i].name);
+            if (gfx_save_ppm(path) < 0)
+                rc = 1;
+            printf("wrote %s\n", path);
+        }
+        G.touch_mode = 0;
+        game_close();
+        printf("game: %s after Quit\n", G.game_full ? "STILL FULL SCREEN" : "closed");
+        if (G.game_full)
+            rc = 1;
+        G.view = V_HOME;
+        ui_render(1);
+        snprintf(path, sizeof path, "%s-home-continue.ppm", prefix);
+        if (gfx_save_ppm(path) < 0)
+            rc = 1;
+        printf("wrote %s\n", path);
+    }
     G.theme_idx = 0;
     G.view = V_LIBRARY;
     G.dialog = DLG_SHUTDOWN;
@@ -3744,6 +4315,7 @@ static int run_render_test(const char *prefix)
         G.dialog = DLG_NONE;
         free(vp);
     }
+    games_shutdown();
     audio_stop();
     audio_shutdown();
     video_shutdown();
@@ -3765,6 +4337,7 @@ static void usage(void)
            "  --decode-test F...  decode files without audio output and report\n"
            "  --video-test F...   decode the pictures of video files and report\n"
            "  --eq-test           measure the equalizer's frequency response and exit\n"
+           "  --game-test ROM N [PPM]  run a Game Boy ROM for N frames without a screen\n"
            "  --version\n",
            TM_VERSION);
 }
@@ -3804,6 +4377,8 @@ int main(int argc, char **argv)
             break;
         } else if (!strcmp(argv[i], "--eq-test")) {
             return eq_selftest();
+        } else if (!strcmp(argv[i], "--game-test") && i + 2 < argc) {
+            return game_selftest(argv[i + 1], atoi(argv[i + 2]), i + 3 < argc ? argv[i + 3] : NULL);
         } else if (!strcmp(argv[i], "--version")) {
             printf(TM_PLAYER_NAME " %s\n", TM_VERSION);
             return 0;
@@ -3840,6 +4415,7 @@ int main(int argc, char **argv)
     G.vp.upnext = -1;
     read_board();
     vpos_load(G.vpos_file);
+    games_init(G.data_ok ? G.data_dir : NULL);
     if (G.data_ok) {
         char *td = xasprintf("%s/thumbs", G.data_dir);
         lib_set_thumb_dir(td);
@@ -3883,7 +4459,7 @@ int main(int argc, char **argv)
         rebuild_order(-1);
     G.resume_pending = G.set.resume_path[0] != 0;
     handle_mounts(1);
-    G.view = G.qn > 0 ? V_NOW : V_LIBRARY;
+    G.view = V_HOME;
     playlists_reload();
 
     if (render_prefix)
@@ -3916,7 +4492,9 @@ int main(int argc, char **argv)
         if (!G.vp.active && !G.aa_full && gfx_vlayer_active())
             G.dirty |= DIRTY_FULL; /* back from a video */
         if (G.dirty && gfx_ready()) {
-            if (G.aa_full)
+            if (G.game_full)
+                ui_render_game(G.dirty);
+            else if (G.aa_full)
                 ui_render_aa(G.dirty);
             else if (G.vp.active)
                 ui_render_video(G.dirty);
@@ -3936,6 +4514,7 @@ int main(int argc, char **argv)
         pfd[n++] = (struct pollfd){ .fd = video_event_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = yt_event_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = aa_event_fd(), .events = POLLIN };
+        pfd[n++] = (struct pollfd){ .fd = games_event_fd(), .events = POLLIN };
         int in0 = n;
         n += input_pollfds(pfd + n, (int)ARRAY_LEN(pfd) - n);
 
@@ -3965,6 +4544,8 @@ int main(int argc, char **argv)
             yt_take_events(); /* results: picked up by periodic() */
         if (pfd[6].revents)
             handle_aa();
+        if (pfd[7].revents)
+            handle_games();
         input_dispatch(pfd + in0, n - in0, on_input, NULL);
     }
 
@@ -3972,6 +4553,7 @@ int main(int argc, char **argv)
         video_save_pos();
     if (G.data_ok && G.vpos_due)
         vpos_save();
+    games_shutdown(); /* keeps the game's progress */
     save_state_now();
     aa_shutdown();
     audio_stop();

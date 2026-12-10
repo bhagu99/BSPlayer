@@ -20,7 +20,7 @@ typedef struct {
     char device[96]; /* ALSA PCM actually in use */
     int device_ok;
     char error[128];
-    int live; /* playing a live capture stream: LIVE_BT (phone over Bluetooth) or LIVE_AA (Android Auto) */
+    int live; /* a live stream: LIVE_BT (phone over Bluetooth), LIVE_AA (Android Auto), LIVE_GAME (retro game) */
     int video; /* playing a video file (picture via video.c) */
 } audio_status_t;
 
@@ -64,8 +64,15 @@ double audio_clock(void);
 /* Plays a live ALSA capture stream (e.g. "bluealsa:DEV=..,PROFILE=a2dp") through
  * the normal output path (EQ, volume, output selection). label = shown title,
  * codec = shown format, kind = LIVE_BT or LIVE_AA. */
-enum { LIVE_NONE, LIVE_BT, LIVE_AA };
+enum { LIVE_NONE, LIVE_BT, LIVE_AA, LIVE_GAME };
 void audio_play_capture(const char *pcm, const char *label, const char *codec, int kind);
+/* Pushed sound (the retro games emulator): stops what plays and takes S16
+ * stereo frames at `rate` from audio_push(), through the normal output path. */
+void audio_play_push(int rate, const char *label);
+/* Adds n frames without blocking; frames that do not fit within max_ms of
+ * buffered sound are dropped. Returns the buffered sound in ms, -1 when the
+ * pushed source is not playing. (Not counting the device's own buffer.) */
+int audio_push(const int16_t *frames, int n, int max_ms);
 void audio_stop(void);
 void audio_set_paused(int paused);
 void audio_seek(double pos);

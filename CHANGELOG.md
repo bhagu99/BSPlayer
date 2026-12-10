@@ -3,6 +3,34 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.9.0 - 2026-12-10
+
+**Home dashboard and Retro Games.**
+
+- **Home** is the new start screen: a card for what is playing, a card to
+  continue the last game, and a tile for every menu with its status (tracks,
+  videos, games, network, Bluetooth, output, theme). The sidebar has an icon
+  and a colour for every menu. Esc now goes back to Home.
+- **Retro Games** plays Game Boy and Game Boy Color games, with sound, on the
+  built-in Peanut-GB emulator. *Download library* fetches the free Homebrew Hub
+  collection once (about 1,370 games, demos and tools, about 930 of them games,
+  with screenshots, about 250 MB) to the music drive; from then on it plays
+  offline. *Update* fetches only what is new. Your own `.gb`/`.gbc` files in a
+  `Games` or `ROMs` folder show up too. The library is downloaded rather than
+  built into the image because most entries do not state a licence that allows
+  passing them on.
+- Search, filters (Recent, Game Boy, Game Boy Color, games, demos, your own),
+  battery saves, and *continue where you stopped* for the 12 most recent games,
+  also after a power cut. Music pauses while you play and resumes after.
+- Controls: keyboard, USB game pads (Xbox, PlayStation, Switch and most
+  generic pads; the kernel now includes their drivers) and touch buttons on a
+  touch screen. Game pads also move through the menus.
+- The number keys follow the new menu order: 1 Home, 2 Now Playing, 3 Library,
+  4 Videos, 5 Retro Games, 6 YouTube, 7 YouTube Music, 8 Android Auto,
+  9 Folders, 0 Settings.
+- Not yet tried on the boards: the emulator and the downloader were tested on
+  a PC with real Homebrew Hub games; CI runs generated test ROMs.
+
 ## 1.8.0 - 2026-12-06
 
 **Android Auto: Google Maps navigation on the player's screen.** Connect an

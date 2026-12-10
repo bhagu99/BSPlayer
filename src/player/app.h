@@ -8,6 +8,7 @@
 #include "audio.h"
 #include "bt.h"
 #include "font.h"
+#include "games.h"
 #include "gfx.h"
 #include "library.h"
 #include "settings.h"
@@ -22,8 +23,18 @@
 #endif
 
 /* sidebar order; keys 1-9 select the first nine, 0 = Settings */
-enum { V_NOW, V_LIBRARY, V_VIDEOS, V_YOUTUBE, V_YTMUSIC, V_AAUTO, V_FOLDERS, V_QUEUE, V_PLAYLISTS, V_DEVICES,
-       V_BT, V_NETWORK, V_EQ, V_THEMES, V_SETTINGS, V_COUNT };
+enum { V_HOME, V_NOW, V_LIBRARY, V_VIDEOS, V_GAMES, V_YOUTUBE, V_YTMUSIC, V_AAUTO, V_FOLDERS, V_QUEUE, V_PLAYLISTS,
+       V_DEVICES, V_BT, V_NETWORK, V_EQ, V_THEMES, V_SETTINGS, V_COUNT };
+
+/* search boxes: the two YouTube views, then Retro Games */
+#define SEARCH_GAMES YT_KINDS
+#define SEARCH_KINDS (YT_KINDS + 1)
+
+/* Retro Games filter chips */
+enum { GCHIP_ALL, GCHIP_RECENT, GCHIP_GB, GCHIP_GBC, GCHIP_GAMES, GCHIP_DEMOS, GCHIP_OWN, GCHIP_COUNT };
+
+/* the menu on the game screen (Esc) */
+enum { GMENU_RESUME, GMENU_RESTART, GMENU_QUIT, GMENU_COUNT };
 
 enum { FE_DIR, FE_AUDIO, FE_PLAYLIST, FE_VOLUME };
 
@@ -43,6 +54,8 @@ enum {
     A_V_UPNEXT, A_V_STRIP,
     /* Android Auto */
     A_AA_OPEN,
+    /* Home and Retro Games */
+    A_HOME_TILE, A_G_CHIP, A_G_SYNC, A_G_MENU, A_G_PAD, A_G_OPEN_MENU,
 };
 enum { HIT_CONTENT, HIT_BAR, HIT_DIALOG };
 
@@ -209,8 +222,8 @@ typedef struct {
     int nhits;
 
     /* YouTube views: search box (keyboard focus) and what is typed */
-    int search_focus[YT_KINDS];
-    char search[YT_KINDS][256];
+    int search_focus[SEARCH_KINDS];
+    char search[SEARCH_KINDS][256];
     unsigned yt_gen_seen[YT_KINDS], yt_thumb_seen;
     int yt_cols, yt_row_h; /* YouTube grid geometry from the last render */
 
@@ -231,6 +244,21 @@ typedef struct {
     int aa_touching;      /* a finger / the mouse button is down on the picture */
     int aa_prev_state;    /* AA_* at the last status event */
     aa_status_t aa;
+    /* Home: the selected tile (a view) and the grid geometry */
+    int home_sel, home_cols;
+
+    /* Retro Games */
+    int *gf, gfn;        /* the games shown: indexes into GL.v */
+    int gchip;           /* GCHIP_* */
+    unsigned games_gen_seen, gsync_gen_seen;
+    int game_cols, game_row_h; /* grid geometry from the last render */
+    int game_full;       /* the game screen is up */
+    int game_menu, game_menu_sel; /* its menu (Esc) */
+    unsigned game_keys;  /* buttons held on keyboards and game pads (GB_*) */
+    unsigned game_touch; /* button held on the touch screen */
+    uint32_t game_px[GAME_W * GAME_H];
+    int game_px_ok;
+
     /* settings view: process CPU sampling */
     long cpu_prev_ticks;
     int64_t cpu_prev_ms;
@@ -247,6 +275,7 @@ int list_count(int view);
 void ui_render(int full);
 void ui_render_video(int dirty); /* fullscreen video screen */
 void ui_render_aa(int dirty);    /* fullscreen Android Auto */
+void ui_render_game(int dirty);  /* fullscreen retro game */
 int ui_bar_top(void);
 int ui_row_h(void); /* list row height in pixels */
 int osk_visible(void); /* main.c: the on-screen keyboard is up */

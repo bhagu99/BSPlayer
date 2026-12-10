@@ -59,6 +59,8 @@ jobs:
             output/host-test/decode-test.txt
             output/host-test/video-test.txt
             output/host-test/eq-test.txt
+            output/host-test/game-test.txt
+            output/host-test/*.png
             output/host-test/render-*.log
             output/host-test/aa-commands-*.txt
           if-no-files-found: warn
