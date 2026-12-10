@@ -2183,7 +2183,7 @@ static void draw_view(surface_t *s, int x, int w, int ch)
     switch (G.view) {
     case V_HOME: {
         char a[32], b[32], c[32];
-        snprintf(sub, sizeof sub, "%s tracks Â· %s videos Â· %s games", fmt_num(a, sizeof a, G.libn),
+        snprintf(sub, sizeof sub, "%s tracks \xC2\xB7 %s videos \xC2\xB7 %s games", fmt_num(a, sizeof a, G.libn),
                  fmt_num(b, sizeof b, G.vidn), fmt_num(c, sizeof c, GL.n));
         draw_header(s, x, w, "Home", sub);
         /* the time, once the clock has been set from the network */
@@ -2191,7 +2191,7 @@ static void draw_view(surface_t *s, int x, int w, int ch)
         struct tm tm;
         if (localtime_r(&now, &tm) && tm.tm_year + 1900 >= 2025) {
             char t[64];
-            strftime(t, sizeof t, "%a %d %b Â· %H:%M", &tm);
+            strftime(t, sizeof t, "%a %d %b \xC2\xB7 %H:%M", &tm);
             text_right(s, 0, 17, x + w - S(16), S(24) + text_h(1, 30) - text_h(0, 17) - S(3), C_DIM, t);
         }
         draw_home(s, x, ly, w, lh);
@@ -2200,7 +2200,7 @@ static void draw_view(surface_t *s, int x, int w, int ch)
     case V_GAMES: {
         char a[32];
         int shown = G.gfn;
-        snprintf(sub, sizeof sub, "%s%s Â· Game Boy & Game Boy Color Â· Enter play Â· F filter",
+        snprintf(sub, sizeof sub, "%s%s \xC2\xB7 Game Boy & Game Boy Color \xC2\xB7 Enter play \xC2\xB7 F filter",
                  fmt_num(a, sizeof a, shown), shown == 1 ? " game" : " games");
         draw_header(s, x, w, "Retro Games", sub);
         draw_games(s, x, ly, w, lh);

@@ -2583,11 +2583,11 @@ static void games_sync_toggle(void)
     games_sync_status(&st);
     if (st.running) {
         games_sync_stop();
-        toast("Stopping the downloadâ¦");
+        toast("Stopping the download\xE2\x80\xA6");
         return;
     }
     if (!NET.online) {
-        toast("Not connected to the internet â see Network");
+        toast("Not connected to the internet \xE2\x80\x94 see Network");
         return;
     }
     char err[200];
