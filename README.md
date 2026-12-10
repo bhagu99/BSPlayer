@@ -209,7 +209,7 @@ on the built-in emulator. Games run offline: nothing is streamed.
 
   USB game pads (Xbox, PlayStation, Switch Pro and most generic pads) also move through the menus.
   On a touch screen, buttons appear around the game. +/− change the volume.
-* **Saving:** in-game saves (battery saves) are kept in `/data/games/saves`. Quitting keeps your place
+* **Saving:** in-game saves (battery saves) are kept in `/data/tinymusic/games/saves`. Quitting keeps your place
   in the 12 most recent games: they continue where you stopped, also after a power cut.
 * Music pauses while you play and continues after you quit.
 * The emulator is **Peanut-GB** (MIT) with the **minigb_apu** sound chip (MIT). A few games that need
@@ -314,6 +314,30 @@ needed). *Settings* shows which touch device was found ("Touch: …"); "no touch
 the touch cable/overlay is missing, not a calibration problem.
 If touches land in the wrong place, change **Settings → Touch orientation**
 (normal, rotated 90/180/270°, mirrored or swapped).
+
+**Touch does nothing (HDMI touch screens): Settings → Touch screen test.** Use a USB keyboard or
+mouse to open it. It shows:
+
+* the **USB touch controllers** (a TOUCH badge marks the ones that say they are touch screens), the
+  kernel driver each one has now, and how many events it sent;
+* every **input device** with a live dot and its latest event: if nothing counts up when you touch
+  the screen, the touch never reaches Linux;
+* a **touch area**: dots appear where BSPlayer sees your finger, with the raw coordinates.
+
+Pick another driver for the controller and touch the screen again:
+
+| Driver | For |
+|---|---|
+| Automatic | what Linux picks by itself |
+| Multitouch | most HDMI touch screens (hid-multitouch) |
+| Multitouch (Windows 8) / (eGalax) | controllers that need those hid-multitouch settings |
+| Generic HID | single touch, like a mouse that jumps (hid-generic) |
+| eGalax USB | older eGalax / Waveshare controllers (usbtouchscreen) |
+
+A driver you try goes back by itself after 15 seconds unless you press **Keep this driver**
+(or Enter), so a wrong choice cannot leave you without input. A kept driver is saved in
+`/data/tinymusic/touch-drivers.txt` and set again at every start and whenever the screen is plugged in.
+To start over, choose *Automatic* and keep it. The diagnostics report includes what the test did.
 
 ### Themes
 16 colour themes. Each palette meets WCAG 2.1 contrast levels: body text at least 7:1, secondary

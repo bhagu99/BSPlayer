@@ -305,6 +305,10 @@ static void try_resume(void);
 static void gfilter_rebuild(void);
 static void games_refresh(void);
 static void game_close(void);
+static void tt_open(void);
+static void tt_close(void);
+static void tt_on_key(int code, int val);
+static void tt_input(const in_event_t *e, int sw, int sh);
 
 static void toggle_play(void)
 {
@@ -1884,6 +1888,7 @@ static void aa_enter(void)
         video_exit();
     if (G.game_full)
         game_close();
+    tt_close();
     if (G.dialog)
         G.dialog = DLG_NONE;
     aa_sound_start(); /* before the picture: starting the sound closes any video */
@@ -2833,6 +2838,9 @@ static void activate(void)
                 mark_settings();
                 toast("Touch orientation: %s", touch_orient_names[G.set.touch_orient]);
                 break;
+            case SET_TOUCH_TEST:
+                tt_open();
+                break;
             case SET_V_RESUME: {
                 static const char *const n[3] = { "ask", "continue where you stopped", "start from the beginning" };
                 G.set.v_resume = (G.set.v_resume + 1) % 3;
@@ -3148,6 +3156,10 @@ static void on_key(int code, int val)
     }
     if (G.game_full) { /* releases matter too: buttons are held */
         game_on_key(code, val);
+        return;
+    }
+    if (G.tt_full) {
+        tt_on_key(code, val);
         return;
     }
     if (val == 0)
@@ -3747,6 +3759,10 @@ static void on_input(const in_event_t *e, void *ud)
         }
         return;
     }
+    if (G.tt_full && e->type != IE_KEY) {
+        tt_input(e, sw, sh);
+        return;
+    }
     if (G.game_full && e->type != IE_KEY) { /* game screen: on-screen buttons and the menu */
         switch (e->type) {
         case IE_MOVE:
@@ -3934,6 +3950,297 @@ static void touch_end(void)
     G.dirty |= DIRTY_FULL;
 }
 
+/* ---------------- touch screen test (Settings) ---------------- */
+
+static void tt_refresh(void)
+{
+    G.tt_ndev = touchdrv_scan(G.tt_dev, TD_MAX);
+    G.tt_sel = CLAMP(G.tt_sel, 0, MAX(G.tt_ndev - 1, 0));
+    G.tt_nin = input_list(G.tt_in, (int)ARRAY_LEN(G.tt_in));
+    G.dirty |= DIRTY_FULL;
+}
+
+/* the driver choice a controller has now: what "Go back" returns to */
+static int tt_choice_now(const tdev_t *d)
+{
+    int c = touchdrv_choice_of_driver(d->driver);
+    if (c == TD_MULTITOUCH && (d->saved == TD_MT_WIN8 || d->saved == TD_MT_EGALAX))
+        c = d->saved;
+    return c;
+}
+
+static void tt_select(int i)
+{
+    if (G.tt_ndev <= 0)
+        return;
+    G.tt_sel = CLAMP(i, 0, G.tt_ndev - 1);
+    G.tt_chip = tt_choice_now(&G.tt_dev[G.tt_sel]);
+    G.dirty |= DIRTY_FULL;
+}
+
+static void tt_message(int bad, const char *m)
+{
+    str_copy(G.tt_msg, sizeof G.tt_msg, m);
+    G.tt_msg_bad = bad;
+    LOG("touch test: %s", m);
+}
+
+/* the controller of the trial, as it is now (its HID name changes after a switch) */
+static int tt_find(unsigned vid, unsigned pid)
+{
+    tt_refresh();
+    for (int i = 0; i < G.tt_ndev; i++)
+        if (G.tt_dev[i].vid == vid && G.tt_dev[i].pid == pid)
+            return i;
+    return -1;
+}
+
+static void tt_revert(const char *why)
+{
+    if (!G.tt_pending)
+        return;
+    G.tt_pending = 0;
+    int i = tt_find(G.tt_pdev.vid, G.tt_pdev.pid);
+    char msg[200], m2[260];
+    if (i < 0) {
+        snprintf(m2, sizeof m2, "%s: the controller is gone; unplug and replug it to start over", why);
+        tt_message(1, m2);
+        return;
+    }
+    int r = touchdrv_set(&G.tt_dev[i], G.tt_prev, 0, msg, sizeof msg);
+    snprintf(m2, sizeof m2, "%s: back to %s. %s", why, touchdrv_choice_name(G.tt_prev), msg);
+    tt_message(r != 0, m2);
+    tt_refresh();
+}
+
+static void tt_try(int choice)
+{
+    if (G.tt_ndev <= 0)
+        return;
+    tdev_t d = G.tt_dev[G.tt_sel];
+    if (G.tt_pending && (d.vid != G.tt_pdev.vid || d.pid != G.tt_pdev.pid)) {
+        tt_revert("Another controller chosen");
+        int i = tt_find(d.vid, d.pid);
+        if (i < 0)
+            return;
+        d = G.tt_dev[i];
+    }
+    if (!G.tt_pending) {
+        G.tt_pdev = d;
+        G.tt_prev = tt_choice_now(&d);
+    }
+    char msg[200];
+    int r = touchdrv_set(&d, choice, 0, msg, sizeof msg);
+    tt_message(r != 0, msg);
+    if (r == 0 && choice != G.tt_prev) {
+        G.tt_pending = now_ms() + 15000; /* no answer: back to the old driver */
+        G.tt_pchoice = choice;
+    } else if (choice == G.tt_prev) {
+        G.tt_pending = 0;
+    }
+    G.tt_npts = 0;
+    G.tt_have = 0;
+    tt_refresh();
+}
+
+static void tt_keep(void)
+{
+    if (!G.tt_pending)
+        return;
+    G.tt_pending = 0;
+    touchdrv_keep(G.tt_pdev.vid, G.tt_pdev.pid, G.tt_pchoice);
+    char m[200];
+    snprintf(m, sizeof m, "Kept: %04x:%04x uses %s, also after a restart", G.tt_pdev.vid, G.tt_pdev.pid,
+             touchdrv_choice_name(G.tt_pchoice));
+    tt_message(0, m);
+    tt_refresh();
+}
+
+static void tt_open(void)
+{
+    G.tt_full = 1;
+    G.tt_npts = G.tt_head = 0;
+    G.tt_have = G.tt_down = 0;
+    G.tt_touches = 0;
+    G.tt_msg[0] = 0;
+    G.tt_pending = 0;
+    input_set_monitor(1);
+    tt_refresh();
+    tt_select(0);
+    for (int i = 0; i < G.tt_ndev; i++) /* start on the first touch controller */
+        if (G.tt_dev[i].digitizer) {
+            tt_select(i);
+            break;
+        }
+    LOG("touch test: %d USB HID interface(s), %d input device(s)", G.tt_ndev, G.tt_nin);
+}
+
+static void tt_close(void)
+{
+    if (!G.tt_full)
+        return;
+    tt_revert("Test left");
+    input_set_monitor(0);
+    G.tt_full = 0;
+    G.cursor_vis = !G.touch_mode;
+    cursor_dirty = 1;
+    G.dirty |= DIRTY_FULL;
+}
+
+static void tt_point(void)
+{
+    G.tt_px[G.tt_head] = G.tt_x;
+    G.tt_py[G.tt_head] = G.tt_y;
+    G.tt_head = (G.tt_head + 1) % 128;
+    if (G.tt_npts < 128)
+        G.tt_npts++;
+}
+
+static void tt_click(const hit_t *h)
+{
+    switch (h->action) {
+    case A_TT_DEV:
+        if (h->arg != G.tt_sel)
+            tt_select(h->arg);
+        break;
+    case A_TT_CHIP:
+        G.tt_chip = h->arg;
+        tt_try(h->arg);
+        break;
+    case A_TT_BACK: tt_close(); break;
+    case A_TT_ORIENT:
+        G.set.touch_orient = (G.set.touch_orient + 1) % 8;
+        mark_settings();
+        G.tt_npts = 0;
+        break;
+    case A_TT_CLEAR:
+        G.tt_npts = 0;
+        G.tt_have = 0;
+        G.tt_touches = 0;
+        break;
+    case A_TT_KEEP: tt_keep(); break;
+    case A_TT_REVERT: tt_revert("Gone back"); break;
+    }
+    G.dirty |= DIRTY_FULL;
+}
+
+static void tt_on_key(int code, int val)
+{
+    if (val == 0)
+        return;
+    switch (code) {
+    case KEY_ESC: case KEY_BACKSPACE: case BTN_EAST: case BTN_MODE: case BTN_THUMB2:
+        if (val != 1)
+            return;
+        if (G.tt_pending)
+            tt_revert("Gone back");
+        else
+            tt_close();
+        break;
+    case KEY_UP: tt_select(G.tt_sel - 1); break;
+    case KEY_DOWN: tt_select(G.tt_sel + 1); break;
+    case KEY_LEFT: G.tt_chip = (G.tt_chip + TD_COUNT - 1) % TD_COUNT; break;
+    case KEY_RIGHT: G.tt_chip = (G.tt_chip + 1) % TD_COUNT; break;
+    case KEY_ENTER: case KEY_KPENTER: case BTN_SOUTH: case BTN_START: case BTN_THUMB:
+        if (val != 1)
+            return;
+        if (G.tt_pending)
+            tt_keep();
+        else
+            tt_try(G.tt_chip);
+        break;
+    case KEY_K:
+        tt_keep();
+        break;
+    case KEY_O: {
+        hit_t h = { .action = A_TT_ORIENT };
+        tt_click(&h);
+        break;
+    }
+    case KEY_C: {
+        hit_t h = { .action = A_TT_CLEAR };
+        tt_click(&h);
+        break;
+    }
+    }
+    G.dirty |= DIRTY_FULL;
+}
+
+/* pointer and touch on the test screen: buttons, or a dot where it landed */
+static void tt_input(const in_event_t *e, int sw, int sh)
+{
+    switch (e->type) {
+    case IE_MOVE:
+        G.mouse_x = CLAMP(G.mouse_x + e->dx, 0, sw - 1);
+        G.mouse_y = CLAMP(G.mouse_y + e->dy, 0, sh - 1);
+        G.mouse_seen = now_ms();
+        G.cursor_vis = 1;
+        cursor_dirty = 1;
+        G.tt_x = G.mouse_x;
+        G.tt_y = G.mouse_y;
+        G.tt_rawx = (int)((int64_t)G.mouse_x * 65535 / MAX(sw - 1, 1));
+        G.tt_rawy = (int)((int64_t)G.mouse_y * 65535 / MAX(sh - 1, 1));
+        G.tt_from_touch = 0;
+        if (G.tt_down)
+            tt_point();
+        break;
+    case IE_ABS: {
+        int ax = e->ax, ay = e->ay;
+        G.tt_rawx = ax;
+        G.tt_rawy = ay;
+        if (e->touch)
+            touch_transform(&ax, &ay);
+        G.mouse_x = (int)((int64_t)ax * (sw - 1) / 65535);
+        G.mouse_y = (int)((int64_t)ay * (sh - 1) / 65535);
+        G.tt_x = G.mouse_x;
+        G.tt_y = G.mouse_y;
+        G.tt_have = 1;
+        G.tt_from_touch = e->touch;
+        if (e->touch) {
+            G.touch_mode = 1;
+            G.cursor_vis = 0;
+            cursor_dirty = 1;
+        }
+        if (G.tt_down)
+            tt_point();
+        break;
+    }
+    case IE_BUTTON:
+        if (e->code != BTN_LEFT)
+            break;
+        if (e->value) {
+            const hit_t *h = ui_hit_test(G.mouse_x, G.mouse_y);
+            if (h && h->action >= A_TT_DEV && h->action <= A_TT_REVERT) {
+                hit_t c = *h;
+                tt_click(&c);
+                return;
+            }
+            G.tt_down = 1;
+            G.tt_have = 1;
+            G.tt_touches++;
+            tt_point();
+        } else {
+            G.tt_down = 0;
+        }
+        break;
+    default:
+        return;
+    }
+    G.dirty |= DIRTY_FULL;
+}
+
+/* every half second while the test is up: live counters, the trial's countdown */
+static void tt_periodic(int64_t now)
+{
+    static int64_t last;
+    if (!G.tt_full || now - last < 500)
+        return;
+    last = now;
+    if (G.tt_pending && now >= G.tt_pending)
+        tt_revert("No answer");
+    tt_refresh();
+}
+
 /* ---------------- console ---------------- */
 
 static void console_graphics(int on)
@@ -3953,6 +4260,12 @@ static int periodic(void)
     static int64_t last_bt_tick;
     input_tick();
     diag_check();
+    tt_periodic(now);
+    static int64_t last_touchdrv;
+    if (!G.tt_pending && now - last_touchdrv >= 3000) { /* kept drivers, also after a replug */
+        last_touchdrv = now;
+        touchdrv_tick();
+    }
     static int64_t last_aa_tick;
     if (now - last_aa_tick >= 1000) {
         last_aa_tick = now;
@@ -4204,6 +4517,45 @@ static int run_render_test(const char *prefix)
         rc = 1;
     printf("wrote %s\n", path);
     G.lists[V_SETTINGS].sel = G.lists[V_SETTINGS].top = 0;
+
+    /* the touch screen test (the host test gives it a fake USB touch controller: TM_SYSFS) */
+    {
+        surface_t *ts = gfx_surface();
+        int tw = ts ? ts->w : 1920, th = ts ? ts->h : 1080;
+        tt_open();
+        for (int i = 0; i < 14; i++) { /* a short stroke, as a finger would leave */
+            G.tt_x = tw * 62 / 100 + i * tw / 90;
+            G.tt_y = th * 45 / 100 + (i * i) * th / 700;
+            tt_point();
+        }
+        G.tt_have = 1;
+        G.tt_from_touch = 1;
+        G.tt_touches = 3;
+        G.tt_rawx = (int)((int64_t)G.tt_x * 65535 / tw);
+        G.tt_rawy = (int)((int64_t)G.tt_y * 65535 / th);
+        ui_render_touchtest();
+        snprintf(path, sizeof path, "%s-touch-test.ppm", prefix);
+        if (gfx_save_ppm(path) < 0)
+            rc = 1;
+        printf("wrote %s (%d USB HID interface(s), %d input device(s))\n", path, G.tt_ndev, G.tt_nin);
+        if (G.tt_ndev > 0) {
+            G.tt_chip = TD_MULTITOUCH;
+            tt_try(TD_MULTITOUCH);
+            printf("touch test: trying %s: %s, %s\n", touchdrv_choice_name(TD_MULTITOUCH), G.tt_msg,
+                   G.tt_pending ? "waiting for Keep" : "NO TRIAL");
+            if (!G.tt_pending)
+                rc = 1;
+            ui_render_touchtest();
+            snprintf(path, sizeof path, "%s-touch-test-trial.ppm", prefix);
+            if (gfx_save_ppm(path) < 0)
+                rc = 1;
+            printf("wrote %s\n", path);
+        }
+        tt_close();
+        printf("touch test: %s after Back (%s)\n", G.tt_full ? "STILL OPEN" : "closed", G.tt_msg);
+        if (G.tt_full)
+            rc = 1;
+    }
     G.view = V_LIBRARY;
     G.dialog = DLG_SHUTDOWN;
     ui_render(1);
@@ -4365,6 +4717,7 @@ static void usage(void)
            "  --video-test F...   decode the pictures of video files and report\n"
            "  --eq-test           measure the equalizer's frequency response and exit\n"
            "  --game-test ROM N [PPM]  run a Game Boy ROM for N frames without a screen\n"
+           "  --touch-driver-test DIR  switch touch drivers in the fake sysfs of TM_SYSFS\n"
            "  --version\n",
            TM_VERSION);
 }
@@ -4404,6 +4757,9 @@ int main(int argc, char **argv)
             break;
         } else if (!strcmp(argv[i], "--eq-test")) {
             return eq_selftest();
+        } else if (!strcmp(argv[i], "--touch-driver-test") && i + 1 < argc) {
+            touchdrv_init(argv[i + 1]);
+            return touchdrv_selftest();
         } else if (!strcmp(argv[i], "--game-test") && i + 2 < argc) {
             return game_selftest(argv[i + 1], atoi(argv[i + 2]), i + 3 < argc ? argv[i + 3] : NULL);
         } else if (!strcmp(argv[i], "--version")) {
@@ -4443,6 +4799,8 @@ int main(int argc, char **argv)
     read_board();
     vpos_load(G.vpos_file);
     games_init(G.data_ok ? G.data_dir : NULL);
+    touchdrv_init(G.data_ok ? G.data_dir : NULL);
+    touchdrv_tick(); /* kept driver choices, before the first touch */
     if (G.data_ok) {
         char *td = xasprintf("%s/thumbs", G.data_dir);
         lib_set_thumb_dir(td);
@@ -4519,7 +4877,9 @@ int main(int argc, char **argv)
         if (!G.vp.active && !G.aa_full && gfx_vlayer_active())
             G.dirty |= DIRTY_FULL; /* back from a video */
         if (G.dirty && gfx_ready()) {
-            if (G.game_full)
+            if (G.tt_full)
+                ui_render_touchtest();
+            else if (G.game_full)
                 ui_render_game(G.dirty);
             else if (G.aa_full)
                 ui_render_aa(G.dirty);

@@ -718,6 +718,9 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
         row_text(s, x, y, w, h, "Touch orientation", NULL,
                  touch_orient_names[CLAMP(G.set.touch_orient, 0, 7)], 0, sel, C_TEXT);
         break;
+    case SET_TOUCH_TEST:
+        row_text(s, x, y, w, h, "Touch screen test", NULL, "drivers and live touches", 0, sel, C_TEXT);
+        break;
     case SET_V_RESUME: {
         static const char *const n[3] = { "ask", "continue", "start over" };
         row_text(s, x, y, w, h, "Videos: resume where you stopped", NULL, n[CLAMP(G.set.v_resume, 0, 2)], 0, sel,
@@ -3383,4 +3386,206 @@ void ui_render_game(int dirty)
         blit_game(s, G.game_px, k, dx, dy);
         gfx_present(dx, dy, gw, gh);
     }
+}
+
+/* ---------------- touch screen test (Settings) ---------------- */
+
+static void tt_pill(surface_t *s, int x, int y, int w, int h, const char *label, int action, int arg, int on,
+                    int focus)
+{
+    if (focus)
+        draw_rrect(s, x - S(3), y - S(3), w + S(6), h + S(6), (h + S(6)) / 2, C_TEXT);
+    draw_rrect(s, x, y, w, h, h / 2, on ? C_ACCENT : C_PANEL2);
+    text_center(s, 1, 14, x + w / 2, y + (h - text_h(1, 14)) / 2, on ? C_DARK : C_TEXT, label, w - S(14));
+    hit_add(x, y, w, h, action, arg, HIT_CONTENT);
+}
+
+static int tt_pill_w(const char *label)
+{
+    return text_w(1, 14, label) + S(30);
+}
+
+/* the driver choice a controller is on now (the trial one while it runs) */
+static int tt_current(int i)
+{
+    const tdev_t *d = &G.tt_dev[i];
+    if (G.tt_pending && d->vid == G.tt_pdev.vid && d->pid == G.tt_pdev.pid)
+        return G.tt_pchoice;
+    int c = touchdrv_choice_of_driver(d->driver);
+    if (c == TD_MULTITOUCH && (d->saved == TD_MT_WIN8 || d->saved == TD_MT_EGALAX))
+        c = d->saved;
+    return c;
+}
+
+void ui_render_touchtest(void)
+{
+    surface_t *s = gfx_surface();
+    if (!s)
+        return;
+    frame_begin(s);
+    gfx_unclip(s);
+    leave_video_planes();
+    hits_clear(HIT_CONTENT);
+    hits_clear(HIT_BAR);
+    hits_clear(HIT_DIALOG);
+    draw_rect(s, 0, 0, W, H, C_BG);
+    int64_t now = now_ms();
+    char b[320];
+
+    /* header */
+    int mx = S(32);
+    text(s, 1, 28, mx, S(22), C_TEXT, "Touch screen test", 0);
+    text(s, 0, 15, mx, S(22) + text_h(1, 28) + S(2), C_DIM,
+         "Touch anywhere: dots show where BSPlayer sees your finger. A keyboard or mouse works here too.", W - S(220));
+    int bw = tt_pill_w("\xE2\x80\xB9  Back");
+    tt_pill(s, W - mx - bw, S(26), bw, S(40), "\xE2\x80\xB9  Back", A_TT_BACK, 0, 0, 0);
+
+    int top = S(100), bottom = H - S(100);
+    int lw = MIN(W * 52 / 100, S(900));
+    int x0 = mx, x1 = x0 + lw + S(24), rw = W - mx - x1;
+
+    /* left: USB touch controllers and their drivers */
+    int y = top;
+    text(s, 1, 17, x0, y, C_TEXT, "USB touch controllers", lw);
+    y += text_h(1, 17) + S(8);
+    if (!G.tt_ndev) {
+        y += text_wrap(s, 0, 15, x0, y, C_DIM,
+                       "No USB HID device found. The touch of an HDMI screen needs its own USB cable: from the "
+                       "screen's Touch port (not its power-only port) to a USB port of the board. Plug it in and "
+                       "wait a few seconds.",
+                       lw, 4, 0) + S(12);
+    }
+    for (int i = 0; i < G.tt_ndev; i++) {
+        const tdev_t *d = &G.tt_dev[i];
+        int sel = i == G.tt_sel;
+        int ch = S(62);
+        if (y + ch > bottom - S(140))
+            break;
+        draw_rrect(s, x0, y, lw, ch, S(12), sel ? C_ROW_SEL : C_PANEL);
+        if (sel)
+            draw_rrect(s, x0 + S(6), y + S(12), S(4), ch - S(24), S(2), C_ACCENT);
+        hit_add(x0, y, lw, ch, A_TT_DEV, i, HIT_CONTENT);
+        int tx = x0 + S(20);
+        int bx = x0 + lw - S(14);
+        if (d->digitizer) {
+            int w2 = text_w(1, 12, "TOUCH") + S(16);
+            bx -= w2;
+            draw_rrect(s, bx, y + S(12), w2, S(22), S(11), C_ACCENT);
+            text_center(s, 1, 12, bx + w2 / 2, y + S(12) + (S(22) - text_h(1, 12)) / 2, C_DARK, "TOUCH", 0);
+            bx -= S(8);
+        }
+        snprintf(b, sizeof b, "%s  %04x:%04x", d->name, d->vid, d->pid);
+        text(s, 1, 16, tx, y + S(10), C_TEXT, b, bx - tx);
+        long ev = 0;
+        for (int k = 0; k < G.tt_nin; k++) {
+            char nb[20];
+            snprintf(nb, sizeof nb, " %s ", G.tt_in[k].node);
+            char evs[64];
+            snprintf(evs, sizeof evs, " %s ", d->events);
+            if (strstr(evs, nb))
+                ev += G.tt_in[k].nev;
+        }
+        snprintf(b, sizeof b, "driver: %s%s \xC2\xB7 %s \xC2\xB7 %ld events%s", d->driver,
+                 !strcmp(d->driver, "none") ? " (nothing claimed it)" : "", d->events[0] ? d->events : "no input node",
+                 ev, d->saved != TD_AUTO ? " \xC2\xB7 kept choice" : "");
+        text(s, 0, 14, tx, y + S(36), !strcmp(d->driver, "none") ? C_DANGER : C_DIM, b, lw - S(34));
+        y += ch + S(8);
+        if (!sel)
+            continue;
+        /* the drivers to try */
+        int cur = tt_current(i);
+        int cx = x0, cy = y + S(4), chh = S(36);
+        for (int c = 0; c < TD_COUNT; c++) {
+            const char *nm = touchdrv_choice_name(c);
+            int w2 = tt_pill_w(nm);
+            if (cx + w2 > x0 + lw) {
+                cx = x0;
+                cy += chh + S(10);
+            }
+            tt_pill(s, cx, cy, w2, chh, nm, A_TT_CHIP, c, c == cur, c == G.tt_chip);
+            cx += w2 + S(10);
+        }
+        y = cy + chh + S(10);
+        snprintf(b, sizeof b, "%s: %s. Enter or a tap tries it.", touchdrv_choice_name(G.tt_chip),
+                 touchdrv_choice_help(G.tt_chip));
+        text(s, 0, 14, x0, y, C_FAINT, b, lw);
+        y += text_h(0, 14) + S(16);
+    }
+
+    /* left, below: every input device and what it sends */
+    y += S(6);
+    if (y < bottom - S(60)) {
+        text(s, 1, 17, x0, y, C_TEXT, "Input devices", lw);
+        y += text_h(1, 17) + S(6);
+        int rh = S(44);
+        for (int k = 0; k < G.tt_nin && y + rh <= bottom; k++) {
+            const in_devinfo_t *v = &G.tt_in[k];
+            int live = v->last_ms && now - v->last_ms < 1200;
+            draw_circle(s, (float)(x0 + S(7)), (float)(y + S(11)), (float)S(5),
+                        live ? C_ACCENT : v->nev ? C_DIM : C_LINE);
+            snprintf(b, sizeof b, "%s  %s  %04x:%04x", v->node, v->label, v->vid, v->pid);
+            text(s, 1, 14, x0 + S(20), y + S(2), C_TEXT, b, lw - S(20));
+            char en[48], last[120] = "nothing received yet";
+            if (v->last_ms)
+                snprintf(last, sizeof last, "last %s %d, %.0f s ago",
+                         input_event_name(v->last_type, v->last_code, en, sizeof en), v->last_value,
+                         (now - v->last_ms) / 1000.0);
+            snprintf(b, sizeof b, "%s \xC2\xB7 %ld events \xC2\xB7 %s", v->kind, v->nev, last);
+            text(s, 0, 13, x0 + S(20), y + S(22), v->used_touch ? C_ACCENT : C_DIM, b, lw - S(20));
+            y += rh;
+        }
+    }
+
+    /* right: the touch area */
+    draw_rrect(s, x1, top, rw, bottom - top, S(16), C_PANEL);
+    int ry = top + S(18);
+    if (G.tt_have) {
+        snprintf(b, sizeof b, "x %d, y %d", G.tt_x, G.tt_y);
+        text(s, 1, 22, x1 + S(20), ry, C_TEXT, b, rw - S(40));
+        ry += text_h(1, 22) + S(4);
+        snprintf(b, sizeof b, "%s %d, %d of 65535 \xC2\xB7 %ld touches", G.tt_from_touch ? "touch" : "pointer",
+                 G.tt_rawx, G.tt_rawy, G.tt_touches);
+        text(s, 0, 14, x1 + S(20), ry, C_DIM, b, rw - S(40));
+    } else {
+        text_wrap(s, 0, 16, x1 + rw / 2, top + (bottom - top) / 2 - S(30), C_DIM,
+                  "Touch the screen. If no dot appears and no device above counts events, the touch does not reach "
+                  "Linux: try another driver on the left.",
+                  rw - S(60), 4, 1);
+    }
+    char ob[80];
+    snprintf(ob, sizeof ob, "Orientation: %s", touch_orient_names[CLAMP(G.set.touch_orient, 0, 7)]);
+    int ow = tt_pill_w(ob), cw = tt_pill_w("Clear");
+    tt_pill(s, x1 + S(20), bottom - S(56), ow, S(38), ob, A_TT_ORIENT, 0, 0, 0);
+    tt_pill(s, x1 + S(32) + ow, bottom - S(56), cw, S(38), "Clear", A_TT_CLEAR, 0, 0, 0);
+
+    /* bottom: the trial, the last result, the keys */
+    int by = bottom + S(20);
+    if (G.tt_pending) {
+        int left = (int)((G.tt_pending - now + 999) / 1000);
+        snprintf(b, sizeof b, "Trying %s. Keep it? It goes back by itself in %d s.", touchdrv_choice_name(G.tt_pchoice),
+                 MAX(left, 0));
+        int kw = tt_pill_w("Keep this driver"), gw = tt_pill_w("Go back");
+        tt_pill(s, W - mx - kw - gw - S(12), by, kw, S(44), "Keep this driver", A_TT_KEEP, 0, 1, 0);
+        tt_pill(s, W - mx - gw, by, gw, S(44), "Go back", A_TT_REVERT, 0, 0, 0);
+        text(s, 1, 17, mx, by + (S(44) - text_h(1, 17)) / 2, C_TEXT, b, W - 2 * mx - kw - gw - S(40));
+    } else {
+        if (G.tt_msg[0])
+            text(s, 1, 15, mx, by, G.tt_msg_bad ? C_DANGER : C_TEXT, G.tt_msg, W - 2 * mx);
+        text(s, 0, 14, mx, by + S(28), C_FAINT,
+             "\xE2\x86\x91\xE2\x86\x93 controller \xC2\xB7 \xE2\x86\x90\xE2\x86\x92 driver \xC2\xB7 Enter try "
+             "\xC2\xB7 O orientation \xC2\xB7 C clear \xC2\xB7 Esc back",
+             W - 2 * mx);
+    }
+
+    /* the touches: a trail, the newest larger, and lines through the last one */
+    for (int i = 0; i < G.tt_npts; i++) {
+        int k = (G.tt_head - G.tt_npts + i + 128) % 128;
+        int newest = i == G.tt_npts - 1;
+        draw_circle(s, (float)G.tt_px[k], (float)G.tt_py[k], (float)(newest ? S(10) : S(5)), C_ACCENT);
+    }
+    if (G.tt_have) {
+        draw_rect(s, 0, G.tt_y, W, MAX(1, S(1)), C_ACCENT);
+        draw_rect(s, G.tt_x, 0, MAX(1, S(1)), H, C_ACCENT);
+    }
+    gfx_present(0, 0, W, H);
 }

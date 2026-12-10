@@ -3,6 +3,20 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.9.1 - 2026-12-10
+
+**Touch screen test, for HDMI touch screens whose touch does nothing.**
+
+- *Settings → Touch screen test* lists the USB touch controllers with the
+  kernel driver each one has, every input device with a live event counter
+  and its latest event, and draws where BSPlayer sees your touches.
+- Try another driver for a controller without restarting: Multitouch
+  (standard, Windows 8 or eGalax settings), Generic HID, or eGalax USB
+  (usbtouchscreen). A tried driver goes back by itself after 15 seconds
+  unless you keep it; a kept driver is set again at every start and replug.
+- Touch controllers that report contact as a finger or pen tool, without a
+  touch button, now work as touch screens.
+
 ## 1.9.0 - 2026-12-10
 
 **Home dashboard and Retro Games.**

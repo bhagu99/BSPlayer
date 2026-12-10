@@ -9,6 +9,7 @@
 #     --video-test: decodes every video picture, converts it, checks seeking and subtitles
 #     --eq-test: measures the equalizer's response at every band
 #     --game-test: runs generated Game Boy and Game Boy Color ROMs (tests/make-gb-rom.py)
+#     --touch-driver-test: switches the driver of a fake USB touch controller (fake sysfs)
 #  4. --render-test: renders every UI view off-screen at 1920x1080 and 1280x720,
 #     including Android Auto with a fake phone (tests/fake-bsp-aa.py streams
 #     H.264; the picture must show and touch/keys must reach the "phone")
@@ -110,6 +111,44 @@ if grep -q -e 'sound silent' -e 'with 1 colours' -e 'stopped' "$OUT/game-test.tx
 	exit 1
 fi
 
+echo "==> touch driver test"
+# a fake sysfs: an eGalax USB touch controller on hid-generic, and a keyboard
+FS="$OUT/sysfs"
+U="$FS/sys/bus/usb"
+mkdir -p "$U/drivers/usbhid" "$U/drivers/usbtouchscreen" "$FS/sys/bus/hid/drivers/hid-generic" \
+	"$FS/sys/bus/hid/drivers/hid-multitouch" "$FS/sys/module/hid/parameters"
+fake_usb() { # fake_usb PORT VID PID MANUFACTURER PRODUCT HIDNAME DESCRIPTOR-BYTES EVENT
+	local dev="$U/devices/$1" ifc="$U/devices/$1:1.0" hid="$U/devices/$1:1.0/$6"
+	mkdir -p "$dev" "$hid/input/input${8#event}/$8"
+	printf '%s\n' "$2" > "$dev/idVendor"
+	printf '%s\n' "$3" > "$dev/idProduct"
+	printf '%s\n' "$4" > "$dev/manufacturer"
+	printf '%s\n' "$5" > "$dev/product"
+	printf '03\n' > "$ifc/bInterfaceClass"
+	ln -s ../../../../bus/usb/drivers/usbhid "$ifc/driver"
+	ln -s ../../../../../bus/hid/drivers/hid-generic "$hid/driver"
+	printf "$7" > "$hid/report_descriptor"
+}
+fake_usb 1-1.3 0eef 0005 "eGalax Inc." "eGalaxTouch EXC3000" 0003:0EEF:0005.0001 '\x05\x0d\x09\x04\xa1\x01' event3
+fake_usb 1-1.2 046d c31c "Logitech" "USB Keyboard" 0003:046D:C31C.0002 '\x05\x01\x09\x06\xa1\x01' event2
+mkdir -p "$OUT/touchdata"
+TM_SYSFS="$FS" "$PLAYER" --touch-driver-test "$OUT/touchdata" | tee "$OUT/touch-driver-test.txt"
+for want in "eGalax Inc. eGalaxTouch EXC3000\" driver hid-generic, touch controller" \
+	"write /sys/bus/hid/drivers/hid-generic/unbind 0003:0EEF:0005.0001" \
+	"write /sys/bus/hid/drivers_probe 0003:0EEF:0005.0001" \
+	"write /sys/bus/hid/drivers/hid-multitouch/new_id 3 eef 5 1" \
+	"write /sys/module/hid/parameters/ignore_special_drivers 1" \
+	"write /sys/bus/hid/drivers/hid-generic/bind 0003:0EEF:0005.0001" \
+	"write /sys/bus/usb/drivers/usbhid/unbind 1-1.3:1.0" \
+	"write /sys/bus/usb/drivers/usbtouchscreen/new_id 0eef 0005" \
+	"0eef:0005 4"; do
+	grep -qF "$want" "$OUT/touch-driver-test.txt" || { echo "touch driver test: missing \"$want\""; exit 1; }
+done
+if grep -q "FAILED" "$OUT/touch-driver-test.txt"; then
+	echo "touch driver test: a step failed"
+	exit 1
+fi
+
 echo "==> decode test"
 mapfile -d '' FILES < <(find "$MUSIC" -type f \( -name '*.mp3' -o -name '*.flac' -o -name '*.ogg' -o -name '*.m4a' -o -name '*.wav' -o -name '*.opus' \) -print0 | sort -z)
 "$PLAYER" --decode-test "${FILES[@]}" | tee "$OUT/decode-test.txt"
@@ -125,7 +164,7 @@ echo "==> render test"
 chmod +x "$ROOT/tests/fake-bsp-aa.py"
 for size in 1920x1080 1280x720; do
 	rm -f "$OUT/aa-commands-$size.txt"
-	TM_AAHELPER="$ROOT/tests/fake-bsp-aa.py" FAKE_AA_H264="$OUT/android-auto.h264" \
+	TM_AAHELPER="$ROOT/tests/fake-bsp-aa.py" FAKE_AA_H264="$OUT/android-auto.h264" TM_SYSFS="$FS" \
 		FAKE_AA_LOG="$OUT/aa-commands-$size.txt" \
 		"$PLAYER" --data "$OUT/data" --media "$MUSIC" --render-test "$OUT/screens/$size" --size "$size" \
 		2> "$OUT/render-$size.log"

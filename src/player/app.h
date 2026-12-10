@@ -10,9 +10,11 @@
 #include "font.h"
 #include "games.h"
 #include "gfx.h"
+#include "input.h"
 #include "library.h"
 #include "settings.h"
 #include "theme.h"
+#include "touchdrv.h"
 #include "yt.h"
 
 /* Name shown on screen and in --help (binary and data paths keep "tinymusic"). */
@@ -56,6 +58,8 @@ enum {
     A_AA_OPEN,
     /* Home and Retro Games */
     A_HOME_TILE, A_G_CHIP, A_G_SYNC, A_G_MENU, A_G_PAD, A_G_OPEN_MENU,
+    /* touch screen test (handled by tt_click, not mouse_down) */
+    A_TT_DEV, A_TT_CHIP, A_TT_BACK, A_TT_ORIENT, A_TT_CLEAR, A_TT_KEEP, A_TT_REVERT,
 };
 enum { HIT_CONTENT, HIT_BAR, HIT_DIALOG };
 
@@ -81,7 +85,7 @@ typedef struct {
 enum { DIRTY_BAR = 1, DIRTY_FULL = 2, DIRTY_VIDEO = 4 /* a new picture */ };
 
 /* settings list layout: outputs first, then these */
-enum { SET_ARROWS, SET_TOUCH, SET_V_RESUME, SET_V_NEXT, SET_V_SUBS, SET_V_FIT, SET_V_HW, SET_V_DELAY, SET_YT_QUALITY,
+enum { SET_ARROWS, SET_TOUCH, SET_TOUCH_TEST, SET_V_RESUME, SET_V_NEXT, SET_V_SUBS, SET_V_FIT, SET_V_HW, SET_V_DELAY, SET_YT_QUALITY,
        SET_YT_UPDATE, SET_RESCAN, SET_DIAG, SET_REBOOT, SET_SHUTDOWN, SET_FIXED_COUNT };
 
 #define SUBCH_MAX 12
@@ -253,6 +257,20 @@ typedef struct {
     unsigned games_gen_seen, gsync_gen_seen;
     int game_cols, game_row_h; /* grid geometry from the last render */
     int game_full;       /* the game screen is up */
+    /* touch screen test (Settings): USB touch controllers, their drivers, live touches */
+    int tt_full;
+    tdev_t tt_dev[TD_MAX];
+    int tt_ndev, tt_sel, tt_chip;
+    in_devinfo_t tt_in[24];
+    int tt_nin;
+    int tt_px[128], tt_py[128], tt_npts, tt_head; /* trail of touches, screen pixels */
+    int tt_x, tt_y, tt_rawx, tt_rawy, tt_have, tt_down, tt_from_touch;
+    long tt_touches;
+    char tt_msg[220];
+    int tt_msg_bad;
+    int64_t tt_pending; /* a driver on trial: reverted at this time unless kept; 0: none */
+    tdev_t tt_pdev;
+    int tt_pchoice, tt_prev;
     int game_menu, game_menu_sel; /* its menu (Esc) */
     unsigned game_keys;  /* buttons held on keyboards and game pads (GB_*) */
     unsigned game_touch; /* button held on the touch screen */
@@ -276,6 +294,7 @@ void ui_render(int full);
 void ui_render_video(int dirty); /* fullscreen video screen */
 void ui_render_aa(int dirty);    /* fullscreen Android Auto */
 void ui_render_game(int dirty);  /* fullscreen retro game */
+void ui_render_touchtest(void); /* Settings > Touch screen test */
 int ui_bar_top(void);
 int ui_row_h(void); /* list row height in pixels */
 int osk_visible(void); /* main.c: the on-screen keyboard is up */

@@ -10,9 +10,10 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
+#include <stdlib.h>
 #include <unistd.h>
 
-#define MAX_DEV 16
+#define MAX_DEV 24
 #define NBITS(x) ((((x) - 1) / (8 * sizeof(long))) + 1)
 #define TEST_BIT(bit, arr) ((arr[(bit) / (8 * sizeof(long))] >> ((bit) % (8 * sizeof(long)))) & 1)
 
@@ -38,6 +39,12 @@ typedef struct {
     struct input_absinfo pax[4]; /* ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y */
     int has_pax[4];
     unsigned stick_dir, hat_dir, dir; /* PD_* bits */
+    /* touch test (Settings): every device, used or not, with its latest event */
+    int ignored; /* open only for the touch test: events are counted, not used */
+    int tool_btn; /* contact reported as BTN_TOOL_FINGER / BTN_TOOL_PEN (no BTN_TOUCH) */
+    unsigned short vid, pid;
+    int last_type, last_code, last_value;
+    int64_t last_ms;
 } dev_t_;
 
 enum { PD_LEFT = 1, PD_RIGHT = 2, PD_UP = 4, PD_DOWN = 8 };
@@ -49,6 +56,7 @@ static int ino_fd = -1;
 static int input_wd = -1; /* watch on /dev/input (it may appear later) */
 static int grab_mode;
 static int64_t rescan_at;
+static int monitor; /* touch test: keep unused devices open too */
 
 static void dev_open(const char *name)
 {
@@ -79,36 +87,55 @@ static void dev_open(const char *name)
     int has_st = TEST_BIT(ABS_X, abs) && TEST_BIT(ABS_Y, abs);
     int has_mt = TEST_BIT(ABS_MT_POSITION_X, abs) && TEST_BIT(ABS_MT_POSITION_Y, abs);
     int has_btn = TEST_BIT(BTN_TOUCH, keys) || TEST_BIT(BTN_LEFT, keys);
-    int pointer_abs = TEST_BIT(EV_ABS, ev) && (has_st || has_mt) && (has_btn || has_mt);
+    /* some controllers report contact only as a tool (finger / pen) */
+    int has_tool = TEST_BIT(BTN_TOOL_FINGER, keys) || TEST_BIT(BTN_TOOL_PEN, keys);
+    int pointer_abs = TEST_BIT(EV_ABS, ev) && (has_st || has_mt) && (has_btn || has_tool || has_mt);
     /* game pads and joysticks (USB, or Bluetooth through the HID drivers) */
     int pad = !pointer_abs && (TEST_BIT(BTN_GAMEPAD, keys) || TEST_BIT(BTN_JOYSTICK, keys) ||
                                TEST_BIT(BTN_TRIGGER, keys) || TEST_BIT(BTN_START, keys));
     char dname[128] = "?";
     ioctl(fd, EVIOCGNAME(sizeof dname), dname);
+    struct input_id id;
+    memset(&id, 0, sizeof id);
+    ioctl(fd, EVIOCGID, &id);
     if (!has_key && !has_rel && !pointer_abs) {
         static char logged[MAX_DEV][32]; /* the rescan reopens these: log each once */
         static int nlogged;
+        int seen = 0;
         for (int i = 0; i < nlogged; i++)
-            if (!strcmp(logged[i], name)) {
-                close(fd);
-                return;
-            }
-        if (nlogged < MAX_DEV)
-            str_copy(logged[nlogged++], sizeof logged[0], name);
-        LOG("input: %s '%s' ignored (abs=%d st=%d mt=%d btn=%d)", path, dname, TEST_BIT(EV_ABS, ev), has_st,
-            has_mt, has_btn);
-        close(fd);
+            seen |= !strcmp(logged[i], name);
+        if (!seen) {
+            if (nlogged < MAX_DEV)
+                str_copy(logged[nlogged++], sizeof logged[0], name);
+            LOG("input: %s '%s' %04x:%04x ignored (abs=%d st=%d mt=%d btn=%d)", path, dname, id.vendor, id.product,
+                (int)TEST_BIT(EV_ABS, ev), has_st, has_mt, has_btn);
+        }
+        if (!monitor) {
+            close(fd);
+            return;
+        }
+        dev_t_ *d = &devs[ndev++]; /* the touch test shows whether it sends anything */
+        memset(d, 0, sizeof *d);
+        d->fd = fd;
+        d->ignored = 1;
+        d->vid = id.vendor;
+        d->pid = id.product;
+        str_copy(d->name, sizeof d->name, name);
+        str_copy(d->label, sizeof d->label, dname);
         return;
     }
     dev_t_ *d = &devs[ndev++];
     memset(d, 0, sizeof *d);
     d->fd = fd;
+    d->vid = id.vendor;
+    d->pid = id.product;
     str_copy(d->name, sizeof d->name, name);
     if (pointer_abs) {
         d->is_abs = 1;
         d->mt = !has_st;
-        d->has_btn = has_btn;
-        d->touch = TEST_BIT(BTN_TOUCH, keys) || has_mt;
+        d->has_btn = has_btn || has_tool;
+        d->tool_btn = !has_btn && has_tool;
+        d->touch = TEST_BIT(BTN_TOUCH, keys) || has_mt || TEST_BIT(BTN_TOOL_FINGER, keys);
         d->mt_pending = -1;
         ioctl(fd, EVIOCGABS(d->mt ? ABS_MT_POSITION_X : ABS_X), &d->ax);
         ioctl(fd, EVIOCGABS(d->mt ? ABS_MT_POSITION_Y : ABS_Y), &d->ay);
@@ -122,9 +149,6 @@ static void dev_open(const char *name)
     if (grab_mode && has_key)
         ioctl(fd, EVIOCGRAB, 1);
     str_copy(d->label, sizeof d->label, dname);
-    struct input_id id;
-    memset(&id, 0, sizeof id);
-    ioctl(fd, EVIOCGID, &id);
     LOG("input: %s '%s' %04x:%04x%s st=%d mt=%d btn=%d x %d..%d y %d..%d", path, dname, id.vendor, id.product,
         d->touch ? " (touch screen)" : d->is_abs ? " (absolute pointer)" : d->pad ? " (game pad)" : "", has_st, has_mt,
         has_btn,
@@ -193,7 +217,7 @@ int input_describe(char *buf, size_t n)
     buf[0] = 0;
     for (int i = 0; i < ndev; i++) {
         dev_t_ *d = &devs[i];
-        if (!d->is_abs)
+        if (!d->is_abs || d->ignored)
             continue;
         if (d->touch)
             touch++;
@@ -219,6 +243,80 @@ int input_describe(char *buf, size_t n)
         }
     }
     return touch + abs_ptr;
+}
+
+void input_set_monitor(int on)
+{
+    monitor = on;
+    if (on) {
+        scan_dir();
+        return;
+    }
+    for (int i = ndev - 1; i >= 0; i--)
+        if (devs[i].ignored) {
+            close(devs[i].fd);
+            devs[i] = devs[--ndev];
+        }
+}
+
+int input_list(in_devinfo_t *out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < ndev && n < max; i++) {
+        const dev_t_ *d = &devs[i];
+        in_devinfo_t *o = &out[n++];
+        memset(o, 0, sizeof *o);
+        str_copy(o->node, sizeof o->node, d->name);
+        str_copy(o->label, sizeof o->label, d->label);
+        o->vid = d->vid;
+        o->pid = d->pid;
+        o->kind = d->ignored ? "not used (no position or keys)"
+                  : d->touch ? "touch screen"
+                  : d->is_abs ? "absolute pointer"
+                  : d->pad    ? "game pad"
+                  : "keyboard / mouse";
+        o->used_touch = d->is_abs && !d->ignored;
+        o->nev = d->nev;
+        o->taps = d->taps;
+        o->last_type = d->last_type;
+        o->last_code = d->last_code;
+        o->last_value = d->last_value;
+        o->last_ms = d->last_ms;
+    }
+    /* by node number: event2 before event10 */
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && atoi(out[j].node + 5) < atoi(out[j - 1].node + 5); j--) {
+            in_devinfo_t t = out[j];
+            out[j] = out[j - 1];
+            out[j - 1] = t;
+        }
+    return n;
+}
+
+const char *input_event_name(int type, int code, char *buf, size_t n)
+{
+    static const struct {
+        int type, code;
+        const char *name;
+    } names[] = {
+        { EV_KEY, BTN_TOUCH, "BTN_TOUCH" },     { EV_KEY, BTN_LEFT, "BTN_LEFT" },
+        { EV_KEY, BTN_RIGHT, "BTN_RIGHT" },     { EV_KEY, BTN_TOOL_FINGER, "BTN_TOOL_FINGER" },
+        { EV_KEY, BTN_TOOL_PEN, "BTN_TOOL_PEN" }, { EV_KEY, BTN_STYLUS, "BTN_STYLUS" },
+        { EV_ABS, ABS_X, "ABS_X" },             { EV_ABS, ABS_Y, "ABS_Y" },
+        { EV_ABS, ABS_PRESSURE, "ABS_PRESSURE" }, { EV_ABS, ABS_MT_SLOT, "ABS_MT_SLOT" },
+        { EV_ABS, ABS_MT_POSITION_X, "ABS_MT_POSITION_X" }, { EV_ABS, ABS_MT_POSITION_Y, "ABS_MT_POSITION_Y" },
+        { EV_ABS, ABS_MT_TRACKING_ID, "ABS_MT_TRACKING_ID" }, { EV_REL, REL_X, "REL_X" },
+        { EV_REL, REL_Y, "REL_Y" },             { EV_REL, REL_WHEEL, "REL_WHEEL" },
+        { EV_MSC, MSC_SCAN, "MSC_SCAN" },
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (names[i].type == type && names[i].code == code)
+            return names[i].name;
+    if (type == EV_KEY)
+        snprintf(buf, n, "key %d", code);
+    else
+        snprintf(buf, n, "type %d code %d", type, code);
+    return buf;
 }
 
 int input_pollfds(struct pollfd *pfd, int max)
@@ -297,15 +395,24 @@ static void read_dev(int i, input_cb cb, void *ud)
         for (int k = 0; k < n; k++) {
             struct input_event *e = &ev[k];
             d->nev++;
+            if (e->type != EV_SYN) {
+                d->last_type = e->type;
+                d->last_code = e->code;
+                d->last_value = e->value;
+                d->last_ms = now_ms();
+            }
+            if (d->ignored)
+                continue;
             if (d->is_abs && d->nev <= 60) /* first touches, verbatim, for the report */
                 LOG("input: %s ev %ld: type %d code %d value %d", d->name, d->nev, e->type, e->code, e->value);
             in_event_t o;
             memset(&o, 0, sizeof o);
             if (e->type == EV_KEY) {
+                int tool = d->tool_btn && (e->code == BTN_TOOL_FINGER || e->code == BTN_TOOL_PEN);
                 if (e->code == BTN_LEFT || e->code == BTN_RIGHT || e->code == BTN_MIDDLE ||
-                    e->code == BTN_TOUCH) {
+                    e->code == BTN_TOUCH || tool) {
                     o.type = IE_BUTTON;
-                    o.code = e->code == BTN_TOUCH ? BTN_LEFT : e->code;
+                    o.code = e->code == BTN_TOUCH || tool ? BTN_LEFT : e->code;
                     o.value = e->value ? 1 : 0;
                     o.touch = d->touch;
                     if (d->nbtn < 4) { /* delivered with the frame, see SYN_REPORT */

@@ -30,4 +30,20 @@ void input_tick(void);
 /* describes the detected touch screens (for the Settings screen); returns how many */
 int input_describe(char *buf, size_t n);
 
+/* touch test: every input device with its event count and latest event */
+typedef struct {
+    char node[16];  /* event3 */
+    char label[64]; /* name the driver gives it */
+    unsigned vid, pid;
+    const char *kind;
+    int used_touch; /* the player reads it as a touch screen / absolute pointer */
+    long nev, taps;
+    int last_type, last_code, last_value;
+    long long last_ms; /* now_ms() of the latest event, 0: none yet */
+} in_devinfo_t;
+/* on = 1: also open devices the player does not use, to count their events */
+void input_set_monitor(int on);
+int input_list(in_devinfo_t *out, int max);
+const char *input_event_name(int type, int code, char *buf, size_t n);
+
 #endif

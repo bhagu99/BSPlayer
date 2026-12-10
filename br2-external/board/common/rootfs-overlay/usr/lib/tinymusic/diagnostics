@@ -66,6 +66,20 @@ hexdump_() { # FILE: hex bytes, 16 per line
 		[ -f "$u/idVendor" ] || continue
 		echo "usb ${u##*/}: $(cat "$u/idVendor"):$(cat "$u/idProduct") $(cat "$u/manufacturer" 2>/dev/null) $(cat "$u/product" 2>/dev/null)"
 	done
+	# which driver has each USB HID interface / HID device (Settings > Touch screen test switches them)
+	for i in /sys/bus/usb/devices/*:*; do
+		[ -f "$i/bInterfaceClass" ] || continue
+		c=$(cat "$i/bInterfaceClass")
+		d=$(readlink "$i/driver" 2>/dev/null)
+		[ "$c" = 03 ] || [ "${d##*/}" = usbtouchscreen ] || continue
+		echo "interface ${i##*/}: driver ${d##*/}"
+		for h in "$i"/0003:*; do
+			[ -d "$h" ] || continue
+			hd=$(readlink "$h/driver" 2>/dev/null)
+			echo "  hid ${h##*/}: driver ${hd##*/}"
+		done
+	done
+	show /data/tinymusic/touch-drivers.txt
 
 	echo; echo "=================== HID devices (raw, 10 s while touching) ==================="
 	for h in /sys/class/hidraw/hidraw*; do
