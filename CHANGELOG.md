@@ -28,6 +28,12 @@ workflow adds the download list and flashing steps.
 - The number keys follow the new menu order: 1 Home, 2 Now Playing, 3 Library,
   4 Videos, 5 Retro Games, 6 YouTube, 7 YouTube Music, 8 Android Auto,
   9 Folders, 0 Settings.
+- **Videos:** the controls have a volume slider (drag it or tap it; the
+  speaker mutes), next to the level.
+- **Settings** scrolls as one page: the system information now follows the
+  last setting instead of taking a third of the screen, so far more settings
+  fit. The mouse wheel scrolls the page without moving the selection, and a
+  touch drag scrolls from anywhere on it.
 - Not yet tried on the boards: the emulator and the downloader were tested on
   a PC with real Homebrew Hub games; CI runs generated test ROMs.
 

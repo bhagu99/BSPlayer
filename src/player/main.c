@@ -3534,6 +3534,8 @@ static void mouse_down(void)
         G.drag_hit = h;
         G.drag_frac = hit_frac(&h);
         set_volume((int)(G.drag_frac * 100 + 0.5f));
+        if (G.vp.active)
+            video_show_controls(60000); /* the slider stays while it is dragged */
         break;
     case A_VIEW: set_view(h.arg); break;
     case A_AA_OPEN: aa_enter(); break;
@@ -3555,6 +3557,8 @@ static void mouse_down(void)
     case A_G_OPEN_MENU: game_menu_open(!G.game_menu); break;
     case A_G_PAD: break;
     case A_LIST:
+        if (h.arg < 0) /* the space behind the rows (Settings) */
+            break;
         if (search_kind(G.view) >= 0)
             G.search_focus[search_kind(G.view)] = 0;
         if (G.lists[G.view].sel == h.arg && G.last_click_idx == h.arg && now - G.last_click < 450) {
@@ -3574,7 +3578,11 @@ static void mouse_down(void)
     case A_SHUFFLE: toggle_shuffle(); break;
     case A_REPEAT: cycle_repeat(); break;
     case A_OUTPUT: cycle_output(); break;
-    case A_MUTE: toggle_mute(); break;
+    case A_MUTE:
+        toggle_mute();
+        if (G.vp.active)
+            video_show_controls(2500);
+        break;
     case A_THEME: theme_set(h.arg, 0); break;
     case A_BT_POWER: bt_set_powered(!BT.powered); break;
     case A_BT_VISIBLE: bt_set_visible(!BT.discoverable); break;
@@ -3672,8 +3680,11 @@ static void mouse_up(void)
         audio_seek(MIN(G.drag_frac * G.as.dur, G.as.dur - 1));
         video_show_controls(2500);
     }
-    else if (G.drag == A_VOLBAR)
+    else if (G.drag == A_VOLBAR) {
         set_volume((int)(G.drag_frac * 100 + 0.5f));
+        if (G.vp.active)
+            video_show_controls(2500);
+    }
     G.drag = 0;
     G.dirty |= DIRTY_BAR;
 }
@@ -3836,6 +3847,12 @@ static void on_input(const in_event_t *e, void *ud)
             list_move(-e->value * MAX(G.game_cols, 1));
         else if (G.view == V_HOME)
             break;
+        else if (G.view == V_SETTINGS) { /* the wheel scrolls the page; the selection stays */
+            list_t *l = &G.lists[V_SETTINGS];
+            l->free_scroll = 1;
+            l->top = MAX(0, l->top - e->value * 2);
+            G.dirty |= DIRTY_FULL;
+        }
         else if (G.view == V_YOUTUBE)
             list_move(-e->value * MAX(G.yt_cols, 1));
         else
@@ -3906,7 +3923,7 @@ static void touch_end(void)
 {
     G.touch_down = 0;
     if (G.touch_hit.action == A_LIST) {
-        if (!G.touch_scrolling) {
+        if (!G.touch_scrolling && G.touch_hit.arg >= 0) {
             G.lists[G.view].sel = G.touch_hit.arg;
             activate();
         }
@@ -4177,6 +4194,16 @@ static int run_render_test(const char *prefix)
         printf("wrote %s\n", path);
     }
     G.theme_idx = 0;
+    /* Settings scrolled to the end: the last row and the system information */
+    G.view = V_SETTINGS;
+    G.lists[V_SETTINGS].sel = list_count(V_SETTINGS) - 1;
+    G.lists[V_SETTINGS].free_scroll = 0;
+    ui_render(1);
+    snprintf(path, sizeof path, "%s-settings-end.ppm", prefix);
+    if (gfx_save_ppm(path) < 0)
+        rc = 1;
+    printf("wrote %s\n", path);
+    G.lists[V_SETTINGS].sel = G.lists[V_SETTINGS].top = 0;
     G.view = V_LIBRARY;
     G.dialog = DLG_SHUTDOWN;
     ui_render(1);

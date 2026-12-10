@@ -2176,6 +2176,8 @@ static void draw_games(surface_t *s, int x, int y, int w, int h)
     }
 }
 
+static void draw_settings(surface_t *s, int x, int y, int w, int h);
+
 static void draw_view(surface_t *s, int x, int w, int ch)
 {
     char sub[256];
@@ -2287,13 +2289,54 @@ static void draw_view(surface_t *s, int x, int w, int ch)
         draw_header(s, x, w, "Themes", sub);
         draw_themes(s, x + S(4), ly + S(6), w - S(24), lh - S(10));
         break;
-    case V_SETTINGS: {
+    case V_SETTINGS:
         draw_header(s, x, w, "Settings", NULL);
-        int ih = S(210);
-        draw_list(s, V_SETTINGS, list_count(V_SETTINGS), x, ly, w, lh - ih - S(14), row_settings, NULL, NULL);
-        draw_info(s, x, ly + lh - ih, w - S(16), ih);
+        draw_settings(s, x, ly, w, lh);
         break;
     }
+}
+
+/* Settings: one page that scrolls, the system information after the last row
+ * (it used to sit under the list and leave room for only five rows) */
+static void draw_settings(surface_t *s, int x, int y, int w, int h)
+{
+    list_t *l = &G.lists[V_SETTINGS];
+    int n = list_count(V_SETTINGS);
+    int rh = S(ROW_H), gap = S(14), ih = S(210);
+    int extra = (gap + ih + rh - 1) / rh; /* the info panel, in rows */
+    int total = n + extra;
+    int vis = MAX(1, h / rh);
+    l->visible = vis;
+    l->sel = CLAMP(l->sel, 0, MAX(n - 1, 0));
+    if (!l->free_scroll) { /* keyboard: keep the selection visible; the last row shows the panel too */
+        if (l->sel < l->top)
+            l->top = l->sel;
+        if (l->sel >= l->top + vis)
+            l->top = l->sel - vis + 1;
+        if (n > 0 && l->sel == n - 1)
+            l->top = total - vis;
+    }
+    l->top = CLAMP(l->top, 0, MAX(0, total - vis));
+
+    gfx_clip(s, x, y, w, h);
+    /* behind the rows: a drag that starts on the panel or between rows scrolls the page too */
+    hit_add(x, y, w - S(16), h, A_LIST, -1, HIT_CONTENT);
+    for (int i = l->top; i < n && i < l->top + vis + 1; i++) {
+        int ry = y + (i - l->top) * rh;
+        int sel = i == l->sel;
+        if (sel)
+            draw_rrect(s, x, ry + S(2), w - S(16), rh - S(4), S(10), C_ROW_SEL);
+        hit_add(x, ry, w - S(16), MIN(rh, y + h - ry), A_LIST, i, HIT_CONTENT);
+        row_settings(s, i, x + S(14), ry, w - S(44), rh, sel);
+    }
+    int iy = y + (n - l->top) * rh + gap;
+    if (iy < y + h && iy + ih > y)
+        draw_info(s, x, iy, w - S(16), ih);
+    gfx_unclip(s);
+    if (total > vis) {
+        int th = MAX(S(30), h * vis / total);
+        int ty = y + (int)((int64_t)(h - th) * l->top / MAX(1, total - vis));
+        draw_rrect(s, x + w - S(6), ty, S(4), th, S(2), C_FAINT);
     }
 }
 
@@ -2922,12 +2965,27 @@ static void draw_video_controls(surface_t *s)
     }
     if (W >= S(1000))
         text(s, 0, 14, S(28), cy - text_h(0, 14) / 2, 0xFFCCCCCCu, info, cx - 2 * st - S(80));
+    /* volume: speaker (tap to mute), a slider to drag, the level */
     int rx = W - S(24);
-    char vol[16];
-    snprintf(vol, sizeof vol, G.set.muted ? "muted" : "%d%%", G.set.volume);
-    int vw = text_w(1, 15, vol) + S(30);
-    rx -= vw;
-    text_center(s, 1, 15, rx + vw / 2, cy - text_h(1, 15) / 2, 0xFFFFFFFFu, vol, 0);
+    int vol = G.drag == A_VOLBAR ? (int)(G.drag_frac * 100 + 0.5f) : G.set.volume;
+    char vt[16];
+    snprintf(vt, sizeof vt, G.set.muted ? "muted" : "%d%%", vol);
+    int pw = MAX(text_w(1, 15, "100%"), text_w(1, 15, "muted"));
+    rx -= pw;
+    text(s, 1, 15, rx, cy - text_h(1, 15) / 2, G.set.muted ? 0xFFFF8A80u : 0xFFFFFFFFu, vt, 0);
+    int vbw = W >= S(1100) ? S(150) : S(100);
+    int vx0 = rx - S(14) - vbw;
+    draw_rrect(s, vx0, cy - S(3), vbw, S(6), S(3), 0x60FFFFFFu);
+    int vfw = vbw * vol / 100;
+    draw_rrect(s, vx0, cy - S(3), MAX(vfw, S(6)), S(6), S(3), G.set.muted ? 0xA0FFFFFFu : C_ACCENT);
+    draw_circle(s, (float)(vx0 + vfw), (float)cy, (float)S(8), 0xFFFFFFFFu);
+    hit_add(vx0, cy - S(22), vbw, S(44), A_VOLBAR, 0, HIT_CONTENT); /* exact width: the knob follows the finger */
+    int spx = vx0 - S(26);
+    icon_speaker(s, (float)spx, (float)cy, (float)S(20), 0xFFFFFFFFu);
+    if (G.set.muted)
+        text(s, 1, 16, spx + S(12), cy - text_h(1, 16) / 2, 0xFFFF8A80u, "\xC3\x97", 0);
+    hit_add(spx - S(22), cy - S(22), S(44), S(44), A_MUTE, 0, HIT_CONTENT);
+    rx = spx - S(22);
     if (v->nsubch > 1 && W >= S(900)) {
         char cc[64];
         snprintf(cc, sizeof cc, "CC  %s", v->subch_label[v->subch]);
