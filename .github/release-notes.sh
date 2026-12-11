@@ -38,7 +38,9 @@ has() {
 	elif [ "$1" = OrangePi5Plus ]; then
 		atleast 1.3.0
 	elif [ "${1%-NewKernel}" != "$1" ]; then
-		atleast 1.7.2
+		# test images with newer kernels, 1.7.2 to 1.9.1; since 1.9.2 the
+		# normal images have those kernels
+		atleast 1.7.2 && ! atleast 1.9.2
 	fi
 }
 

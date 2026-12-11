@@ -13,16 +13,12 @@ It opens on a **Home** dashboard with a tile for every menu.
 |---|---|---|
 | Raspberry Pi 3 Model B | `BSPlayer-<version>-RPi3B.img.gz` | tested on hardware by the user |
 | Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | **new in v1.3.0, not yet tested on hardware** |
-| Raspberry Pi 3 Model B, newer kernel | `BSPlayer-<version>-RPi3B-NewKernel.img.gz` | test image (since v1.7.2) |
-| Orange Pi 5 Plus, newer kernel | `BSPlayer-<version>-OrangePi5Plus-NewKernel.img.gz` | test image (since v1.7.2) |
 
-The *newer kernel* images are the same player with a newer Linux kernel: Raspberry Pi's current
-6.18 kernel instead of 6.1 on the Pi, the newest mainline kernel instead of 6.18 on the Orange Pi.
-Use the normal image unless you want to try them.
+Kernels: Raspberry Pi's 6.18 kernel (rpi-6.18.y) on the Pi, mainline Linux 7.3 on the Orange Pi.
 
 ```
 Raspberry Pi firmware ─► Linux kernel (32-bit, custom config) ─► BusyBox init (rcS)
-Orange Pi: U-Boot ─────► mainline Linux 6.18 LTS (64-bit)  ─┘
+Orange Pi: U-Boot ─────► mainline Linux 7.3 (64-bit)      ─┘
    ─► ALSA ─► FFmpeg decoders (MP3/FLAC/OGG/Opus/WAV/AAC) ─► BSPlayer (C, DRM/KMS)
 ```
 
@@ -374,8 +370,6 @@ first build (most of it is the cross-toolchain and kernel).
 ```sh
 ./build.sh                       # Raspberry Pi 3B (default board)
 ./build.sh --board opi5plus      # Orange Pi 5 Plus
-./build.sh --board rpi3b-next    # the same boards with newer kernels
-./build.sh --board opi5plus-next #   (board/*-next: variants of the boards above)
 ./build.sh docker                # same, inside the reproducible Docker image
 BOARD=opi5plus ./build.sh docker
 ./build.sh boards                # list the supported boards
@@ -398,7 +392,7 @@ the version from `VERSION`):
 Other commands: `./build.sh [--board B] configure | image | package | menuconfig | linux-menuconfig | clean`.
 Pin a different Buildroot release with `BUILDROOT_VERSION=2024.02.x ./build.sh`.
 
-The Orange Pi 5 Plus build uses Buildroot's 64-bit toolchain, the mainline **Linux 6.18 LTS**
+The Orange Pi 5 Plus build uses Buildroot's 64-bit toolchain, the mainline **Linux 7.3**
 kernel (`arm64` defconfig trimmed to Rockchip by `board/opi5plus/linux.fragment`, upstream
 `rk3588-orangepi-5-plus` device tree). The boot loader is not built: the image carries
 Armbian's prebuilt `u-boot-rockchip.bin` (U-Boot 2026.01, TF-A 2.13, Rockchip DDR init v1.20),

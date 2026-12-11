@@ -18,15 +18,14 @@ BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/opi5plus/po
 BR2_ROOTFS_POST_SCRIPT_ARGS="opi5plus"
 
 # ---------------------------------------------------------------- kernel
-# Mainline long-term kernel: RK3588 HDMI output (both ports), HDMI audio and
-# the board's ES8388 headphone codec are supported upstream in 6.18.
+# The newest stable mainline kernel: RK3588 HDMI output (both ports), HDMI
+# audio and the board's ES8388 headphone codec are supported upstream, and
+# RK3588 support keeps improving (video decoding, PCIe, Wi-Fi/Bluetooth).
 BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION=y
-BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.18.66"
+BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="7.3.7"
 BR2_LINUX_KERNEL_USE_ARCH_DEFAULT_CONFIG=y
 BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/opi5plus/linux.fragment"
-# fixes for the 6.18 stable series (HDMI on RK3588)
-BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/opi5plus/linux-patches"
 BR2_LINUX_KERNEL_IMAGE=y
 BR2_LINUX_KERNEL_DTS_SUPPORT=y
 BR2_LINUX_KERNEL_INTREE_DTS_NAME="rockchip/rk3588-orangepi-5-plus"

@@ -104,13 +104,6 @@ jobs:
           - board: opi5plus
             name: Orange Pi 5 Plus
             suffix: OrangePi5Plus
-          # the same boards with newer kernels (board/*-next: variants)
-          - board: rpi3b-next
-            name: Raspberry Pi 3B, newer kernel
-            suffix: RPi3B-NewKernel
-          - board: opi5plus-next
-            name: Orange Pi 5 Plus, newer kernel
-            suffix: OrangePi5Plus-NewKernel
     env:
       BOARD: ${{ matrix.board }}
       DEPLOY: output/${{ matrix.board }}/deploy

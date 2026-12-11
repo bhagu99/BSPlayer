@@ -3,6 +3,20 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.9.2 - 2026-12-11
+
+**One image per board, with the newer kernels.**
+
+- The newer kernels from the *NewKernel* test images are now the only ones:
+  Raspberry Pi's 6.18 kernel (rpi-6.18.y) on the Raspberry Pi 3B, mainline
+  Linux 7.3 on the Orange Pi 5 Plus. The images built with the old kernels
+  (6.1 on the Pi, 6.18 on the Orange Pi) are gone.
+- The images are named `BSPlayer-<version>-RPi3B.img.gz` and
+  `BSPlayer-<version>-OrangePi5Plus.img.gz` again; there are no
+  `-NewKernel` files any more.
+- RTL8811AU/8821AU USB Wi-Fi (TP-Link Archer T2U Nano etc.) on the Pi now uses
+  the kernel's own rtw88 driver instead of the separate rtl8821au driver.
+
 ## 1.9.1 - 2026-12-10
 
 **Touch screen test, for HDMI touch screens whose touch does nothing.**
