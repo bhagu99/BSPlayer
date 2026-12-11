@@ -4,6 +4,7 @@
  * audio engine's eventfd and a signalfd). Decoding, output, scanning and
  * metadata probing run in their own threads (audio.c, library.c). */
 #include "app.h"
+#include "taxi.h"
 #include "input.h"
 #include "media.h"
 #include "net.h"
@@ -2396,9 +2397,18 @@ static void game_open(int idx)
         G.set.resume_playing = 0;
     }
     char err[200];
+    surface_t *sf = gfx_surface();
+    if (sf)
+        games_set_screen(sf->w, sf->h); /* the built-in game picks its picture size */
     if (game_start(&GL.v[idx], err, sizeof err) < 0) {
         toast("Cannot start %s: %s", GL.v[idx].title, err);
         return;
+    }
+    int fw, fh, fk;
+    game_frame_size(&fw, &fh, &fk);
+    if (G.game_px_cap < (size_t)fw * (size_t)fh) {
+        G.game_px_cap = (size_t)fw * (size_t)fh;
+        G.game_px = xrealloc(G.game_px, G.game_px_cap * 4);
     }
     games_mark_played(idx);
     G.game_full = 1;
@@ -2449,7 +2459,7 @@ static void game_menu_choose(int i)
     case GMENU_RESTART:
         game_restart();
         game_menu_open(0);
-        toast("Restarted from the beginning");
+        toast(game_is_native() ? "Back to the title screen" : "Restarted from the beginning");
         break;
     case GMENU_QUIT: game_close(); break;
     }
@@ -4463,8 +4473,14 @@ static int run_render_test(const char *prefix)
     printf("wrote %s (%d of %d games match)\n", path, G.gfn, GL.n);
     G.search[SEARCH_GAMES][0] = 0;
     gfilter_rebuild();
-    if (GL.n > 0) {
-        int gi = G.gf[0];
+    int gi = -1, ni = -1; /* the first Game Boy game, and the built-in one */
+    for (int i = 0; i < G.gfn; i++) {
+        if (GL.v[G.gf[i]].platform == GP_NATIVE)
+            ni = ni < 0 ? G.gf[i] : ni;
+        else
+            gi = gi < 0 ? G.gf[i] : gi;
+    }
+    if (gi >= 0) {
         printf("game: starting %s\n", GL.v[gi].title);
         game_open(gi);
         int frames = 0;
@@ -4497,6 +4513,47 @@ static int run_render_test(const char *prefix)
         G.touch_mode = 0;
         game_close();
         printf("game: %s after Quit\n", G.game_full ? "STILL FULL SCREEN" : "closed");
+        if (G.game_full)
+            rc = 1;
+    }
+    if (ni >= 0) { /* Cab Rush: start a game, drive a little, then its screen and touch controls */
+        printf("cab rush: starting\n");
+        game_open(ni);
+        int frames = 0;
+        int64_t t1 = now_ms();
+        while (G.game_full && now_ms() - t1 < 3500) {
+            int64_t el = now_ms() - t1;
+            unsigned keys = el < 400 ? GB_START : el < 600 ? 0 : el < 2200 ? GB_UP : GB_UP | GB_RIGHT;
+            if (keys != G.game_keys) {
+                G.game_keys = keys;
+                game_buttons_apply();
+            }
+            handle_games();
+            if (game_take_frame(G.game_px)) {
+                G.game_px_ok = 1;
+                frames++;
+            }
+            usleep(10000);
+        }
+        G.game_keys = 0;
+        game_buttons_apply();
+        int fw, fh, fk;
+        game_frame_size(&fw, &fh, &fk);
+        printf("cab rush: %s, %d pictures in 3.5 s, %dx%d picture x%d\n", G.game_full ? "running" : "NOT RUNNING",
+               frames, fw, fh, fk);
+        if (!G.game_full || frames < 60)
+            rc = 1;
+        for (int t = 0; t < 2 && G.game_full; t++) {
+            G.touch_mode = t;
+            ui_render_game(DIRTY_FULL);
+            snprintf(path, sizeof path, "%s-cab-rush%s.ppm", prefix, t ? "-touch" : "");
+            if (gfx_save_ppm(path) < 0)
+                rc = 1;
+            printf("wrote %s\n", path);
+        }
+        G.touch_mode = 0;
+        game_close();
+        printf("cab rush: %s after Quit\n", G.game_full ? "STILL FULL SCREEN" : "closed");
         if (G.game_full)
             rc = 1;
         G.view = V_HOME;
@@ -4717,6 +4774,7 @@ static void usage(void)
            "  --video-test F...   decode the pictures of video files and report\n"
            "  --eq-test           measure the equalizer's frequency response and exit\n"
            "  --game-test ROM N [PPM]  run a Game Boy ROM for N frames without a screen\n"
+           "  --taxi-test [PPM]   run the built-in Cab Rush game without a screen and report\n"
            "  --touch-driver-test DIR  switch touch drivers in the fake sysfs of TM_SYSFS\n"
            "  --version\n",
            TM_VERSION);
@@ -4762,6 +4820,8 @@ int main(int argc, char **argv)
             return touchdrv_selftest();
         } else if (!strcmp(argv[i], "--game-test") && i + 2 < argc) {
             return game_selftest(argv[i + 1], atoi(argv[i + 2]), i + 3 < argc ? argv[i + 3] : NULL);
+        } else if (!strcmp(argv[i], "--taxi-test")) {
+            return taxi_selftest(i + 1 < argc ? argv[i + 1] : NULL);
         } else if (!strcmp(argv[i], "--version")) {
             printf(TM_PLAYER_NAME " %s\n", TM_VERSION);
             return 0;

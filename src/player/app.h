@@ -274,7 +274,8 @@ typedef struct {
     int game_menu, game_menu_sel; /* its menu (Esc) */
     unsigned game_keys;  /* buttons held on keyboards and game pads (GB_*) */
     unsigned game_touch; /* button held on the touch screen */
-    uint32_t game_px[GAME_W * GAME_H];
+    uint32_t *game_px;   /* the newest picture, game_frame_size() pixels */
+    size_t game_px_cap;  /* pixels allocated */
     int game_px_ok;
 
     /* settings view: process CPU sampling */

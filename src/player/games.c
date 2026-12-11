@@ -3,6 +3,7 @@
 #include "audio.h"
 #include "gbapu.h"
 #include "library.h"
+#include "taxi.h"
 #include "util.h"
 
 #include <dirent.h>
@@ -52,6 +53,16 @@ static char data_games[600]; /* <data>/games, "" = nowhere to save */
 static int evfd = -1;
 static unsigned events;
 static pthread_mutex_t ev_lk = PTHREAD_MUTEX_INITIALIZER;
+
+static int screen_w = 1280, screen_h = 720; /* for the built-in game's picture */
+static int native;                           /* the built-in game runs, not the emulator */
+
+static void notify(unsigned ev);
+
+static void native_frame(void)
+{
+    notify(GE_FRAME);
+}
 
 static void notify(unsigned ev)
 {
@@ -357,6 +368,16 @@ void games_rescan(void)
     for (int i = 0; i < GL.n; i++)
         game_free(&GL.v[i]);
     GL.n = 0;
+    /* the built-in game comes first and needs no download */
+    game_t *b = game_add();
+    b->id = xstrdup("builtin:cab-rush");
+    b->title = xstrdup(TAXI_TITLE);
+    b->dev = xstrdup("BSPlayer");
+    b->date = xstrdup("2026");
+    b->tags = xstrdup("Driving, Arcade, Built in");
+    b->platform = GP_NATIVE;
+    b->kind = GK_GAME;
+    b->played = recent_time(b->id);
     char mnts[MAX_VOLUMES][512];
     int nm = 0;
     lib_lock();
@@ -380,6 +401,22 @@ void games_rescan(void)
     }
     GL.gen++;
     LOG("games: %d in the list", GL.n);
+}
+
+int games_library_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < GL.n; i++)
+        n += GL.v[i].platform != GP_NATIVE;
+    return n;
+}
+
+void games_set_screen(int w, int h)
+{
+    if (w > 0 && h > 0) {
+        screen_w = w;
+        screen_h = h;
+    }
 }
 
 void games_mark_played(int idx)
@@ -927,6 +964,18 @@ static void emu_release(void)
 int game_start(const game_t *g, char *err, size_t n)
 {
     game_stop();
+    if (g->platform == GP_NATIVE) {
+        str_copy(E.title, sizeof E.title, g->title);
+        E.error[0] = 0;
+        E.color = 0;
+        E.paused = 0;
+        if (taxi_start(screen_w, screen_h, data_games, native_frame, err, n) < 0)
+            return -1;
+        native = 1;
+        E.active = 1;
+        LOG("games: started %s (built in)", g->title);
+        return 0;
+    }
     uint8_t *rom;
     size_t sz;
     if (load_file(g->rom, &rom, &sz, ROM_MAX) < 0 || sz < 0x150) {
@@ -996,6 +1045,13 @@ void game_stop(void)
 {
     if (!E.active)
         return;
+    if (native) {
+        taxi_stop();
+        native = 0;
+        E.active = 0;
+        LOG("games: stopped %s", E.title);
+        return;
+    }
     pthread_mutex_lock(&E.lk);
     E.quit = 1;
     pthread_cond_broadcast(&E.cv);
@@ -1030,10 +1086,32 @@ int game_is_color(void)
     return E.color;
 }
 
+int game_is_native(void)
+{
+    return E.active && native;
+}
+
+void game_frame_size(int *w, int *h, int *k)
+{
+    if (E.active && native) {
+        taxi_size(w, h, k);
+        return;
+    }
+    *w = GAME_W;
+    *h = GAME_H;
+    *k = 0;
+}
+
 void game_pause(int on)
 {
     if (!E.active)
         return;
+    if (native) {
+        E.paused = on;
+        taxi_pause(on);
+        audio_set_paused(on);
+        return;
+    }
     pthread_mutex_lock(&E.lk);
     E.paused = on;
     pthread_cond_broadcast(&E.cv);
@@ -1053,6 +1131,10 @@ int game_paused(void)
 
 void game_set_buttons(unsigned mask)
 {
+    if (native) {
+        taxi_set_buttons(mask);
+        return;
+    }
     pthread_mutex_lock(&E.lk);
     E.buttons = mask & 0xFF;
     pthread_mutex_unlock(&E.lk);
@@ -1062,6 +1144,10 @@ void game_restart(void)
 {
     if (!E.active)
         return;
+    if (native) {
+        taxi_restart();
+        return;
+    }
     emu_hold();
     pthread_mutex_lock(&E.lk);
     gb_reset(&E.gb);
@@ -1076,6 +1162,8 @@ void game_restart(void)
 
 int game_take_frame(uint32_t *dst)
 {
+    if (native)
+        return taxi_take_frame(dst);
     pthread_mutex_lock(&E.lk);
     int fresh = E.serial != E.taken;
     E.taken = E.serial;

@@ -17,7 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { GP_GB, GP_GBC };            /* platform */
+enum { GP_GB, GP_GBC, GP_NATIVE };  /* platform: Game Boy, Game Boy Color, built into the player (Cab Rush) */
 enum { GK_GAME, GK_DEMO, GK_OTHER }; /* kind: game, demo, tool/music */
 
 typedef struct {
@@ -62,8 +62,13 @@ void games_shutdown(void);
 int games_event_fd(void);
 unsigned games_take_events(void);
 
-/* Re-reads the catalogues and the user's own files on the mounted drives. */
+/* Re-reads the catalogues and the user's own files on the mounted drives.
+ * The built-in game (GP_NATIVE) is always first in the list. */
 void games_rescan(void);
+/* games from the library and the user's files, the built-in one not counted */
+int games_library_count(void);
+/* the display, for the built-in game's picture size (before game_start) */
+void games_set_screen(int w, int h);
 /* Remembers that a game was started (Recent). */
 void games_mark_played(int idx);
 
@@ -79,11 +84,14 @@ void game_stop(void);  /* keeps the battery save and the state to continue from 
 int game_active(void);
 const char *game_title(void);
 int game_is_color(void); /* the game uses Game Boy Color mode */
+int game_is_native(void); /* the built-in game runs, not the emulator */
+/* the picture's size; k = how many times larger it is drawn (0: as large as fits) */
+void game_frame_size(int *w, int *h, int *k);
 void game_pause(int on);
 int game_paused(void);
 void game_set_buttons(unsigned mask); /* GB_* held down */
 void game_restart(void);
-/* copies the newest picture (GAME_W x GAME_H, 0xFFRRGGBB); 1 = new since the last call */
+/* copies the newest picture (game_frame_size() pixels, 0xFFRRGGBB); 1 = new since the last call */
 int game_take_frame(uint32_t *dst);
 /* why the emulator stopped by itself ("" = it did not) */
 const char *game_error(void);

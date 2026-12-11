@@ -111,6 +111,10 @@ if grep -q -e 'sound silent' -e 'with 1 colours' -e 'stopped' "$OUT/game-test.tx
 	exit 1
 fi
 
+echo "==> Cab Rush test (the built-in arcade game)"
+"$PLAYER" --taxi-test "$OUT/cab-rush.ppm" | tee "$OUT/taxi-test.txt"
+grep -q 'clock ran out' "$OUT/taxi-test.txt" || { echo "cab rush: the game did not end"; exit 1; }
+
 echo "==> touch driver test"
 # a fake sysfs: an eGalax USB touch controller on hid-generic, and a keyboard
 FS="$OUT/sysfs"
@@ -173,6 +177,9 @@ for size in 1920x1080 1280x720; do
 	# the middle of the screen is the middle of the 800x480 picture
 	for want in "focus projected" "touch 0 400 240" "touch 1 400 240" "key 23 1" "key 23 0" "focus native"; do
 		grep -qx "$want" "$OUT/aa-commands-$size.txt" || { echo "Android Auto: missing \"$want\" ($size)"; exit 1; }
+	done
+	for shot in cab-rush cab-rush-touch game game-touch game-menu; do
+		[ -f "$OUT/screens/$size-$shot.ppm" ] || { echo "render test: no $shot screenshot ($size)"; exit 1; }
 	done
 done
 for f in "$OUT"/screens/*.ppm "$OUT"/*.ppm; do

@@ -7,6 +7,8 @@ Plug in an Android phone with a USB cable and it shows **Android Auto**: Google 
 with voice guidance, and the phone's other car apps, on the player's screen (new in 1.8.0).
 **Retro Games** (new in 1.9.0) plays Game Boy and Game Boy Color games: download the free
 Homebrew Hub library once (over 1,300 games, demos and tools) and it plays offline from then on.
+It also comes with **Cab Rush** (new in 1.10.0), an arcade taxi game built into the player: pick up
+fares, race them across the city against the clock, and beat your best score.
 It opens on a **Home** dashboard with a tile for every menu.
 
 | Board | Image | Status |
@@ -175,9 +177,20 @@ starts in the background, and the clock must be set from the internet first). Ag
 private videos, and anything that needs a sign-in, cannot be played. Playing YouTube outside
 YouTube's own apps is not allowed by YouTube's terms of service; that is your decision.
 
-### Retro Games: Game Boy and Game Boy Color
-**Retro Games** (key 5) plays Game Boy (`.gb`) and Game Boy Color (`.gbc`) games, with sound,
-on the built-in emulator. Games run offline: nothing is streamed.
+### Retro Games: Cab Rush, Game Boy and Game Boy Color
+**Retro Games** (key 5) has a built-in arcade game, **Cab Rush**, and plays Game Boy (`.gb`) and
+Game Boy Color (`.gbc`) games, with sound, on the built-in emulator. Games run offline: nothing is
+streamed.
+
+**Cab Rush** is an original top-down arcade taxi game, always there, no download needed. People wave
+at the kerb; stop next to one to pick them up, then race to where they want to go (the arrow and the
+map at the bottom show the way) before their patience bar runs out. Quick rides pay more and add
+time to the clock (*Speedy* +5 s, *Good* +3 s); consecutive quick rides build a combo that raises
+every fare. Close passes by other cars and long drifts (brake while turning at speed) pay small tips.
+When the clock stops you get a rank from E to S, and the best score is kept. Controls: Up or A
+accelerates, Down or B brakes and then reverses, Left / Right steer, Start begins a game, Select is
+the horn; on a touch screen the same buttons appear over the picture. The city, the cars and the
+sounds are BSPlayer's own.
 
 * **The free library:** with a network connection, press **Download library** (or D) once. BSPlayer
   fetches the Homebrew Hub collection (hh.gbdev.io): new games, demos and tools made for the Game
@@ -520,6 +533,8 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | Android Auto helper (aasdk) compiles and starts | **CI**, Ubuntu x86-64 | `android-auto` job, `tests/aa-build.sh` |
 | Android Auto in the player: status, live H.264 picture, touch and keys to the phone, back to the player | **Simulated** with a fake phone (`tests/fake-bsp-aa.py`) | `--render-test` (`*-android-auto.png`) |
 | Android Auto with a real phone (USB, Google Maps, sound) | **Not yet tested** | Android Auto section |
+| Cab Rush: a game starts, the cab drives, turns, brakes, the clock runs out, sound plays | **CI**, headless | `--taxi-test`, `tests/host-test.sh` |
+| Cab Rush in the player: full screen, touch controls, quit back to the list | **Simulated**: off-screen render | `--render-test` (`*-cab-rush*.png`) |
 | OS image builds, size report | **CI** | `image` job, `size-report.txt` |
 | YouTube: search, play (picture + sound), seeking, through the helper's stream proxy | **Live, on a PC** before each YouTube change (not in CI: YouTube blocks data-centre addresses) | `tests/youtube-live.py --ytdlp yt-dlp --js node` (and `--js none`) |
 | Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |

@@ -3,6 +3,25 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.10.0 - 2026-12-12
+
+**Cab Rush: a built-in arcade taxi game.**
+
+- **Retro Games** now has a game of its own, no download needed: **Cab Rush**,
+  an original top-down arcade taxi game. People wave at the kerb; stop next to
+  them, then race them to the hospital, the stadium, the harbour or one of
+  eight other places before their patience runs out. Quick rides pay more and
+  add seconds to the clock, consecutive quick rides build a combo, close passes
+  and drifts pay tips, and the shift ends with a rank from E to S. The best
+  score is kept. Keyboard, game pad and touch controls, with the same buttons
+  as the Game Boy games (Up/A gas, Down/B brake, Start, Select = horn). The
+  city, the cars and the sounds are drawn and synthesised by the player.
+- The games list shows Cab Rush first; the Home card and the Retro Games tile
+  mention it when the Game Boy library is not downloaded yet, and the download
+  panel moved under the game.
+- Not yet tried on the boards: CI runs the game headless (`--taxi-test`) and in
+  the off-screen render test.
+
 ## 1.9.2 - 2026-12-11
 
 **One image per board, with the newer kernels.**

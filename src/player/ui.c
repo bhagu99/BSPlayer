@@ -5,6 +5,7 @@
  * hit rectangle while it is drawn, so mouse handling always matches what is
  * on screen. */
 #include "app.h"
+#include "taxi.h"
 #include "input.h"
 #include "media.h"
 #include "net.h"
@@ -1787,10 +1788,10 @@ static void tile_status(int v, char *b, size_t n)
             snprintf(b, n, "Downloading \xC2\xB7 %d%%", st.done * 100 / MAX(st.total, 1));
         else if (st.running)
             snprintf(b, n, "Downloading\xE2\x80\xA6");
-        else if (games_playable())
+        else if (games_library_count())
             snprintf(b, n, "%s games \xC2\xB7 offline", fmt_num(a, sizeof a, games_playable()));
         else
-            snprintf(b, n, "Get 1,300+ free games");
+            snprintf(b, n, "Cab Rush \xC2\xB7 get 1,300+ free games");
         break;
     }
     case V_YOUTUBE: snprintf(b, n, "%s", NET.online ? "Search and watch" : "Needs the internet"); break;
@@ -1850,6 +1851,22 @@ static int last_game(void)
 /* a game's picture fitted into w x h (screenshot, or a drawn cartridge) */
 static void game_picture(surface_t *s, const game_t *g, int x, int y, int w, int h, int r)
 {
+    if (g && g->platform == GP_NATIVE) {
+        static struct {
+            uint32_t *px;
+            int w, h;
+        } still[2];
+        int k = w >= S(200) ? 0 : 1;
+        if (!still[k].px || still[k].w != w || still[k].h != h) {
+            free(still[k].px);
+            still[k].px = xmalloc((size_t)w * h * 4);
+            still[k].w = w;
+            still[k].h = h;
+            taxi_render_still(still[k].px, w, h);
+        }
+        draw_image(s, still[k].px, w, h, x, y);
+        return;
+    }
     const uint32_t *img = g && g->img ? thumb_file(g->img, w, h) : NULL;
     if (img) {
         draw_image(s, img, w, h, x, y);
@@ -1908,16 +1925,22 @@ static void draw_home(surface_t *s, int x, int y, int w, int h)
         if (lg >= 0) {
             text(s, 0, 13, tx, y + S(16), hue_of(V_GAMES), "CONTINUE PLAYING", tw);
             text(s, 1, 19, tx, y + S(36), C_TEXT, GL.v[lg].title, tw);
-            text(s, 0, 15, tx, y + S(64), C_DIM, GL.v[lg].platform == GP_GBC ? "Game Boy Color" : "Game Boy", tw);
+            text(s, 0, 15, tx, y + S(64), C_DIM,
+                 GL.v[lg].platform == GP_NATIVE ? "Built-in arcade game"
+                 : GL.v[lg].platform == GP_GBC  ? "Game Boy Color"
+                                                : "Game Boy",
+                 tw);
             hit_add(gx, y, w2, hh, A_HOME_TILE, 1000 + lg, HIT_CONTENT);
         } else {
             text(s, 0, 13, tx, y + S(16), hue_of(V_GAMES), "RETRO GAMES", tw);
-            if (GL.n)
+            if (games_library_count())
                 snprintf(line, sizeof line, "%s games ready", fmt_num(a, sizeof a, GL.n));
             else
-                snprintf(line, sizeof line, "1,300+ free games");
+                snprintf(line, sizeof line, "Cab Rush, built in");
             text(s, 1, 19, tx, y + S(36), C_TEXT, line, tw);
-            text(s, 0, 15, tx, y + S(64), C_DIM, GL.n ? "Game Boy and Game Boy Color" : "Download once, play offline", tw);
+            text(s, 0, 15, tx, y + S(64), C_DIM,
+                 games_library_count() ? "Cab Rush, Game Boy and Game Boy Color" : "Plus 1,300+ free Game Boy games",
+                 tw);
             hit_add(gx, y, w2, hh, A_VIEW, V_GAMES, HIT_CONTENT);
         }
         y += hh + gap + S(4);
@@ -2007,6 +2030,54 @@ static int draw_game_search(surface_t *s, int x, int y, int w)
     return bh;
 }
 
+/* the panel that explains the free library and offers the download */
+static void draw_games_promo(surface_t *s, int x, int ty, int w, int gh, const gsync_t *st, int have_drive)
+{
+    char line[300];
+        int pw = MIN(w - S(16), S(760)), px = x + (w - S(16) - pw) / 2;
+        int ph = MIN(gh - S(10), S(330));
+        draw_rrect(s, px, ty, pw, ph, S(18), C_PANEL);
+        float u = (float)S(64);
+        draw_rrect(s, px + S(28), ty + S(28), (int)u + S(20), (int)u + S(20), S(18),
+                   OPAQUE(mix_rgb(TH->panel, view_hue[V_GAMES], 60)));
+        draw_view_icon(s, V_GAMES, px + S(38) + u / 2, ty + S(38) + u / 2, u * 0.8f, hue_of(V_GAMES),
+                       OPAQUE(mix_rgb(TH->panel, view_hue[V_GAMES], 60)));
+        int tx = px + S(132), tw = pw - S(160), ly = ty + S(30);
+        text(s, 1, 24, tx, ly, C_TEXT, st->running ? "Downloading the games\xE2\x80\xA6" : "1,300+ free Game Boy games",
+             tw);
+        ly += S(42);
+        ly += text_wrap(s, 0, 16, tx, ly, C_DIM,
+                        "Homebrew Hub's library of new games, demos and tools for the Game Boy and Game Boy "
+                        "Color, made by the gbdev community. Download it once over Ethernet or Wi-Fi to the "
+                        "SD card or a USB drive; after that everything plays offline.",
+                        tw, 5, 0) + S(16);
+        if (st->running) {
+            snprintf(line, sizeof line, "%s", st->msg);
+            text(s, 0, 16, tx, ly, C_ACCENT, line, tw);
+            ly += S(34);
+        } else if (!have_drive) {
+            text(s, 1, 16, tx, ly, C_DANGER, "No storage: the MUSIC partition or a USB drive is needed", tw);
+            ly += S(34);
+        } else if (!NET.online) {
+            text(s, 1, 16, tx, ly, C_DANGER, "Not connected: join a network in the Network view first", tw);
+            ly += S(34);
+        } else {
+            pill(s, tx, ly, "Download games", PILL_ON, A_G_SYNC);
+            text(s, 0, 14, tx + pill_w("Download games") + S(14), ly + (S(40) - text_h(0, 14)) / 2, C_FAINT,
+                 "about 250 MB \xC2\xB7 takes a few minutes", tw - pill_w("Download games") - S(20));
+            ly += S(56);
+        }
+        if (st->finished < 0 && !st->running) {
+            snprintf(line, sizeof line, "Last try: %s", st->msg);
+            text(s, 0, 14, tx, ly, C_DANGER, line, tw);
+            ly += S(26);
+        }
+        text_wrap(s, 0, 14, tx, ly, C_FAINT,
+                  "Your own .gb and .gbc files work too: put them in a folder called Games or ROMs on a USB "
+                  "drive or the MUSIC partition.",
+                  tw, 3, 0);
+}
+
 static void draw_games(surface_t *s, int x, int y, int w, int h)
 {
     char line[300];
@@ -2014,9 +2085,10 @@ static void draw_games(surface_t *s, int x, int y, int w, int h)
     games_sync_status(&st);
     char dest[600];
     int have_drive = games_sync_dest(dest, sizeof dest);
+    int lib = games_library_count();
 
     /* top row: search, and download / progress on the right */
-    int bw = st.running ? S(110) : pill_w(GL.n ? "Update library" : "Download games");
+    int bw = st.running ? S(110) : pill_w(lib ? "Update library" : "Download games");
     int sw = w - S(16) - bw - S(14);
     if (st.running && st.total) {
         snprintf(line, sizeof line, "%d / %d", st.done, st.total);
@@ -2037,7 +2109,7 @@ static void draw_games(surface_t *s, int x, int y, int w, int h)
         text_center(s, 1, 15, rx + bw / 2, y + (sh - text_h(1, 15)) / 2, C_TEXT, "Stop", bw);
         hit_add(rx, y, bw, sh, A_G_SYNC, 0, HIT_CONTENT);
     } else if (have_drive) {
-        pill(s, rx, y + (sh - S(40)) / 2, GL.n ? "Update library" : "Download games", GL.n ? PILL_NORMAL : PILL_ON,
+        pill(s, rx, y + (sh - S(40)) / 2, lib ? "Update library" : "Download games", lib ? PILL_NORMAL : PILL_ON,
              A_G_SYNC);
     }
 
@@ -2076,49 +2148,7 @@ static void draw_games(surface_t *s, int x, int y, int w, int h)
         } else if (GL.n) {
             text_center(s, 1, 22, x + w / 2, gy + gh / 3, C_DIM, "None in this group", w - S(40));
         } else {
-            /* first visit: what this is and how to get the games */
-            int pw = MIN(w - S(16), S(760)), px = x + (w - S(16) - pw) / 2;
-            int ph = MIN(gh - S(10), S(330));
-            draw_rrect(s, px, ty, pw, ph, S(18), C_PANEL);
-            float u = (float)S(64);
-            draw_rrect(s, px + S(28), ty + S(28), (int)u + S(20), (int)u + S(20), S(18),
-                       OPAQUE(mix_rgb(TH->panel, view_hue[V_GAMES], 60)));
-            draw_view_icon(s, V_GAMES, px + S(38) + u / 2, ty + S(38) + u / 2, u * 0.8f, hue_of(V_GAMES),
-                           OPAQUE(mix_rgb(TH->panel, view_hue[V_GAMES], 60)));
-            int tx = px + S(132), tw = pw - S(160), ly = ty + S(30);
-            text(s, 1, 24, tx, ly, C_TEXT, st.running ? "Downloading the games\xE2\x80\xA6" : "1,300+ free Game Boy games",
-                 tw);
-            ly += S(42);
-            ly += text_wrap(s, 0, 16, tx, ly, C_DIM,
-                            "Homebrew Hub's library of new games, demos and tools for the Game Boy and Game Boy "
-                            "Color, made by the gbdev community. Download it once over Ethernet or Wi-Fi to the "
-                            "SD card or a USB drive; after that everything plays offline.",
-                            tw, 5, 0) + S(16);
-            if (st.running) {
-                snprintf(line, sizeof line, "%s", st.msg);
-                text(s, 0, 16, tx, ly, C_ACCENT, line, tw);
-                ly += S(34);
-            } else if (!have_drive) {
-                text(s, 1, 16, tx, ly, C_DANGER, "No storage: the MUSIC partition or a USB drive is needed", tw);
-                ly += S(34);
-            } else if (!NET.online) {
-                text(s, 1, 16, tx, ly, C_DANGER, "Not connected: join a network in the Network view first", tw);
-                ly += S(34);
-            } else {
-                pill(s, tx, ly, "Download games", PILL_ON, A_G_SYNC);
-                text(s, 0, 14, tx + pill_w("Download games") + S(14), ly + (S(40) - text_h(0, 14)) / 2, C_FAINT,
-                     "about 250 MB \xC2\xB7 takes a few minutes", tw - pill_w("Download games") - S(20));
-                ly += S(56);
-            }
-            if (st.finished < 0 && !st.running) {
-                snprintf(line, sizeof line, "Last try: %s", st.msg);
-                text(s, 0, 14, tx, ly, C_DANGER, line, tw);
-                ly += S(26);
-            }
-            text_wrap(s, 0, 14, tx, ly, C_FAINT,
-                      "Your own .gb and .gbc files work too: put them in a folder called Games or ROMs on a USB "
-                      "drive or the MUSIC partition.",
-                      tw, 3, 0);
+            draw_games_promo(s, x, ty, w, gh - S(20), &st, have_drive);
         }
         return;
     }
@@ -2127,6 +2157,11 @@ static void draw_games(surface_t *s, int x, int y, int w, int h)
     int cw = (gw - gap * (cols - 1)) / cols;
     int th = cw * 9 / 10, cap = S(52);
     int rh = th + cap + gap;
+    /* with no library yet: the built-in game, and under it how to get the rest */
+    int promo = !lib && !G.search[SEARCH_GAMES][0] && G.gchip == GCHIP_ALL && gh >= rh + S(170);
+    int pan_y = gy + rh, pan_h = gy + gh - pan_y;
+    if (promo)
+        gh = rh;
     int rows = (n + cols - 1) / cols, vis = MAX(1, gh / rh);
     G.game_cols = cols;
     G.game_row_h = rh;
@@ -2154,11 +2189,13 @@ static void draw_games(surface_t *s, int x, int y, int w, int h)
                 draw_rrect(s, px - S(4), py - S(4), cw + S(8), th + S(8), S(12), C_ACCENT);
             game_picture(s, g, px, py, cw, th, S(9));
             /* platform badge */
-            const char *badge = g->platform == GP_GBC ? "COLOR" : "GB";
+            int nat = g->platform == GP_NATIVE;
+            const char *badge = nat ? "ARCADE" : g->platform == GP_GBC ? "COLOR" : "GB";
             int bw2 = text_w(1, 11, badge) + S(12), bh2 = S(20);
             draw_rrect(s, px + S(8), py + S(8), bw2, bh2, S(5),
-                       g->platform == GP_GBC ? OPAQUE(view_hue[V_GAMES]) : 0xD0303030u);
-            text_center(s, 1, 11, px + S(8) + bw2 / 2, py + S(8) + (bh2 - text_h(1, 11)) / 2, 0xFFFFFFFFu, badge, 0);
+                       nat ? 0xFFF2C318u : g->platform == GP_GBC ? OPAQUE(view_hue[V_GAMES]) : 0xD0303030u);
+            text_center(s, 1, 11, px + S(8) + bw2 / 2, py + S(8) + (bh2 - text_h(1, 11)) / 2,
+                        nat ? 0xFF202020u : 0xFFFFFFFFu, badge, 0);
             int ty = py + th + S(7);
             text(s, sel, 16, px + S(2), ty, sel ? C_TEXT : C_DIM, g->title, cw - S(4));
             const char *kind = g->kind == GK_DEMO ? "Demo" : g->kind == GK_OTHER ? "Tool / music" : "";
@@ -2177,6 +2214,8 @@ static void draw_games(surface_t *s, int x, int y, int w, int h)
         int sy = gy + (int)((int64_t)(gh - sbh) * l->top / MAX(1, rows - vis));
         draw_rrect(s, x + w - S(6), sy, S(4), sbh, S(2), C_FAINT);
     }
+    if (promo)
+        draw_games_promo(s, x, pan_y + S(6), w, pan_h - S(6), &st, have_drive);
 }
 
 static void draw_settings(surface_t *s, int x, int y, int w, int h);
@@ -3233,17 +3272,17 @@ void ui_render_aa(int dirty)
 
 static int GX, GY, GK; /* where the game's picture is and its scale */
 
-/* the 160 x 144 picture scaled k times at (dx, dy), pixels kept sharp */
-static void blit_game(surface_t *s, const uint32_t *src, int k, int dx, int dy)
+/* a sw x sh picture scaled k times at (dx, dy), pixels kept sharp */
+static void blit_game(surface_t *s, const uint32_t *src, int sw, int sh, int k, int dx, int dy)
 {
-    int ow = GAME_W * k;
-    for (int y = 0; y < GAME_H; y++) {
+    int ow = sw * k;
+    for (int y = 0; y < sh; y++) {
         int y0 = dy + y * k;
         if (y0 < 0 || y0 + k > s->h || dx < 0 || dx + ow > s->w)
             continue;
         uint32_t *row = s->px + (size_t)y0 * s->stride + dx;
-        const uint32_t *sp = src + (size_t)y * GAME_W;
-        for (int x = 0; x < GAME_W; x++) {
+        const uint32_t *sp = src + (size_t)y * sw;
+        for (int x = 0; x < sw; x++) {
             uint32_t c = sp[x];
             for (int i = 0; i < k; i++)
                 row[x * k + i] = c;
@@ -3253,19 +3292,23 @@ static void blit_game(surface_t *s, const uint32_t *src, int k, int dx, int dy)
     }
 }
 
+static int gpad_hits = 1; /* 0: the controls are only redrawn, their hit areas stay */
+
 /* a round touch button with a label */
 static void gpad_button(surface_t *s, int cx, int cy, int r, const char *label, unsigned bit, int down)
 {
     draw_circle(s, (float)cx, (float)cy, (float)r, down ? 0xFFFFFFFFu : 0x40FFFFFFu);
     text_center(s, 1, 20, cx, cy - text_h(1, 20) / 2, down ? 0xFF000000u : 0xC0FFFFFFu, label, 0);
-    hit_add(cx - r, cy - r, 2 * r, 2 * r, A_G_PAD, (int)bit, HIT_CONTENT);
+    if (gpad_hits)
+        hit_add(cx - r, cy - r, 2 * r, 2 * r, A_G_PAD, (int)bit, HIT_CONTENT);
 }
 
 static void gpad_pill(surface_t *s, int x, int y, int w, int h, const char *label, int action, int arg, int down)
 {
     draw_rrect(s, x, y, w, h, h / 2, down ? 0xFFFFFFFFu : 0x40FFFFFFu);
     text_center(s, 1, 14, x + w / 2, y + (h - text_h(1, 14)) / 2, down ? 0xFF000000u : 0xC0FFFFFFu, label, w - S(8));
-    hit_add(x, y, w, h, action, arg, HIT_CONTENT);
+    if (gpad_hits)
+        hit_add(x, y, w, h, action, arg, HIT_CONTENT);
 }
 
 /* on-screen controls beside the picture (touch screens) */
@@ -3291,7 +3334,8 @@ static void draw_game_pad(surface_t *s, int left_w)
             draw_tri(s, ax + d[i].dx * a, ay, ax - d[i].dx * a, ay - a, ax - d[i].dx * a, ay + a, ac);
         else
             draw_tri(s, ax, ay + d[i].dy * a, ax - a, ay - d[i].dy * a, ax + a, ay - d[i].dy * a, ac);
-        hit_add(bx, by, u, u, A_G_PAD, (int)d[i].bit, HIT_CONTENT);
+        if (gpad_hits)
+            hit_add(bx, by, u, u, A_G_PAD, (int)d[i].bit, HIT_CONTENT);
     }
     /* A and B, right */
     int rx0 = W - left_w, rc = rx0 + left_w / 2, r = MIN(u * 6 / 10, S(42));
@@ -3313,8 +3357,9 @@ static void draw_game_menu(surface_t *s)
     draw_rrect(s, px, py, pw, ph, S(18), C_PANEL);
     text_center(s, 1, 22, W / 2, py + S(24), C_TEXT, game_title(), pw - S(40));
     text_center(s, 0, 14, W / 2, py + S(58), C_FAINT,
-                game_is_color() ? "Game Boy Color \xC2\xB7 progress is kept when you quit"
-                                : "Game Boy \xC2\xB7 progress is kept when you quit",
+                game_is_native()  ? "Built-in arcade game \xC2\xB7 your best score is kept"
+                : game_is_color() ? "Game Boy Color \xC2\xB7 progress is kept when you quit"
+                                  : "Game Boy \xC2\xB7 progress is kept when you quit",
                 pw - S(40));
     int y = py + S(92);
     if (err[0]) {
@@ -3323,7 +3368,8 @@ static void draw_game_menu(surface_t *s)
         text_center(s, 0, 15, W / 2, y, C_DANGER, m, pw - S(40));
         y += S(40);
     }
-    static const char *labels[GMENU_COUNT] = { "Resume", "Restart from the beginning", "Quit to Retro Games" };
+    const char *labels[GMENU_COUNT] = { "Resume", game_is_native() ? "Back to the title screen" : "Restart from the beginning",
+                                        "Quit to Retro Games" };
     for (int i = 0; i < GMENU_COUNT; i++) {
         int sel = i == G.game_menu_sel;
         draw_rrect(s, px + S(24), y, pw - S(48), bh, bh / 2, sel ? C_ACCENT : C_ROW_SEL);
@@ -3333,6 +3379,33 @@ static void draw_game_menu(surface_t *s)
     }
 }
 
+/* the menu button, and the touch controls or the key help beside (or over) the picture */
+static void game_overlay(surface_t *s, int side, int hits)
+{
+    gpad_hits = hits;
+    if (game_is_native()) { /* the picture fills the screen: the controls lie over it */
+        gpad_pill(s, W - S(124), S(20), S(104), S(38), "\xE2\x98\xB0  Menu", A_G_OPEN_MENU, 0, 0);
+        if (G.touch_mode)
+            draw_game_pad(s, MIN(W / 4, S(230)));
+    } else if (side >= S(140)) {
+        gpad_pill(s, S(20), S(20), S(104), S(38), "\xE2\x98\xB0  Menu", A_G_OPEN_MENU, 0, 0);
+        if (G.touch_mode) {
+            draw_game_pad(s, side);
+        } else {
+            int ty = S(80), tw = side - S(40);
+            static const char *help[] = { "Arrows", "move", "X / K", "A button", "Z / J", "B button", "Enter",
+                                          "Start", "Backspace", "Select", "Esc", "menu" };
+            for (size_t i = 0; i + 1 < ARRAY_LEN(help) && ty < H - S(40); i += 2) {
+                text(s, 1, 14, S(24), ty, 0xFF8A8A90u, help[i], tw);
+                text(s, 0, 14, S(24), ty + S(18), 0xFF5E5E66u, help[i + 1], tw);
+                ty += S(46);
+            }
+            text_wrap(s, 0, 13, W - side + S(20), S(24), 0xFF5E5E66u, game_title(), side - S(40), 3, 0);
+        }
+    }
+    gpad_hits = 1;
+}
+
 void ui_render_game(int dirty)
 {
     surface_t *s = gfx_surface();
@@ -3340,11 +3413,21 @@ void ui_render_game(int dirty)
         return;
     frame_begin(s);
     gfx_unclip(s);
+    int gw0, gh0, k;
+    game_frame_size(&gw0, &gh0, &k);
+    size_t need = (size_t)gw0 * (size_t)gh0;
+    if (G.game_px_cap < need) {
+        G.game_px = xrealloc(G.game_px, need * 4);
+        G.game_px_cap = need;
+        G.game_px_ok = 0;
+    }
     if (game_take_frame(G.game_px))
         G.game_px_ok = 1;
-    int k = MAX(1, MIN(W / GAME_W, H / GAME_H));
-    int gw = GAME_W * k, gh = GAME_H * k;
+    if (!k)
+        k = MAX(1, MIN(W / gw0, H / gh0));
+    int gw = gw0 * k, gh = gh0 * k;
     int dx = (W - gw) / 2, dy = (H - gh) / 2;
+    int native = game_is_native();
     int full = (dirty & DIRTY_FULL) || dx != GX || dy != GY || k != GK || G.game_menu;
     if (full) {
         GX = dx;
@@ -3356,35 +3439,24 @@ void ui_render_game(int dirty)
         hits_clear(HIT_DIALOG);
         draw_rect(s, 0, 0, W, H, 0xFF0B0B0Eu);
         if (G.game_px_ok)
-            blit_game(s, G.game_px, k, dx, dy);
+            blit_game(s, G.game_px, gw0, gh0, k, dx, dy);
         else
             draw_rect(s, dx, dy, gw, gh, 0xFF000000u);
         hit_add(dx, dy, gw, gh, A_G_PAD, 0, HIT_CONTENT); /* the picture: no button */
-        int side = dx;
-        if (side >= S(140)) {
-            gpad_pill(s, S(20), S(20), S(104), S(38), "\xE2\x98\xB0  Menu", A_G_OPEN_MENU, 0, 0);
-            if (G.touch_mode) {
-                draw_game_pad(s, side);
-            } else {
-                int ty = S(80), tw = side - S(40);
-                static const char *help[] = { "Arrows", "move", "X / K", "A button", "Z / J", "B button", "Enter",
-                                              "Start", "Backspace", "Select", "Esc", "menu" };
-                for (size_t i = 0; i + 1 < ARRAY_LEN(help) && ty < H - S(40); i += 2) {
-                    text(s, 1, 14, S(24), ty, 0xFF8A8A90u, help[i], tw);
-                    text(s, 0, 14, S(24), ty + S(18), 0xFF5E5E66u, help[i + 1], tw);
-                    ty += S(46);
-                }
-                text_wrap(s, 0, 13, W - side + S(20), S(24), 0xFF5E5E66u, game_title(), side - S(40), 3, 0);
-            }
-        }
+        game_overlay(s, dx, 1);
         if (G.game_menu)
             draw_game_menu(s);
         gfx_present(0, 0, W, H);
         return;
     }
     if (G.game_px_ok) {
-        blit_game(s, G.game_px, k, dx, dy);
-        gfx_present(dx, dy, gw, gh);
+        blit_game(s, G.game_px, gw0, gh0, k, dx, dy);
+        if (native) { /* the controls lie over the picture: draw them again */
+            game_overlay(s, dx, 0);
+            gfx_present(0, 0, W, H);
+        } else {
+            gfx_present(dx, dy, gw, gh);
+        }
     }
 }
 
