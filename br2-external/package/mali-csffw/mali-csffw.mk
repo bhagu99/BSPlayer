@@ -8,12 +8,12 @@
 MALI_CSFFW_VERSION = 20261124
 MALI_CSFFW_SITE = https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$(MALI_CSFFW_VERSION)/arm/mali/arch10.8
 MALI_CSFFW_SOURCE = mali_csffw.bin
-MALI_CSFFW_EXTRA_DOWNLOADS = https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$(MALI_CSFFW_VERSION)/LICENCE.mali-csffw-vpu
+MALI_CSFFW_EXTRA_DOWNLOADS = https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$(MALI_CSFFW_VERSION)/LICENCE.mali_csffw
 MALI_CSFFW_LICENSE = Redistributable, no modification (Arm)
-MALI_CSFFW_LICENSE_FILES = LICENCE.mali-csffw-vpu
+MALI_CSFFW_LICENSE_FILES = LICENCE.mali_csffw
 
 define MALI_CSFFW_EXTRACT_CMDS
-	cp $(MALI_CSFFW_DL_DIR)/mali_csffw.bin $(MALI_CSFFW_DL_DIR)/LICENCE.mali-csffw-vpu $(@D)/
+	cp $(MALI_CSFFW_DL_DIR)/mali_csffw.bin $(MALI_CSFFW_DL_DIR)/LICENCE.mali_csffw $(@D)/
 endef
 
 define MALI_CSFFW_INSTALL_TARGET_CMDS
