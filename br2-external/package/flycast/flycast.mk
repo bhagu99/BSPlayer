@@ -15,6 +15,8 @@ FLYCAST_SUPPORTS_IN_SOURCE_BUILD = NO
 
 # OpenGL ES through the system SDL2 (KMS/DRM): no Vulkan, no breakpad, no Lua,
 # no OpenMP (the musl toolchain has no libgomp); bundled libzip and libchdr.
+# Its bundled libusb (DreamPicoPort controller support) must not want udev:
+# the image has mdev, no libudev.
 FLYCAST_CONF_OPTS = \
 	-DCMAKE_VERBOSE_MAKEFILE=ON \
 	-DUSE_HOST_SDL=ON \
@@ -35,7 +37,8 @@ FLYCAST_CONF_OPTS = \
 	-DUSE_HOST_GLSLANG=OFF \
 	-DENABLE_LOG=OFF \
 	-DENABLE_GDB_SERVER=OFF \
-	-DENABLE_CTEST=OFF
+	-DENABLE_CTEST=OFF \
+	-DLIBUSB_ENABLE_UDEV=OFF
 
 define FLYCAST_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/buildroot-build/flycast $(TARGET_DIR)/usr/bin/flycast
