@@ -41,6 +41,7 @@ typedef struct {
     unsigned stick_dir, hat_dir, dir; /* PD_* bits */
     /* touch test (Settings): every device, used or not, with its latest event */
     int ignored; /* open only for the touch test: events are counted, not used */
+    int keyish;  /* has keys or buttons: grabbed in appliance mode */
     int tool_btn; /* contact reported as BTN_TOOL_FINGER / BTN_TOOL_PEN (no BTN_TOUCH) */
     unsigned short vid, pid;
     int last_type, last_code, last_value;
@@ -55,6 +56,7 @@ static int ndev;
 static int ino_fd = -1;
 static int input_wd = -1; /* watch on /dev/input (it may appear later) */
 static int grab_mode;
+static int grab_off; /* input_set_grab(0): another program reads the keys */
 static int64_t rescan_at;
 static int monitor; /* touch test: keep unused devices open too */
 
@@ -146,7 +148,8 @@ static void dev_open(const char *name)
             if (TEST_BIT(pad_axes[k], abs) && ioctl(fd, EVIOCGABS(pad_axes[k]), &d->pax[k]) == 0)
                 d->has_pax[k] = d->pax[k].maximum > d->pax[k].minimum;
     }
-    if (grab_mode && has_key)
+    d->keyish = has_key;
+    if (grab_mode && !grab_off && has_key)
         ioctl(fd, EVIOCGRAB, 1);
     str_copy(d->label, sizeof d->label, dname);
     LOG("input: %s '%s' %04x:%04x%s st=%d mt=%d btn=%d x %d..%d y %d..%d", path, dname, id.vendor, id.product,
@@ -182,6 +185,17 @@ static void watch_input_dir(void)
     input_wd = inotify_add_watch(ino_fd, "/dev/input", IN_CREATE | IN_ATTRIB);
     if (input_wd >= 0)
         scan_dir();
+}
+
+void input_set_grab(int on)
+{
+    grab_off = !on;
+    if (!grab_mode)
+        return;
+    for (int i = 0; i < ndev; i++)
+        if (devs[i].keyish)
+            ioctl(devs[i].fd, EVIOCGRAB, on ? 1 : 0);
+    LOG("input: keys %s", on ? "grabbed again" : "released for another program");
 }
 
 int input_init(int grab)

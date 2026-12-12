@@ -4,7 +4,8 @@
  * Games come from two places on the mounted storage:
  *   <drive>/Games/Homebrew Hub/catalog.tsv   the library gamesync.py
  *                                            downloaded (one folder a game)
- *   <drive>/Games, <drive>/ROMs              the user's own .gb/.gbc files
+ *   <drive>/Games, <drive>/ROMs              the user's own .gb/.gbc files, and
+ *                                            Dreamcast discs (.chd/.gdi/.cdi/.cue)
  * Nothing needs a network once they are there.
  *
  * The emulator (Peanut-GB, peanut_gb.h) runs in its own thread at the Game
@@ -17,7 +18,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { GP_GB, GP_GBC, GP_NATIVE };  /* platform: Game Boy, Game Boy Color, built into the player (Cab Rush) */
+/* platform: Game Boy, Game Boy Color, built into the player (Cab Rush),
+ * Dreamcast / NAOMI (runs in Flycast, dc.h; listed only where it is installed) */
+enum { GP_GB, GP_GBC, GP_NATIVE, GP_DC };
 enum { GK_GAME, GK_DEMO, GK_OTHER }; /* kind: game, demo, tool/music */
 
 typedef struct {

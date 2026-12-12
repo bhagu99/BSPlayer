@@ -3,6 +3,29 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.11.0 - 2026-12-12
+
+**Dreamcast and NAOMI games in Flycast, on the Orange Pi 5 Plus.**
+
+- The Orange Pi 5 Plus image now has **Flycast**, the open-source Dreamcast
+  emulator, for your own games: put disc images (`.chd`, `.gdi`, `.cdi`,
+  `.cue`) in `Games` or `ROMs` on the drive and they appear in **Retro Games**
+  with a *DREAMCAST* badge; NAOMI / Atomiswave ROM sets are listed from folders
+  named after them. No game and no BIOS is in the image. Opening one hands the
+  display, the keys, the game pads and the sound output to Flycast; Tab opens
+  its menu, and holding Esc or a pad's Home button for a second brings
+  BSPlayer back, with the music where it was. Flycast's settings, VMU files
+  and save states are kept in the data partition.
+- Under the hood: the Mali-G610 GPU is driven by the kernel's panthor driver
+  (loaded on first use) with its firmware from linux-firmware, Mesa 24.2 with
+  the panfrost driver, and SDL2 on KMS/DRM with OpenGL ES. The Raspberry Pi 3B
+  image is unchanged and does not list these files.
+- Retro Games has a *Dreamcast* filter; the page header names the platforms
+  the board can play.
+- CI: the manual "Run workflow" button takes a list of boards to build.
+- Not yet tried on the board: CI builds the image and runs the player with a
+  stand-in for Flycast (`tests/fake-flycast.sh`).
+
 ## 1.10.0 - 2026-12-12
 
 **Cab Rush: a built-in arcade taxi game.**

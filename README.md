@@ -8,7 +8,8 @@ with voice guidance, and the phone's other car apps, on the player's screen (new
 **Retro Games** (new in 1.9.0) plays Game Boy and Game Boy Color games: download the free
 Homebrew Hub library once (over 1,300 games, demos and tools) and it plays offline from then on.
 It also comes with **Cab Rush** (new in 1.10.0), an arcade taxi game built into the player: pick up
-fares, race them across the city against the clock, and beat your best score.
+fares, race them across the city against the clock, and beat your best score. On the Orange Pi 5
+Plus it runs your own **Dreamcast** games too, in Flycast (new in 1.11.0).
 It opens on a **Home** dashboard with a tile for every menu.
 
 | Board | Image | Status |
@@ -177,10 +178,11 @@ starts in the background, and the clock must be set from the internet first). Ag
 private videos, and anything that needs a sign-in, cannot be played. Playing YouTube outside
 YouTube's own apps is not allowed by YouTube's terms of service; that is your decision.
 
-### Retro Games: Cab Rush, Game Boy and Game Boy Color
-**Retro Games** (key 5) has a built-in arcade game, **Cab Rush**, and plays Game Boy (`.gb`) and
-Game Boy Color (`.gbc`) games, with sound, on the built-in emulator. Games run offline: nothing is
-streamed.
+### Retro Games: Cab Rush, Game Boy, Game Boy Color and Dreamcast
+**Retro Games** (key 5) has a built-in arcade game, **Cab Rush**, plays Game Boy (`.gb`) and
+Game Boy Color (`.gbc`) games, with sound, on the built-in emulator, and on the Orange Pi 5 Plus
+runs your own Dreamcast and NAOMI games in **Flycast** (new in 1.11.0). Games run offline: nothing
+is streamed.
 
 **Cab Rush** is an original top-down arcade taxi game, always there, no download needed. People wave
 at the kerb; stop next to one to pick them up, then race to where they want to go (the arrow and the
@@ -204,7 +206,23 @@ sounds are BSPlayer's own.
 * **Your own games:** put `.gb` / `.gbc` files in a folder called `Games` or `ROMs` on the drive.
   Only use games you own or that are free to play. Game Boy Advance games are not supported.
 * **Finding games:** search by title, developer or tag; filters for Recent, Game Boy, Game Boy
-  Color, Games only, Demos and tools, and your own games (F cycles them).
+  Color, Dreamcast, Games only, Demos and tools, and your own games (F cycles them).
+* **Dreamcast and NAOMI (Orange Pi 5 Plus only):** the image has [Flycast](https://github.com/flyinghead/flycast),
+  the open-source Dreamcast emulator, but no games and no BIOS: you bring your own copies.
+  Put disc images (`.chd`, `.gdi` with its track files, `.cdi`, or `.cue` with `.bin`) in `Games` or
+  `ROMs` on the drive; they show up with a *DREAMCAST* badge and open in Flycast. NAOMI and
+  Atomiswave ROM sets (`.zip`) are listed when they sit in a folder whose name contains *naomi*,
+  *arcade* or *dreamcast*, and need their BIOS set (`naomi.zip`) in the same folder. Dreamcast
+  discs boot without a BIOS (Flycast has its own); put `dc_boot.bin` / `dc_flash.bin` next to the
+  game or in a `bios` folder beside it if you want the real one. Flycast's settings, VMU files and
+  save states live in `/data/tinymusic/games/dreamcast`. While a game runs Flycast has the whole
+  screen, the keyboard, the game pads and the sound output: **Tab** opens its menu (settings,
+  controller mapping, save states, *Exit*), and **holding Esc or a pad's Home button for a second**
+  brings you back to BSPlayer. Its default keys: arrows = D-pad, X / C / S / D = A / B / X / Y,
+  Enter = Start, F / V = triggers, I / J / K / L = analog stick; USB game pads are mapped
+  automatically. Dreamcast emulation needs the Orange Pi's Mali-G610 GPU (Mesa panfrost, the
+  panthor kernel driver): the Raspberry Pi 3B does not list these files. Frame rates on the board are
+  not measured yet.
 * **Controls:**
 
   | Game Boy | Keyboard | Game pad |
@@ -535,6 +553,8 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | Android Auto with a real phone (USB, Google Maps, sound) | **Not yet tested** | Android Auto section |
 | Cab Rush: a game starts, the cab drives, turns, brakes, the clock runs out, sound plays | **CI**, headless | `--taxi-test`, `tests/host-test.sh` |
 | Cab Rush in the player: full screen, touch controls, quit back to the list | **Simulated**: off-screen render | `--render-test` (`*-cab-rush*.png`) |
+| Dreamcast: a `.chd` is listed, Flycast is started with the display, keys and sound handed over, the player comes back | **Simulated** with a stand-in for Flycast (`tests/fake-flycast.sh`) | `--render-test`, `tests/host-test.sh` |
+| Dreamcast on the Orange Pi 5 Plus: GPU driver, Flycast speed, sound, back to the player | **Not yet tested on hardware** | Retro Games section |
 | OS image builds, size report | **CI** | `image` job, `size-report.txt` |
 | YouTube: search, play (picture + sound), seeking, through the helper's stream proxy | **Live, on a PC** before each YouTube change (not in CI: YouTube blocks data-centre addresses) | `tests/youtube-live.py --ytdlp yt-dlp --js node` (and `--js none`) |
 | Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |

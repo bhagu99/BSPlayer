@@ -1,6 +1,7 @@
 /* games.c - Retro Games: game list, downloader, emulator thread (see games.h) */
 #include "games.h"
 #include "audio.h"
+#include "dc.h"
 #include "gbapu.h"
 #include "library.h"
 #include "taxi.h"
@@ -55,6 +56,7 @@ static unsigned events;
 static pthread_mutex_t ev_lk = PTHREAD_MUTEX_INITIALIZER;
 
 static int screen_w = 1280, screen_h = 720; /* for the built-in game's picture */
+static int dc_on;                            /* Flycast is installed: list Dreamcast files */
 static int native;                           /* the built-in game runs, not the emulator */
 
 static void notify(unsigned ev);
@@ -338,6 +340,24 @@ static void scan_own(const char *dir, int depth, int *budget)
             if (S_ISDIR(st.st_mode)) {
                 if (strcmp(n, "Homebrew Hub") != 0)
                     scan_own(p, depth + 1, budget);
+            } else if (S_ISREG(st.st_mode) && dc_on && st.st_size > 0 && dc_file_kind(p)) {
+                char *id = xasprintf("file:%s", n);
+                if (!has_id(id)) {
+                    game_t *g = game_add();
+                    g->id = id;
+                    id = NULL;
+                    g->title = title_from_filename(p);
+                    g->dev = xstrdup("");
+                    g->date = xstrdup("");
+                    g->tags = xstrdup(dc_file_kind(p) == DC_ARCADE ? "NAOMI, Arcade, Flycast" : "Dreamcast, Flycast");
+                    g->rom = xstrdup(p);
+                    g->img = own_image(p);
+                    g->platform = GP_DC;
+                    g->kind = GK_GAME;
+                    g->own = 1;
+                    g->played = recent_time(g->id);
+                }
+                free(id);
             } else if (S_ISREG(st.st_mode) && is_rom(n) && st.st_size >= 0x150 && st.st_size <= ROM_MAX) {
                 char *id = xasprintf("file:%s", n);
                 if (!has_id(id)) {
@@ -368,6 +388,7 @@ void games_rescan(void)
     for (int i = 0; i < GL.n; i++)
         game_free(&GL.v[i]);
     GL.n = 0;
+    dc_on = dc_available();
     /* the built-in game comes first and needs no download */
     game_t *b = game_add();
     b->id = xstrdup("builtin:cab-rush");
@@ -964,6 +985,10 @@ static void emu_release(void)
 int game_start(const game_t *g, char *err, size_t n)
 {
     game_stop();
+    if (g->platform == GP_DC) { /* main.c starts Flycast instead (dc.h) */
+        snprintf(err, n, "%s runs in Flycast", g->title);
+        return -1;
+    }
     if (g->platform == GP_NATIVE) {
         str_copy(E.title, sizeof E.title, g->title);
         E.error[0] = 0;

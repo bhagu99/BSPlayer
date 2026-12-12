@@ -1,0 +1,7 @@
+config BR2_PACKAGE_MALI_CSFFW
+	bool "mali-csffw"
+	help
+	  Firmware for Arm Mali CSF GPUs (Mali-G610 of the RK3588),
+	  arm/mali/arch10.8/mali_csffw.bin from linux-firmware, needed
+	  by the panthor kernel driver. Buildroot 2024.02's linux-firmware
+	  (20240115) predates it, so it is fetched on its own here.

@@ -54,3 +54,22 @@ BR2_PACKAGE_LINUX_FIRMWARE_RTL_87XX_BT=y
 BR2_PACKAGE_LINUX_FIRMWARE_RTL_88XX_BT=y
 # 2.5G Ethernet (RTL8125B)
 BR2_PACKAGE_LINUX_FIRMWARE_RTL_8169=y
+
+# ---------------------------------------------------------------- Dreamcast (Flycast)
+# Flycast runs the user's own Dreamcast / NAOMI games on the Mali-G610 GPU:
+# panthor kernel driver (linux.fragment) + its firmware, Mesa's panfrost
+# driver (build.sh moves Mesa to 24.2, the first release that knows the G610),
+# SDL2 on KMS/DRM with OpenGL ES. Only this board has the GPU power for it.
+BR2_PACKAGE_MALI_CSFFW=y
+BR2_PACKAGE_LIBDRM=y
+BR2_PACKAGE_MESA3D=y
+BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_PANFROST=y
+BR2_PACKAGE_MESA3D_OPENGL_EGL=y
+BR2_PACKAGE_MESA3D_OPENGL_ES=y
+BR2_PACKAGE_MESA3D_GBM=y
+BR2_PACKAGE_SDL2=y
+BR2_PACKAGE_SDL2_KMSDRM=y
+BR2_PACKAGE_SDL2_OPENGLES=y
+BR2_PACKAGE_LIBCURL=y
+BR2_PACKAGE_LIBCURL_OPENSSL=y
+BR2_PACKAGE_FLYCAST=y

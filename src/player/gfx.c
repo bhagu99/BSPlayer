@@ -35,6 +35,9 @@ static struct {
     int roff, goff, boff; /* fbdev 32 bpp channel offsets */
     uint32_t fb_id, crtc_id, conn_id, handle;
     int crtc_idx;
+    int card;     /* /dev/dri/card<card> */
+    int released; /* another program has the display (gfx_release) */
+    struct drm_mode_modeinfo mode;
     int cur_x, cur_y, cur_vis, cur_drawn, cur_dx, cur_dy, cur_scale;
 } X = { .fd = -1 };
 
@@ -208,6 +211,7 @@ static int drm_try(const char *dev)
             if (crtcs[c] == crtc)
                 X.crtc_idx = (int)c;
         X.conn_id = conns[i];
+        X.mode = mode;
         X.handle = cd.handle;
         X.s.w = mode.hdisplay;
         X.s.h = mode.vdisplay;
@@ -292,7 +296,8 @@ int gfx_init(int mem_w, int mem_h)
         char dev[32];
         for (int i = 0; i < 4 && X.backend == BK_NONE; i++) {
             snprintf(dev, sizeof dev, "/dev/dri/card%d", i);
-            drm_try(dev);
+            if (drm_try(dev) == 0)
+                X.card = i;
         }
         if (X.backend == BK_NONE && !getenv("TINYMUSIC_NO_FBDEV")) {
             /* No connected DRM display: prefer a dedicated panel framebuffer
@@ -437,7 +442,7 @@ static void cursor_draw(void)
 
 void gfx_present(int x, int y, int w, int h)
 {
-    if (!X.map)
+    if (!X.map || X.released)
         return;
     copy_rect(x, y, w, h);
     if (X.cur_vis) {
@@ -448,7 +453,7 @@ void gfx_present(int x, int y, int w, int h)
 
 void gfx_set_cursor(int x, int y, int visible)
 {
-    if (!X.map)
+    if (!X.map || X.released)
         return;
     if (X.cur_drawn && (x != X.cur_dx || y != X.cur_dy || !visible))
         cursor_erase();
@@ -458,6 +463,57 @@ void gfx_set_cursor(int x, int y, int visible)
     vlayer_cursor(visible);
     if (visible && !X.cur_drawn)
         cursor_draw();
+}
+
+/* ---------------- handing the display to another program ---------------- */
+
+int gfx_release(void)
+{
+    if (X.backend == BK_NONE || X.released)
+        return -1;
+    if (X.backend == BK_DRM) {
+        gfx_vlayer_hide();
+        if (X.cur_drawn)
+            cursor_erase();
+        if (xioctl(X.fd, DRM_IOCTL_DROP_MASTER, NULL) < 0)
+            LOG("gfx: cannot drop the DRM master: %s", strerror(errno));
+    }
+    X.released = 1;
+    LOG("gfx: display handed over");
+    return 0;
+}
+
+void gfx_reacquire(void)
+{
+    if (!X.released)
+        return;
+    X.released = 0;
+    if (X.backend != BK_DRM) {
+        if (X.map)
+            copy_rect(0, 0, X.s.w, X.s.h);
+        return;
+    }
+    if (xioctl(X.fd, DRM_IOCTL_SET_MASTER, NULL) < 0)
+        LOG("gfx: cannot take the DRM master back: %s", strerror(errno));
+    /* the other program set its own mode: put our buffer back on the screen */
+    struct drm_mode_crtc sc;
+    memset(&sc, 0, sizeof sc);
+    sc.crtc_id = X.crtc_id;
+    sc.fb_id = X.fb_id;
+    sc.set_connectors_ptr = (uintptr_t)&X.conn_id;
+    sc.count_connectors = 1;
+    sc.mode = X.mode;
+    sc.mode_valid = 1;
+    if (xioctl(X.fd, DRM_IOCTL_MODE_SETCRTC, &sc) < 0)
+        LOG("gfx: SETCRTC after the hand-over failed: %s", strerror(errno));
+    X.cur_drawn = 0;
+    copy_rect(0, 0, X.s.w, X.s.h);
+    LOG("gfx: display back");
+}
+
+int gfx_card(void)
+{
+    return X.card;
 }
 
 /* ---------------- KMS planes: the video layer ----------------

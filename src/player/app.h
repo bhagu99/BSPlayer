@@ -33,7 +33,7 @@ enum { V_HOME, V_NOW, V_LIBRARY, V_VIDEOS, V_GAMES, V_YOUTUBE, V_YTMUSIC, V_AAUT
 #define SEARCH_KINDS (YT_KINDS + 1)
 
 /* Retro Games filter chips */
-enum { GCHIP_ALL, GCHIP_RECENT, GCHIP_GB, GCHIP_GBC, GCHIP_GAMES, GCHIP_DEMOS, GCHIP_OWN, GCHIP_COUNT };
+enum { GCHIP_ALL, GCHIP_RECENT, GCHIP_GB, GCHIP_GBC, GCHIP_DC, GCHIP_GAMES, GCHIP_DEMOS, GCHIP_OWN, GCHIP_COUNT };
 
 /* the menu on the game screen (Esc) */
 enum { GMENU_RESUME, GMENU_RESTART, GMENU_QUIT, GMENU_COUNT };
@@ -257,6 +257,8 @@ typedef struct {
     unsigned games_gen_seen, gsync_gen_seen;
     int game_cols, game_row_h; /* grid geometry from the last render */
     int game_full;       /* the game screen is up */
+    int dc_full;         /* Flycast runs: the display, the keys and the sound card are its */
+    int64_t dc_hold;     /* Esc / Home held since (ms), 0 = not held: a long press ends Flycast */
     /* touch screen test (Settings): USB touch controllers, their drivers, live touches */
     int tt_full;
     tdev_t tt_dev[TD_MAX];

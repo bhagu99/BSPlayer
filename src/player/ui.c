@@ -6,6 +6,7 @@
  * on screen. */
 #include "app.h"
 #include "taxi.h"
+#include "dc.h"
 #include "input.h"
 #include "media.h"
 #include "net.h"
@@ -1927,6 +1928,7 @@ static void draw_home(surface_t *s, int x, int y, int w, int h)
             text(s, 1, 19, tx, y + S(36), C_TEXT, GL.v[lg].title, tw);
             text(s, 0, 15, tx, y + S(64), C_DIM,
                  GL.v[lg].platform == GP_NATIVE ? "Built-in arcade game"
+                 : GL.v[lg].platform == GP_DC   ? "Dreamcast, in Flycast"
                  : GL.v[lg].platform == GP_GBC  ? "Game Boy Color"
                                                 : "Game Boy",
                  tw);
@@ -1996,8 +1998,8 @@ static void draw_home(surface_t *s, int x, int y, int w, int h)
 
 static const char *gchip_name(int c)
 {
-    static const char *n[GCHIP_COUNT] = { "All", "Recent", "Game Boy", "Game Boy Color", "Games", "Demos & more",
-                                          "My files" };
+    static const char *n[GCHIP_COUNT] = { "All",   "Recent",       "Game Boy", "Game Boy Color", "Dreamcast",
+                                          "Games", "Demos & more", "My files" };
     return n[CLAMP(c, 0, GCHIP_COUNT - 1)];
 }
 
@@ -2115,11 +2117,13 @@ static void draw_games(surface_t *s, int x, int y, int w, int h)
 
     /* chips */
     int cy = y + sh + S(14), chh = S(34), cx = x;
-    int own = 0;
-    for (int i = 0; i < GL.n; i++)
+    int own = 0, dcn = 0;
+    for (int i = 0; i < GL.n; i++) {
         own += GL.v[i].own;
+        dcn += GL.v[i].platform == GP_DC;
+    }
     for (int c = 0; c < GCHIP_COUNT; c++) {
-        if (c == GCHIP_OWN && !own)
+        if ((c == GCHIP_OWN && !own) || (c == GCHIP_DC && !dcn))
             continue;
         int act = c == G.gchip;
         const char *lab = gchip_name(c);
@@ -2189,11 +2193,17 @@ static void draw_games(surface_t *s, int x, int y, int w, int h)
                 draw_rrect(s, px - S(4), py - S(4), cw + S(8), th + S(8), S(12), C_ACCENT);
             game_picture(s, g, px, py, cw, th, S(9));
             /* platform badge */
-            int nat = g->platform == GP_NATIVE;
-            const char *badge = nat ? "ARCADE" : g->platform == GP_GBC ? "COLOR" : "GB";
+            int nat = g->platform == GP_NATIVE, dc = g->platform == GP_DC;
+            const char *badge = nat ? "ARCADE"
+                                : dc  ? (g->tags && strstr(g->tags, "NAOMI") ? "NAOMI" : "DREAMCAST")
+                                : g->platform == GP_GBC ? "COLOR"
+                                                        : "GB";
             int bw2 = text_w(1, 11, badge) + S(12), bh2 = S(20);
             draw_rrect(s, px + S(8), py + S(8), bw2, bh2, S(5),
-                       nat ? 0xFFF2C318u : g->platform == GP_GBC ? OPAQUE(view_hue[V_GAMES]) : 0xD0303030u);
+                       nat  ? 0xFFF2C318u
+                       : dc ? 0xFFE8601Cu
+                       : g->platform == GP_GBC ? OPAQUE(view_hue[V_GAMES])
+                                               : 0xD0303030u);
             text_center(s, 1, 11, px + S(8) + bw2 / 2, py + S(8) + (bh2 - text_h(1, 11)) / 2,
                         nat ? 0xFF202020u : 0xFFFFFFFFu, badge, 0);
             int ty = py + th + S(7);
@@ -2244,8 +2254,9 @@ static void draw_view(surface_t *s, int x, int w, int ch)
     case V_GAMES: {
         char a[32];
         int shown = G.gfn;
-        snprintf(sub, sizeof sub, "%s%s \xC2\xB7 Game Boy & Game Boy Color \xC2\xB7 Enter play \xC2\xB7 F filter",
-                 fmt_num(a, sizeof a, shown), shown == 1 ? " game" : " games");
+        snprintf(sub, sizeof sub, "%s%s \xC2\xB7 %s \xC2\xB7 Enter play \xC2\xB7 F filter", fmt_num(a, sizeof a, shown),
+                 shown == 1 ? " game" : " games",
+                 dc_available() ? "Dreamcast, Game Boy & Game Boy Color" : "Game Boy & Game Boy Color");
         draw_header(s, x, w, "Retro Games", sub);
         draw_games(s, x, ly, w, lh);
         break;

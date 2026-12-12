@@ -16,6 +16,9 @@ on:
       buildroot_version:
         description: Buildroot release to build against
         default: '2024.02.10'
+      boards:
+        description: Boards to build (space separated; rpi3b opi5plus)
+        default: 'rpi3b opi5plus'
 
 permissions:
   contents: write   # needed to attach files to GitHub releases on tags
@@ -88,22 +91,39 @@ jobs:
   # Full OS images with Buildroot (inside the project's Docker build image),
   # one job per board, running in parallel.
   # ---------------------------------------------------------------------------
+  # Which boards to build: all of them for a tag, the "boards" input for a
+  # manual run (one board alone is enough to test a change to that image).
+  boards:
+    name: Boards
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - id: pick
+        run: |
+          want="${{ github.event.inputs.boards || 'rpi3b opi5plus' }}"
+          items=""
+          for b in $want; do
+            case "$b" in
+              rpi3b)    items="$items{\"board\":\"rpi3b\",\"name\":\"Raspberry Pi 3B\",\"suffix\":\"RPi3B\"}," ;;
+              opi5plus) items="$items{\"board\":\"opi5plus\",\"name\":\"Orange Pi 5 Plus\",\"suffix\":\"OrangePi5Plus\"}," ;;
+              *) echo "::error::unknown board $b"; exit 1 ;;
+            esac
+          done
+          [ -n "$items" ] || { echo "::error::no board selected"; exit 1; }
+          echo "matrix={\"include\":[${items%,}]}" >> "$GITHUB_OUTPUT"
+          echo "building: $want"
+
   image:
     name: OS image - ${{ matrix.name }}
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    needs: [player, android-auto]
+    needs: [player, android-auto, boards]
     timeout-minutes: 330
     strategy:
       fail-fast: false        # one board failing must not cancel the other
-      matrix:
-        include:
-          - board: rpi3b
-            name: Raspberry Pi 3B
-            suffix: RPi3B
-          - board: opi5plus
-            name: Orange Pi 5 Plus
-            suffix: OrangePi5Plus
+      matrix: ${{ fromJSON(needs.boards.outputs.matrix) }}
     env:
       BOARD: ${{ matrix.board }}
       DEPLOY: output/${{ matrix.board }}/deploy

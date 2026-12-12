@@ -864,6 +864,7 @@ static struct {
     int dec_eof;
 
     int paused;
+    int release; /* audio_release_device(): keep the PCM closed */
     double base_pos;
     uint64_t frames_out;
     long delay;
@@ -1212,6 +1213,15 @@ static void *out_main(void *arg)
             retry_at = 0;
             reported = 0;
         }
+        if (A.release) { /* another program has the sound card */
+            if (pcm) {
+                snd_pcm_close(pcm);
+                pcm = NULL;
+                pcm_paused = 0;
+            }
+            pthread_cond_wait(&A.cv, &A.lk);
+            continue;
+        }
         if (seen_gen != A.gen) {
             seen_gen = A.gen;
             if (pcm) {
@@ -1549,6 +1559,14 @@ void audio_set_paused(int paused)
         A.st.state = AS_PAUSED;
     else if (!paused && A.st.state == AS_PAUSED)
         A.st.state = AS_PLAYING;
+    pthread_cond_broadcast(&A.cv);
+    pthread_mutex_unlock(&A.lk);
+}
+
+void audio_release_device(int on)
+{
+    pthread_mutex_lock(&A.lk);
+    A.release = on;
     pthread_cond_broadcast(&A.cv);
     pthread_mutex_unlock(&A.lk);
 }

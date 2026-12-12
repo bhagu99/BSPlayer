@@ -27,7 +27,7 @@ TM_CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-
 TM_LDLIBS  := $(shell $(PKG_CONFIG) --libs $(PKGS)) -lpthread -lm
 
 SRCS := main.c ui.c theme.c aa.c audio.c eq.c bt.c media.c library.c gfx.c font.c input.c settings.c util.c video.c videopos.c net.c yt.c osk.c \
-        games.c gbapu.c taxi.c touchdrv.c
+        games.c gbapu.c taxi.c touchdrv.c dc.c
 OBJS := $(SRCS:.c=.o)
 
 all: tinymusic

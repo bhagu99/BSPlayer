@@ -12,7 +12,8 @@
 #     --touch-driver-test: switches the driver of a fake USB touch controller (fake sysfs)
 #  4. --render-test: renders every UI view off-screen at 1920x1080 and 1280x720,
 #     including Android Auto with a fake phone (tests/fake-bsp-aa.py streams
-#     H.264; the picture must show and touch/keys must reach the "phone")
+#     H.264; the picture must show and touch/keys must reach the "phone") and
+#     a Dreamcast game started in a stand-in for Flycast (tests/fake-flycast.sh)
 #  5. converts the screenshots to PNG
 #
 # Needs: build-essential pkg-config ffmpeg libasound2-dev libavformat-dev
@@ -165,13 +166,22 @@ echo "==> equalizer test"
 "$PLAYER" --eq-test | tee "$OUT/eq-test.txt"
 
 echo "==> render test"
-chmod +x "$ROOT/tests/fake-bsp-aa.py"
+chmod +x "$ROOT/tests/fake-bsp-aa.py" "$ROOT/tests/fake-flycast.sh"
+# a Dreamcast game of the user's own: listed and started in (a stand-in for) Flycast
+mkdir -p "$MUSIC/Games/Dreamcast"
+head -c 4096 /dev/zero > "$MUSIC/Games/Dreamcast/Test Drive.chd"
 for size in 1920x1080 1280x720; do
-	rm -f "$OUT/aa-commands-$size.txt"
+	rm -f "$OUT/aa-commands-$size.txt" "$OUT/flycast-$size.txt"
 	TM_AAHELPER="$ROOT/tests/fake-bsp-aa.py" FAKE_AA_H264="$OUT/android-auto.h264" TM_SYSFS="$FS" \
 		FAKE_AA_LOG="$OUT/aa-commands-$size.txt" \
+		TM_FLYCAST="$ROOT/tests/fake-flycast.sh" FAKE_FLYCAST_LOG="$OUT/flycast-$size.txt" \
 		"$PLAYER" --data "$OUT/data" --media "$MUSIC" --render-test "$OUT/screens/$size" --size "$size" \
 		2> "$OUT/render-$size.log"
+	echo "--- how Flycast was started ($size):"
+	cat "$OUT/flycast-$size.txt"
+	grep -q 'Test Drive.chd$' "$OUT/flycast-$size.txt" || { echo "dreamcast: the game file was not passed ($size)"; exit 1; }
+	grep -q '^audio:backend=alsa,alsa:device=' "$OUT/flycast-$size.txt" || { echo "dreamcast: no -config ($size)"; exit 1; }
+	grep -q '^XDG_CONFIG_HOME=.*/games/dreamcast/config$' "$OUT/flycast-$size.txt" || { echo "dreamcast: no config dir ($size)"; exit 1; }
 	echo "--- commands the fake phone received ($size):"
 	cat "$OUT/aa-commands-$size.txt"
 	# the middle of the screen is the middle of the 800x480 picture

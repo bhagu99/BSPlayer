@@ -75,6 +75,8 @@ void audio_play_push(int rate, const char *label);
 int audio_push(const int16_t *frames, int n, int max_ms);
 void audio_stop(void);
 void audio_set_paused(int paused);
+/* 1: close the sound card so another program (Flycast) can open it; 0: back */
+void audio_release_device(int on);
 void audio_seek(double pos);
 void audio_set_volume(int volume, int muted);
 /* gains_db: EQ_BANDS values in dB (see eq.h); takes effect within ~25 ms */

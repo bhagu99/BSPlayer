@@ -22,6 +22,9 @@ typedef void (*input_cb)(const in_event_t *ev, void *ud);
 
 /* grab = 1: take exclusive access so key presses never reach the console */
 int input_init(int grab);
+/* 0: let another program (Flycast) read the keyboards and pads: the grab is
+ * lifted until input_set_grab(1); nothing changes when grab was off */
+void input_set_grab(int on);
 int input_pollfds(struct pollfd *pfd, int max);
 void input_dispatch(const struct pollfd *pfd, int n, input_cb cb, void *ud);
 int input_device_count(void);

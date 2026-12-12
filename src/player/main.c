@@ -4,6 +4,7 @@
  * audio engine's eventfd and a signalfd). Decoding, output, scanning and
  * metadata probing run in their own threads (audio.c, library.c). */
 #include "app.h"
+#include "dc.h"
 #include "taxi.h"
 #include "input.h"
 #include "media.h"
@@ -2352,6 +2353,7 @@ static void gfilter_rebuild(void)
         case GCHIP_RECENT: ok = g->played != 0; break;
         case GCHIP_GB: ok = g->platform == GP_GB; break;
         case GCHIP_GBC: ok = g->platform == GP_GBC; break;
+        case GCHIP_DC: ok = g->platform == GP_DC; break;
         case GCHIP_GAMES: ok = g->kind == GK_GAME; break;
         case GCHIP_DEMOS: ok = g->kind != GK_GAME; break;
         case GCHIP_OWN: ok = g->own; break;
@@ -2379,10 +2381,82 @@ static void game_buttons_apply(void)
     game_set_buttons(G.game_menu ? 0 : (G.game_keys | G.game_touch));
 }
 
+/* Dreamcast / NAOMI: Flycast takes the display, the keys and the sound card
+ * until it ends (Tab opens its menu with Exit; holding Esc or Home ends it) */
+static void dc_open(int idx)
+{
+    const game_t *g = &GL.v[idx];
+    if (G.aa_full || G.dc_full)
+        return;
+    if (!dc_available()) {
+        toast("%s needs Flycast, which is only in the Orange Pi 5 Plus image", g->title);
+        return;
+    }
+    if (G.vp.active)
+        video_exit();
+    if (G.game_full)
+        game_close();
+    audio_get_status(&G.as);
+    if (G.as.live == LIVE_BT && G.as.state != AS_STOPPED) {
+        bt_player("Pause");
+    } else if (!G.as.live) {
+        capture_position(); /* the music continues from here afterwards (paused) */
+        if (G.set.resume_path[0])
+            G.resume_pending = 1;
+        G.set.resume_playing = 0;
+    }
+    audio_stop();
+    G.osk_want = 0;
+    G.dialog = DLG_NONE;
+    toast("Starting %s in Flycast \xE2\x80\xA6 hold Esc or Home to come back", g->title);
+    ui_render(1); /* the last picture before the hand-over */
+    G.dirty = 0;
+    audio_release_device(1);
+    input_set_grab(0);
+    gfx_release();
+    char err[200];
+    if (dc_launch(g->rom, G.data_ok ? G.data_dir : "", G.as.device, gfx_card(), err, sizeof err) < 0) {
+        gfx_reacquire();
+        input_set_grab(1);
+        audio_release_device(0);
+        toast("Cannot start Flycast: %s", err);
+        try_resume();
+        G.dirty |= DIRTY_FULL;
+        return;
+    }
+    games_mark_played(idx);
+    G.dc_full = 1;
+    G.dc_hold = 0;
+    lib_pause_thumbs(1);
+}
+
+/* Flycast ended: take everything back */
+static void dc_finish(void)
+{
+    const char *last;
+    int code = dc_result(&last);
+    gfx_reacquire();
+    input_set_grab(1);
+    audio_release_device(0);
+    G.dc_full = 0;
+    G.dc_hold = 0;
+    lib_pause_thumbs(0);
+    G.view = V_GAMES;
+    gfilter_rebuild(); /* Recent changed */
+    try_resume();
+    if (code != 0)
+        toast("Flycast stopped (%d)%s%.120s", code, last[0] ? ": " : "", last);
+    G.dirty |= DIRTY_FULL;
+}
+
 static void game_open(int idx)
 {
     if (idx < 0 || idx >= GL.n)
         return;
+    if (GL.v[idx].platform == GP_DC) {
+        dc_open(idx);
+        return;
+    }
     if (G.vp.active)
         video_exit();
     if (G.aa_full)
@@ -3736,6 +3810,16 @@ static void pointer_moved(int touch)
 static void on_input(const in_event_t *e, void *ud)
 {
     (void)ud;
+    if (G.dc_full) { /* Flycast has the screen and the keys: a long press of Esc / Home ends it */
+        if (e->type == IE_KEY &&
+            (e->code == KEY_ESC || e->code == BTN_MODE || e->code == KEY_HOMEPAGE || e->code == KEY_HOME)) {
+            if (e->value == 1 && !G.dc_hold)
+                G.dc_hold = now_ms();
+            else if (e->value == 0)
+                G.dc_hold = 0;
+        }
+        return;
+    }
     surface_t *s = gfx_surface();
     int sw = s ? s->w : 1280, sh = s ? s->h : 720;
     if (G.aa_full && e->type != IE_KEY) {
@@ -4563,6 +4647,35 @@ static int run_render_test(const char *prefix)
             rc = 1;
         printf("wrote %s\n", path);
     }
+    /* Dreamcast: the file is listed, Flycast (a stand-in script here) runs
+     * with the display handed over, and the player comes back when it ends */
+    {
+        int di = -1;
+        for (int i = 0; i < GL.n && di < 0; i++)
+            if (GL.v[i].platform == GP_DC)
+                di = i;
+        if (di < 0) {
+            printf("dreamcast: NO ENTRY (TM_FLYCAST and a .chd file in Games are needed)\n");
+            rc = 1;
+        } else {
+            printf("dreamcast: starting %s\n", GL.v[di].title);
+            G.view = V_GAMES;
+            game_open(di);
+            int was = G.dc_full;
+            int64_t t1 = now_ms();
+            while (G.dc_full && now_ms() - t1 < 5000) {
+                if (dc_poll())
+                    dc_finish();
+                usleep(20000);
+            }
+            const char *last;
+            int code = dc_result(&last);
+            printf("dreamcast: %s, %s, Flycast ended with %d (%s)\n", was ? "handed over" : "NOT HANDED OVER",
+                   G.dc_full ? "STILL AWAY" : "back in the player", code, last);
+            if (!was || G.dc_full || code != 0)
+                rc = 1;
+        }
+    }
     G.theme_idx = 0;
     /* Settings scrolled to the end: the last row and the system information */
     G.view = V_SETTINGS;
@@ -4936,7 +5049,17 @@ int main(int argc, char **argv)
         }
         if (!G.vp.active && !G.aa_full && gfx_vlayer_active())
             G.dirty |= DIRTY_FULL; /* back from a video */
-        if (G.dirty && gfx_ready()) {
+        if (G.dc_full) { /* Flycast has the display: nothing is drawn until it ends */
+            if (G.dc_hold && now_ms() - G.dc_hold >= 1200) {
+                G.dc_hold = 0;
+                dc_stop();
+            }
+            if (G.dc_hold)
+                timeout = MIN(timeout, 200);
+            if (dc_poll())
+                dc_finish();
+        }
+        if (G.dirty && gfx_ready() && !G.dc_full) {
             if (G.tt_full)
                 ui_render_touchtest();
             else if (G.game_full)
@@ -4949,7 +5072,7 @@ int main(int argc, char **argv)
                 ui_render(G.dirty & DIRTY_FULL);
             G.dirty = 0;
         }
-        if (cursor_dirty && gfx_ready()) {
+        if (cursor_dirty && gfx_ready() && !G.dc_full) {
             gfx_set_cursor(G.mouse_x, G.mouse_y, G.cursor_vis);
             cursor_dirty = 0;
         }
@@ -4962,6 +5085,7 @@ int main(int argc, char **argv)
         pfd[n++] = (struct pollfd){ .fd = yt_event_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = aa_event_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = games_event_fd(), .events = POLLIN };
+        pfd[n++] = (struct pollfd){ .fd = dc_fd(), .events = POLLIN };
         int in0 = n;
         n += input_pollfds(pfd + n, (int)ARRAY_LEN(pfd) - n);
 
@@ -4993,6 +5117,8 @@ int main(int argc, char **argv)
             handle_aa();
         if (pfd[7].revents)
             handle_games();
+        if (pfd[8].revents && G.dc_full && dc_poll())
+            dc_finish();
         input_dispatch(pfd + in0, n - in0, on_input, NULL);
     }
 
@@ -5000,6 +5126,7 @@ int main(int argc, char **argv)
         video_save_pos();
     if (G.data_ok && G.vpos_due)
         vpos_save();
+    dc_shutdown();
     games_shutdown(); /* keeps the game's progress */
     save_state_now();
     aa_shutdown();

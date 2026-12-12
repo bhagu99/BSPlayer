@@ -80,8 +80,25 @@ brmake() { make -C "$BR_DIR" O="$OUT" "$@"; }
 # newer rkbin commit; the git commit id pins the content, so the tarball hash
 # check is skipped for it.
 RKBIN_COMMIT=3e288fe814e059dd06833495f845cab04ac20a5c
+# Mesa: 24.2 is the first release whose panfrost driver knows the Mali-G610
+# (Orange Pi 5 Plus, Flycast); Buildroot 2024.02 ships 24.0.9. Same package
+# recipe, newer tarball (checksum from the Mesa release notes).
+MESA_VERSION=24.2.8
+MESA_SHA256=999d0a854f43864fc098266aaf25600ce7961318a1e2e358bff94a7f53580e30
 patch_buildroot() {
-	local mk="$BR_DIR/package/rockchip-rkbin/rockchip-rkbin.mk"
+	local mk="$BR_DIR/package/mesa3d/mesa3d.mk"
+	if [ -f "$mk" ] && ! grep -q "^MESA3D_VERSION = $MESA_VERSION\$" "$mk"; then
+		sed -i "s/^MESA3D_VERSION = .*/MESA3D_VERSION = $MESA_VERSION/" "$mk"
+		grep -q "^MESA3D_VERSION = $MESA_VERSION\$" "$mk" || die "could not update Mesa in $mk"
+		sed -i "s/^MESA3D_HEADERS_VERSION = .*/MESA3D_HEADERS_VERSION = $MESA_VERSION/" \
+			"$BR_DIR/package/mesa3d-headers/mesa3d-headers.mk"
+		printf 'sha256  %s  mesa-%s.tar.xz\n' "$MESA_SHA256" "$MESA_VERSION" > "$BR_DIR/package/mesa3d/mesa3d.hash"
+		rm -f "$BR_DIR"/package/mesa3d/*.patch
+		# newer Mesa generates code with PyYAML as well as Mako
+		printf '\n# tinymusic: Mesa %s\nMESA3D_DEPENDENCIES += host-python-pyyaml\n' "$MESA_VERSION" >> "$mk"
+		msg "Mesa moved to $MESA_VERSION"
+	fi
+	mk="$BR_DIR/package/rockchip-rkbin/rockchip-rkbin.mk"
 	if [ -f "$mk" ] && ! grep -q "$RKBIN_COMMIT" "$mk"; then
 		sed -i "s/^ROCKCHIP_RKBIN_VERSION = .*/ROCKCHIP_RKBIN_VERSION = $RKBIN_COMMIT/" "$mk"
 		grep -q "^ROCKCHIP_RKBIN_VERSION = $RKBIN_COMMIT\$" "$mk" || die "could not update rkbin in $mk"

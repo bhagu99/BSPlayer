@@ -24,6 +24,11 @@ surface_t *gfx_surface(void);
 void gfx_present(int x, int y, int w, int h);
 void gfx_set_cursor(int x, int y, int visible);
 int gfx_save_ppm(const char *path);
+/* hands the display to another program (Flycast): the DRM master is dropped
+ * and nothing is drawn until gfx_reacquire(); -1 = no display to hand over */
+int gfx_release(void);
+void gfx_reacquire(void);
+int gfx_card(void); /* DRM card index of the display (0 = /dev/dri/card0; 0 without DRM) */
 
 /* ---- video layer: a YUV picture on a hardware overlay plane, scaled by the
  *      display controller, with the shadow surface on a transparent
