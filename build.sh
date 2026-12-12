@@ -94,6 +94,13 @@ patch_buildroot() {
 			"$BR_DIR/package/mesa3d-headers/mesa3d-headers.mk"
 		printf 'sha256  %s  mesa-%s.tar.xz\n' "$MESA_SHA256" "$MESA_VERSION" > "$BR_DIR/package/mesa3d/mesa3d.hash"
 		rm -f "$BR_DIR"/package/mesa3d/*.patch
+		# options the 24.0 recipe passes that newer Mesa dropped or defaults
+		# the same way (none of them matters for the panfrost build here)
+		sed -i -z 's/MESA3D_CONF_OPTS = \\\n\t-Dgallium-omx=disabled \\\n\t-Dpower8=disabled/MESA3D_CONF_OPTS =/' "$mk"
+		sed -i -z 's/\t-Dglx=disabled \\\n\t-Dgallium-xa=disabled/\t-Dglx=disabled/' "$mk"
+		sed -i '/^MESA3D_CONF_OPTS += -D\(dri3\|gallium-vc4-neon\|osmesa\|glvnd\|gallium-opencl\|gallium-xa\)=/d' "$mk"
+		sed -i '/^\t-Dshared-glapi=enabled \\$/d' "$mk"
+		grep -q -e '-Ddri3=' -e '-Dpower8=' -e 'vc4-neon' "$mk" && die "Mesa recipe edit failed in $mk"
 		# newer Mesa generates code with PyYAML as well as Mako
 		printf '\n# tinymusic: Mesa %s\nMESA3D_DEPENDENCIES += host-python-pyyaml\n' "$MESA_VERSION" >> "$mk"
 		msg "Mesa moved to $MESA_VERSION"

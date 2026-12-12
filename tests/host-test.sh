@@ -25,6 +25,8 @@ OUT="${1:-$ROOT/output/host-test}"
 MUSIC="$OUT/music"
 rm -rf "$OUT"
 mkdir -p "$MUSIC/Demo Artist/First Album" "$MUSIC/Demo Artist/Second Album" "$MUSIC/Various" "$OUT/data" "$OUT/screens"
+OUT="$(cd "$OUT" && pwd)" # absolute: the stand-in for Flycast runs in the game's folder
+MUSIC="$OUT/music"
 
 echo "==> building player"
 make -C "$ROOT/src/player" clean >/dev/null
