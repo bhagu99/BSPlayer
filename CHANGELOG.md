@@ -3,6 +3,21 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.11.1 - 2026-12-12
+
+**A tidier menu bar and player bar.**
+
+- The menu on the left is now in four groups (listen, online, browse, system)
+  with a small key cap for each shortcut instead of loose digits, a play-tile
+  logo, and no cramped footer; *YouTube Music* is shown as *YT Music* where
+  the full name did not fit. Every menu still fits on one screen, from 1080p
+  down to 480x320 panels, where the group lines and key caps give way.
+- The player bar: the track and its artist and album on the left (tap it to
+  open Now Playing), stop, shuffle, previous, play, next and repeat in one
+  row with play in the middle of the progress bar, and the output button
+  next to its device name and the volume on the right. It shares the menu's
+  colour so the two read as one frame.
+
 ## 1.11.0 - 2026-12-12
 
 **Dreamcast and NAOMI games in Flycast, on the Orange Pi 5 Plus.**

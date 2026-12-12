@@ -467,63 +467,79 @@ static int is_active_path(const char *p)
 
 /* ---------------- sidebar ---------------- */
 
+/* the menus come in groups (listen, online, browse, system): the last menu of each */
+static const int side_group_end[] = { V_GAMES, V_AAUTO, V_PLAYLISTS, V_SETTINGS };
+
+/* a shorter name where the sidebar has no room for the full one */
+static const char *side_name(int v)
+{
+    return v == V_YTMUSIC ? "YT Music" : view_names[v];
+}
+
+/* the key that opens menu v ("" = none): 1-9 for the first nine, 0 = Settings */
+static void view_key(int v, char *k, size_t n)
+{
+    if (v < 9)
+        snprintf(k, n, "%d", v + 1);
+    else
+        str_copy(k, n, v == V_SETTINGS ? "0" : "");
+}
+
 static void draw_sidebar(surface_t *s)
 {
     int w = S(SIDEBAR_W), h = H - S(BAR_H);
     draw_rect(s, 0, 0, w, h, C_SIDEBAR);
-    draw_circle(s, (float)S(34), (float)S(42), (float)S(9), C_ACCENT);
-    text(s, 1, 24, S(52), S(42) - text_h(1, 24) / 2, C_TEXT, TM_PLAYER_NAME, w - S(60));
+    draw_rect(s, w - MAX(1, S(1)), 0, MAX(1, S(1)), h, C_LINE);
 
-    /* entry height adapts so all views fit, from 1080p down to 480x320 */
-    int footer = (h - S(80) - S(108)) / V_COUNT - S(3) >= S(30) ? S(108) : 0;
-    int y = S(80), ih = MIN(S(40), (h - y - footer) / V_COUNT - S(3));
+    /* brand: a play tile and the name */
+    int lx = S(18), ly = S(16), lsz = S(28);
+    draw_rrect(s, lx, ly, lsz, lsz, S(8), C_ACCENT);
+    icon_play(s, lx + lsz / 2.0f + S(1), ly + lsz / 2.0f, (float)S(13), C_DARK);
+    text(s, 1, 21, lx + lsz + S(10), ly + (lsz - text_h(1, 21)) / 2, C_TEXT, TM_PLAYER_NAME, w - lx - lsz - S(24));
+
+    /* the row height adapts so every menu fits, from 1080p down to 480x320; thin
+     * lines separate the groups while there is room for them */
+    int nsep = (int)ARRAY_LEN(side_group_end) - 1;
+    int y = S(60), gap = MAX(1, S(1)), sep = S(12);
+    int ih = (h - y - S(6) - nsep * sep) / V_COUNT - gap;
+    if (ih < S(24)) {
+        sep = 0;
+        ih = (h - y - S(6)) / V_COUNT - gap;
+    }
+    ih = CLAMP(ih, S(16), S(38));
+    int fs = ih >= S(26) ? 17 : 15;
+    int gi = 0;
     for (int v = 0; v < V_COUNT; v++) {
         int act = v == G.view;
         if (act) {
-            draw_rrect(s, S(12), y, w - S(24), ih, S(10), C_ROW_SEL);
-            draw_rrect(s, S(12), y + S(10), S(4), ih - S(20), S(2), C_ACCENT);
+            draw_rrect(s, S(10), y, w - S(20), ih, S(8), C_ROW_SEL);
+            draw_rrect(s, S(10), y + ih / 2 - S(8), S(3), S(16), S(2), C_ACCENT);
         }
-        int isz = MIN(S(20), ih - S(8));
+        int isz = MIN(S(19), ih - S(6));
         uint32_t hue = hue_of(v);
-        draw_view_icon(s, v, (float)S(40), (float)(y + ih / 2), (float)isz,
-                       act ? hue : OPAQUE(mix_rgb(hue & 0xFFFFFF, TH->sidebar, 90)), act ? C_ROW_SEL : C_SIDEBAR);
-        text(s, act, 18, S(60), y + (ih - text_h(act, 18)) / 2, act ? C_TEXT : C_DIM, view_names[v], w - S(100));
-        char k[4] = ""; /* keys 1-9 for the first nine views, 0 = Settings */
-        if (v < 9)
-            snprintf(k, sizeof k, "%d", v + 1);
-        else if (v == V_SETTINGS)
-            str_copy(k, sizeof k, "0");
-        if (k[0])
-            text_right(s, 0, 14, w - S(28), y + (ih - text_h(0, 14)) / 2, C_FAINT, k);
-        hit_add(0, y, w, ih, A_VIEW, v, HIT_CONTENT);
-        y += ih + S(3);
-    }
-
-    int nv = 0, nt, nvid = 0, scanning = 0;
-    lib_lock();
-    nt = L.ntracks;
-    for (int i = 0; i < MAX_VOLUMES; i++)
-        if (L.vols[i].used) {
-            nv++;
-            nvid += L.vols[i].nvideos;
-            if (L.vols[i].scanning || L.vols[i].needs_scan)
-                scanning = 1;
+        draw_view_icon(s, v, (float)S(34), (float)(y + ih / 2), (float)isz,
+                       act ? hue : OPAQUE(mix_rgb(hue & 0xFFFFFF, TH->sidebar, 80)), act ? C_ROW_SEL : C_SIDEBAR);
+        /* the shortcut, as a small key cap at the right edge */
+        char k[4];
+        view_key(v, k, sizeof k);
+        int kw = 0;
+        if (k[0] && ih >= S(22)) {
+            kw = S(18);
+            int kx = w - S(18) - kw, ky = y + (ih - kw) / 2;
+            draw_rrect(s, kx, ky, kw, kw, S(4), act ? OPAQUE(mix_rgb(TH->sel, TH->text, 28)) : C_LINE);
+            text_center(s, 1, 11, kx + kw / 2, ky + (kw - text_h(1, 11)) / 2, act ? C_DIM : C_FAINT, k, 0);
+            kw += S(6);
         }
-    lib_unlock();
-    if (!footer)
-        return;
-    char line[96];
-    int fy = h - S(96);
-    draw_rect(s, S(20), fy - S(12), w - S(40), MAX(1, S(1)), C_LINE);
-    if (nvid)
-        snprintf(line, sizeof line, "%d tracks \xC2\xB7 %d videos", nt - nvid, nvid);
-    else
-        snprintf(line, sizeof line, "%d storage %s \xC2\xB7 %d tracks", nv, nv == 1 ? "device" : "devices", nt);
-    text(s, 0, 14, S(24), fy, C_DIM, line, w - S(40));
-    if (scanning)
-        text(s, 0, 14, S(24), fy + S(22), C_ACCENT, "Scanning music\xE2\x80\xA6", w - S(40));
-    text(s, 0, 13, S(24), fy + S(48), C_FAINT,
-         "Space play \xC2\xB7 \xE2\x86\x90\xE2\x86\x92 track \xC2\xB7 \xE2\x86\x91\xE2\x86\x93 volume", w - S(36));
+        text(s, act, fs, S(54), y + (ih - text_h(act, fs)) / 2, act ? C_TEXT : C_DIM, side_name(v),
+             w - S(54) - S(18) - kw);
+        hit_add(0, y, w, ih, A_VIEW, v, HIT_CONTENT);
+        y += ih + gap;
+        if (sep && gi < nsep && v == side_group_end[gi]) {
+            draw_rect(s, S(22), y + sep / 2, w - S(44), MAX(1, S(1)), C_LINE);
+            y += sep;
+            gi++;
+        }
+    }
 }
 
 /* ---------------- lists ---------------- */
@@ -1979,14 +1995,11 @@ static void draw_home(surface_t *s, int x, int y, int w, int h)
         int lx = ix + isz + S(14), lw = tw - isz - S(40);
         int fh = text_h(1, 18), sh2 = text_h(0, 14);
         int ly = ty + (th - fh - sh2 - S(4)) / 2;
-        text(s, 1, 18, lx, ly, C_TEXT, view_names[v], lw);
+        text(s, 1, 18, lx, ly, C_TEXT, text_w(1, 18, view_names[v]) > lw ? side_name(v) : view_names[v], lw);
         tile_status(v, line, sizeof line);
         text(s, 0, 14, lx, ly + fh + S(4), C_DIM, line, lw);
-        char k[4] = "";
-        if (v < 9)
-            snprintf(k, sizeof k, "%d", v + 1);
-        else if (v == V_SETTINGS)
-            str_copy(k, sizeof k, "0");
+        char k[4];
+        view_key(v, k, sizeof k);
         if (k[0])
             text_right(s, 0, 13, tx + tw - S(12), ty + S(10), C_FAINT, k);
         hit_add(tx, ty, tw, th, A_HOME_TILE, i, HIT_CONTENT);
@@ -2395,126 +2408,148 @@ static void draw_settings(surface_t *s, int x, int y, int w, int h)
 
 /* ---------------- bottom bar ---------------- */
 
+/* the short name of the chosen output, for its button */
+static const char *output_short(void)
+{
+    if (!strcmp(G.set.output, "analog"))
+        return "JACK";
+    if (!strcmp(G.set.output, "hdmi"))
+        return "HDMI";
+    if (!strcmp(G.set.output, "hdmi2"))
+        return "HDMI 2";
+    if (str_starts_with(G.set.output, "card:"))
+        return "USB";
+    if (str_starts_with(G.set.output, "bt:"))
+        return "BT";
+    return "AUTO";
+}
+
+/* a round transport button: glyph (UTF-8 text) or icon drawn by the caller */
+static void bar_button(surface_t *s, int cx, int cy, int bs, int action)
+{
+    hit_add(cx - bs / 2, cy - bs / 2, bs, bs, action, 0, HIT_BAR);
+}
+
+/* the player bar: what plays | stop shuffle prev PLAY next repeat + progress | output, volume */
 static void draw_bar(surface_t *s)
 {
-    int y0 = H - S(BAR_H);
+    int y0 = H - S(BAR_H), bh = H - y0;
     hits_clear(HIT_BAR);
-    draw_rect(s, 0, y0, W, H - y0, C_PANEL);
+    draw_rect(s, 0, y0, W, bh, C_SIDEBAR);
     draw_rect(s, 0, y0, W, MAX(1, S(1)), C_LINE);
 
+    /* left: the track (opens Now Playing) */
     int units_w = (int)(W / SC);
-    int left_w = units_w >= 1150 ? 392 : 112;
-    int ts = S(80);
-    draw_art(s, S(16), y0 + S(16), ts, 0);
-    if (left_w > 112) {
-        int tx = S(112), tw = S(left_w) - tx - S(10);
-        const char *t = now_title();
-        text(s, 1, 19, tx, y0 + S(24), C_TEXT, *t ? t : "Not playing", tw);
-        text(s, 0, 16, tx, y0 + S(52), C_DIM, now_artist(), tw);
-        if (G.as.album[0])
-            text(s, 0, 14, tx, y0 + S(76), C_FAINT, G.as.album, tw);
+    int wide = units_w >= 1150;
+    int left_w = S(wide ? 380 : 104), right_w = S(wide ? 310 : 250);
+    int ts = S(72), ty = y0 + (bh - ts) / 2;
+    draw_art(s, S(16), ty, ts, 0);
+    if (wide) {
+        int tx = S(16) + ts + S(14), tw = left_w - tx - S(8);
+        const char *t = now_title(), *ar = now_artist();
+        char sub[520];
+        if (ar[0] && G.as.album[0])
+            snprintf(sub, sizeof sub, "%s \xC2\xB7 %s", ar, G.as.album);
+        else
+            str_copy(sub, sizeof sub, ar[0] ? ar : G.as.album);
+        int th = text_h(1, 18), sh = text_h(0, 15);
+        int ly = y0 + (bh - th - sh - S(4)) / 2;
+        text(s, 1, 18, tx, ly, C_TEXT, *t ? t : "Not playing", tw);
+        text(s, 0, 15, tx, ly + th + S(4), C_DIM, *t ? sub : "Pick something in the Library", tw);
     }
+    hit_add(0, y0, left_w, bh, A_VIEW, V_NOW, HIT_BAR);
 
-    int cl = S(left_w + 10), cr = W - S(300);
+    /* middle: play in the centre, under the middle of the progress bar; the spacing
+     * shrinks on narrow screens (480x320 SPI, 800x480 DSI) */
+    int cl = left_w + S(12), cr = W - right_w;
+    int st = MIN(S(62), (cr - cl - S(60)) / 6);
+    int bs = MIN(S(46), st);
     int cx = (cl + cr) / 2, cy = y0 + S(40);
-    /* button spacing shrinks on narrow screens (480x320 SPI, 800x480 DSI) */
-    int st = MIN(S(66), (cr - cl - S(40)) / 6);
-    int bs = MIN(S(48), st);
 
+    /* stop */
+    icon_stop(s, (float)(cx - 3 * st), (float)cy, (float)S(16), C_FAINT);
+    bar_button(s, cx - 3 * st, cy, bs, A_STOP);
     /* shuffle */
     uint32_t c = G.set.shuffle ? C_ACCENT : C_FAINT;
-    text_center(s, 0, 26, cx - 3 * st, cy - text_h(0, 26) / 2, c, "\xE2\x87\x84", 0);
+    text_center(s, 0, 25, cx - 2 * st, cy - text_h(0, 25) / 2, c, "\xE2\x87\x84", 0);
     if (G.set.shuffle)
-        draw_circle(s, (float)(cx - 3 * st), (float)(cy + S(19)), (float)S(2.5f), C_ACCENT);
-    hit_add(cx - 3 * st - bs / 2, cy - bs / 2, bs, bs, A_SHUFFLE, 0, HIT_BAR);
-    /* stop */
-    icon_stop(s, (float)(cx - 2 * st), (float)cy, (float)S(18), C_DIM);
-    hit_add(cx - 2 * st - bs / 2, cy - bs / 2, bs, bs, A_STOP, 0, HIT_BAR);
+        draw_circle(s, (float)(cx - 2 * st), (float)(cy + S(19)), (float)S(2.5f), C_ACCENT);
+    bar_button(s, cx - 2 * st, cy, bs, A_SHUFFLE);
     /* previous */
     icon_skip(s, (float)(cx - st), (float)cy, (float)S(20), -1, C_TEXT);
-    hit_add(cx - st - bs / 2, cy - bs / 2, bs, bs, A_PREV, 0, HIT_BAR);
+    bar_button(s, cx - st, cy, bs, A_PREV);
     /* play / pause */
-    draw_circle(s, (float)cx, (float)cy, (float)S(25), C_ACCENT);
+    draw_circle(s, (float)cx, (float)cy, (float)S(26), C_ACCENT);
     if (G.as.state == AS_PLAYING || G.as.state == AS_LOADING)
         icon_pause(s, (float)cx, (float)cy, (float)S(18), C_DARK);
     else
         icon_play(s, (float)cx + S(1), (float)cy, (float)S(20), C_DARK);
-    hit_add(cx - S(28), cy - S(28), S(56), S(56), A_PLAY, 0, HIT_BAR);
+    bar_button(s, cx, cy, S(58), A_PLAY);
     /* next */
     icon_skip(s, (float)(cx + st), (float)cy, (float)S(20), 1, C_TEXT);
-    hit_add(cx + st - bs / 2, cy - bs / 2, bs, bs, A_NEXT, 0, HIT_BAR);
+    bar_button(s, cx + st, cy, bs, A_NEXT);
     /* repeat */
     c = G.set.repeat != REPEAT_OFF ? C_ACCENT : C_FAINT;
-    text_center(s, 0, 26, cx + 2 * st, cy - text_h(0, 26) / 2, c, "\xE2\x86\xBB", 0);
+    text_center(s, 0, 25, cx + 2 * st, cy - text_h(0, 25) / 2, c, "\xE2\x86\xBB", 0);
     if (G.set.repeat == REPEAT_ONE)
         text(s, 1, 12, cx + 2 * st + S(9), cy + S(2), C_ACCENT, "1", 0);
     if (G.set.repeat != REPEAT_OFF)
         draw_circle(s, (float)(cx + 2 * st), (float)(cy + S(19)), (float)S(2.5f), C_ACCENT);
-    hit_add(cx + 2 * st - bs / 2, cy - bs / 2, bs, bs, A_REPEAT, 0, HIT_BAR);
-    /* output selector */
-    const char *ol = "AUTO";
-    if (!strcmp(G.set.output, "analog"))
-        ol = "JACK";
-    else if (!strcmp(G.set.output, "hdmi"))
-        ol = "HDMI";
-    else if (!strcmp(G.set.output, "hdmi2"))
-        ol = "HDMI 2";
-    else if (str_starts_with(G.set.output, "card:"))
-        ol = "USB";
-    else if (str_starts_with(G.set.output, "bt:"))
-        ol = "BT";
-    int ow = text_w(1, 13, ol) + S(18), oh = S(26);
-    draw_rrect(s, cx + 3 * st - ow / 2, cy - oh / 2, ow, oh, oh / 2, C_ROW_SEL);
-    text_center(s, 1, 13, cx + 3 * st, cy - text_h(1, 13) / 2, C_DIM, ol, 0);
-    hit_add(cx + 3 * st - bs / 2, cy - bs / 2, bs, bs, A_OUTPUT, 0, HIT_BAR);
+    bar_button(s, cx + 2 * st, cy, bs, A_REPEAT);
 
     /* progress */
-    int px0 = cl + S(58), px1 = cr - S(58), py = y0 + S(88);
+    int px0 = cl + S(46), px1 = cr - S(46), py = y0 + S(86);
     double dur = G.as.dur, pos = G.as.pos;
     if (G.drag == A_SEEKBAR && dur > 0)
         pos = G.drag_frac * dur;
     char tpos[16], tdur[16];
     fmt_time(tpos, sizeof tpos, G.as.path[0] ? pos : -1);
     fmt_time(tdur, sizeof tdur, dur > 0 ? dur : -1);
-    text_right(s, 0, 14, px0 - S(12), py - text_h(0, 14) / 2, C_DIM, tpos);
-    text(s, 0, 14, px1 + S(12), py - text_h(0, 14) / 2, C_DIM, tdur, 0);
+    text_right(s, 0, 13, px0 - S(10), py - text_h(0, 13) / 2, C_DIM, tpos);
+    text(s, 0, 13, px1 + S(10), py - text_h(0, 13) / 2, C_DIM, tdur, 0);
     int bw = px1 - px0;
-    draw_rrect(s, px0, py - S(3), bw, S(6), S(3), C_BARBG);
+    draw_rrect(s, px0, py - S(2), bw, S(5), S(2), C_BARBG);
     if (dur > 0 && bw > 0) {
         double f = CLAMP(pos / dur, 0.0, 1.0);
         int fw = (int)(bw * f);
-        draw_rrect(s, px0, py - S(3), MAX(fw, S(6)), S(6), S(3), C_ACCENT);
-        draw_circle(s, (float)(px0 + fw), (float)py, (float)S(7), C_TEXT);
+        draw_rrect(s, px0, py - S(2), MAX(fw, S(5)), S(5), S(2), C_ACCENT);
+        draw_circle(s, (float)(px0 + fw), (float)py, (float)S(6), C_TEXT);
     }
     if (!live_bt()) /* a live Bluetooth stream cannot be seeked */
         hit_add(px0 - S(8), py - S(14), bw + S(16), S(28), A_SEEKBAR, 0, HIT_BAR);
 
-    /* output label + volume */
-    int rx = W - S(286);
+    /* right, row 1: the output button and the device it stands for */
+    int rx = cr + S(12);
     const char *label = "System default";
     for (int i = 0; i < G.nouts; i++)
         if (!strcmp(G.outs[i].id, G.set.output))
             label = G.outs[i].label;
-    char ob[160];
-    snprintf(ob, sizeof ob, "Output: %s", label);
     int bad = !G.as.device_ok && (G.as.state == AS_PLAYING || G.as.state == AS_PAUSED);
-    text(s, 0, 14, rx, y0 + S(22), bad ? C_DANGER : C_FAINT, bad ? "Audio output unavailable" : ob, S(270));
+    const char *ol = output_short();
+    int oh = S(26), ow = text_w(1, 12, ol) + S(22), oy = y0 + S(27);
+    draw_rrect(s, rx, oy, ow, oh, oh / 2, C_ROW_SEL);
+    text_center(s, 1, 12, rx + ow / 2, oy + (oh - text_h(1, 12)) / 2, C_TEXT, ol, 0);
+    hit_add(rx - S(4), oy - S(8), ow + S(8), oh + S(16), A_OUTPUT, 0, HIT_BAR);
+    int lx = rx + ow + S(10);
+    text(s, 0, 14, lx, oy + (oh - text_h(0, 14)) / 2, bad ? C_DANGER : C_FAINT,
+         bad ? "Audio output unavailable" : label, W - S(16) - lx);
 
-    int vy = y0 + S(68);
-    icon_speaker(s, (float)(rx + S(12)), (float)vy, (float)S(20), G.set.muted ? C_FAINT : C_DIM);
+    /* right, row 2: mute and the volume */
+    int vy = y0 + S(79);
+    icon_speaker(s, (float)(rx + S(10)), (float)vy, (float)S(20), G.set.muted ? C_FAINT : C_DIM);
     if (G.set.muted)
-        text(s, 1, 16, rx + S(24), vy - text_h(1, 16) / 2, C_DANGER, "\xC3\x97", 0);
-    hit_add(rx - S(6), vy - S(18), S(44), S(36), A_MUTE, 0, HIT_BAR);
-    int vx0 = rx + S(46), vx1 = W - S(70);
+        text(s, 1, 16, rx + S(22), vy - text_h(1, 16) / 2, C_DANGER, "\xC3\x97", 0);
+    hit_add(rx - S(8), vy - S(18), S(44), S(36), A_MUTE, 0, HIT_BAR);
+    int vx0 = rx + S(42), vx1 = W - S(66);
     int vol = G.drag == A_VOLBAR ? (int)(G.drag_frac * 100 + 0.5f) : G.set.volume;
     int vw = vx1 - vx0;
-    draw_rrect(s, vx0, vy - S(3), vw, S(6), S(3), C_BARBG);
+    draw_rrect(s, vx0, vy - S(2), vw, S(5), S(2), C_BARBG);
     int fw = vw * vol / 100;
-    draw_rrect(s, vx0, vy - S(3), MAX(fw, S(6)), S(6), S(3), G.set.muted ? C_FAINT : C_ACCENT);
-    draw_circle(s, (float)(vx0 + fw), (float)vy, (float)S(7), C_TEXT);
+    draw_rrect(s, vx0, vy - S(2), MAX(fw, S(5)), S(5), S(2), G.set.muted ? C_FAINT : C_ACCENT);
+    draw_circle(s, (float)(vx0 + fw), (float)vy, (float)S(6), C_TEXT);
     char vb[8];
     snprintf(vb, sizeof vb, "%d%%", vol);
-    text(s, 0, 14, vx1 + S(14), vy - text_h(0, 14) / 2, C_DIM, vb, 0);
+    text_right(s, 0, 13, W - S(16), vy - text_h(0, 13) / 2, C_DIM, vb);
     hit_add(vx0 - S(8), vy - S(16), vw + S(16), S(32), A_VOLBAR, 0, HIT_BAR);
 }
 
