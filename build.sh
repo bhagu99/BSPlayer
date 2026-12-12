@@ -101,8 +101,11 @@ patch_buildroot() {
 		sed -i '/^MESA3D_CONF_OPTS += -D\(dri3\|gallium-vc4-neon\|osmesa\|glvnd\|gallium-opencl\|gallium-xa\)=/d' "$mk"
 		sed -i '/^\t-Dshared-glapi=enabled \\$/d' "$mk"
 		grep -q -e '-Ddri3=' -e '-Dpower8=' -e 'vc4-neon' "$mk" && die "Mesa recipe edit failed in $mk"
-		# newer Mesa generates code with PyYAML as well as Mako
-		printf '\n# tinymusic: Mesa %s\nMESA3D_DEPENDENCIES += host-python-pyyaml\n' "$MESA_VERSION" >> "$mk"
+		# newer Mesa generates code with PyYAML as well as Mako (it must be in
+		# the dependency list before the package is evaluated, not appended)
+		sed -i 's/^\thost-python-mako \\$/\thost-python-mako \\\n\thost-python-pyyaml \\/' "$mk"
+		grep -q 'host-python-pyyaml' "$mk" || die "could not add host-python-pyyaml in $mk"
+		printf '\n# tinymusic: Mesa %s\n' "$MESA_VERSION" >> "$mk"
 		msg "Mesa moved to $MESA_VERSION"
 	fi
 	mk="$BR_DIR/package/rockchip-rkbin/rockchip-rkbin.mk"
