@@ -16,9 +16,11 @@ FLYCAST_SUPPORTS_IN_SOURCE_BUILD = NO
 # OpenGL ES through the system SDL2 (KMS/DRM): no Vulkan, no breakpad, no Lua,
 # no OpenMP (the musl toolchain has no libgomp); bundled libzip and libchdr.
 # Its bundled libusb (DreamPicoPort controller support) must not want udev:
-# the image has mdev, no libudev.
+# the image has mdev, no libudev. sysroot-includes.cmake keeps the sysroot's
+# usr/include out of the -isystem list (see the comment there).
 FLYCAST_CONF_OPTS = \
 	-DCMAKE_VERBOSE_MAKEFILE=ON \
+	-DCMAKE_PROJECT_INCLUDE=$(FLYCAST_PKGDIR)/sysroot-includes.cmake \
 	-DUSE_HOST_SDL=ON \
 	-DUSE_OPENGL=ON \
 	-DUSE_GLES=ON \
