@@ -41,7 +41,8 @@ enum { GMENU_RESUME, GMENU_RESTART, GMENU_QUIT, GMENU_COUNT };
 enum { FE_DIR, FE_AUDIO, FE_PLAYLIST, FE_VOLUME };
 
 enum { DLG_NONE, DLG_SHUTDOWN, DLG_REBOOT, DLG_DELETE_PLAYLIST, DLG_CLEAR_QUEUE, DLG_BT_FORGET, DLG_BT_RESET,
-       DLG_BT_PAIR, DLG_RESUME, DLG_HEAVY, DLG_WIFI_PASS, DLG_WIFI_FORGET };
+       DLG_BT_PAIR, DLG_RESUME, DLG_HEAVY, DLG_WIFI_PASS, DLG_WIFI_FORGET, DLG_BOX_BACKUP, DLG_BOX_INSTALL,
+       DLG_BOX_RESTORE };
 
 /* clickable regions registered while drawing */
 enum {
@@ -84,9 +85,14 @@ typedef struct {
 
 enum { DIRTY_BAR = 1, DIRTY_FULL = 2, DIRTY_VIDEO = 4 /* a new picture */ };
 
-/* settings list layout: outputs first, then these */
+/* settings list layout: outputs first, then these. The SET_BOX_ rows (the
+ * internal memory of an RK3328 TV box) exist only when G.box is set: use
+ * set_kind() and set_count() instead of the raw row number. */
 enum { SET_ARROWS, SET_TOUCH, SET_TOUCH_TEST, SET_V_RESUME, SET_V_NEXT, SET_V_SUBS, SET_V_FIT, SET_V_HW, SET_V_DELAY, SET_YT_QUALITY,
-       SET_YT_AUDIO, SET_YT_UPDATE, SET_RESCAN, SET_DIAG, SET_REBOOT, SET_SHUTDOWN, SET_FIXED_COUNT };
+       SET_YT_AUDIO, SET_YT_UPDATE, SET_RESCAN, SET_STATS, SET_DIAG, SET_BOX_BACKUP, SET_BOX_INSTALL, SET_BOX_RESTORE, SET_REBOOT,
+       SET_SHUTDOWN, SET_FIXED_COUNT };
+#define SET_BOX_ROWS 3
+enum { BOX_IDLE, BOX_RUNNING, BOX_OK, BOX_FAILED };
 
 #define SUBCH_MAX 12
 #define SHEET_MAX 48
@@ -222,6 +228,12 @@ typedef struct {
     int theme_cols; /* cards per row in the Themes view (set by ui.c) */
     char diag_status[240]; /* last diagnostics report result (Settings info panel) */
 
+    /* RK3328 TV box: backup / install / restore of the internal memory */
+    int box;       /* the board has these Settings rows */
+    int box_state; /* BOX_ */
+    int box_op;    /* the SET_BOX_ row that is running or ran last */
+    char box_status[400]; /* the tool's last line */
+
     hit_t hits[256];
     int nhits;
 
@@ -287,6 +299,16 @@ typedef struct {
 } app_t;
 
 extern app_t G;
+
+/* Settings: the row kind (SET_) of fixed row k, and how many fixed rows there are */
+static inline int set_kind(int k)
+{
+    return (!G.box && k >= SET_BOX_BACKUP) ? k + SET_BOX_ROWS : k;
+}
+static inline int set_count(void)
+{
+    return SET_FIXED_COUNT - (G.box ? 0 : SET_BOX_ROWS);
+}
 
 /* main.c */
 int cur_qi(void);

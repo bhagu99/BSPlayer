@@ -31,6 +31,7 @@ typedef struct {
     int v_delay_ms; /* Bluetooth audio delay: -1 auto, else 0..500 ms */
     int yt_maxh;    /* YouTube video quality: highest picture (360..1080), 0 = automatic */
     int yt_aq;      /* YouTube Music sound quality: YT_AQ_* (yt.h) */
+    int stats;      /* system statistics panel in the corner of the screen */
 } settings_t;
 
 enum { VRESUME_ASK, VRESUME_CONTINUE, VRESUME_RESTART };

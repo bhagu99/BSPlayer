@@ -94,8 +94,8 @@ the boot loader is the Multitool's (below).
 2. Put the card in the box's microSD slot, connect the screen to HDMI, and power on. **Android
    stays installed:** Android's own boot loader checks the card first and starts BSPlayer from
    it (since 1.12.1 the card carries its boot loader in the layout Android's loader reads, as
-   the Multitool does). Take the card out and the box starts Android again. BSPlayer never
-   writes to the internal memory (eMMC).
+   the Multitool does). Take the card out and the box starts Android again. BSPlayer does
+   not touch the internal memory (eMMC) unless you choose *Install* in Settings (below).
 
    If the box still shows only its Android logo, its loader does not check the card. Then use
    Armbian's free **Multitool** for these boxes (Armbian forum thread "CSC Armbian for
@@ -110,16 +110,51 @@ the boot loader is the Multitool's (below).
 Differences from the other boards:
 * **Sound outputs** in *Settings*: *HDMI*, *3.5 mm headphone jack* (the box's AV jack: its
   sound channels), *SPDIF* (the optical output), plus USB DACs and Bluetooth devices.
-* **Network:** the box's Ethernet port (100 Mbit) or a USB Wi-Fi stick (see *Network*). The
-  box's own Wi-Fi chip works only if it is a Realtek RTL8723CS/8821CS/8822BS/8822CS (most H96
-  Max+ boxes have other chips). Its Bluetooth is not supported: use a USB Bluetooth dongle as on
-  the Orange Pi.
-* **Videos** are decoded by the CPU (four Cortex-A53 cores): 720p H.264 is the comfortable
-  limit, and YouTube's *automatic* quality is 480p. Higher resolutions may stutter.
+* **Network:** the box's Ethernet port (100 Mbit), a USB Wi-Fi stick (see *Network*), or the
+  box's own Wi-Fi chip if it is one of: Broadcom BCM43342 ("SP6330", since 1.13.0, not yet
+  confirmed on a box) or Realtek RTL8723CS/8821CS/8822BS/8822CS. Boxes have many different
+  chips: if *Network* shows no Wi-Fi, save a diagnostics report, which names the chip (section
+  "built-in Wi-Fi / Bluetooth chip"). The box's Bluetooth is not supported: use a USB Bluetooth
+  dongle as on the Orange Pi.
+* **Videos** are decoded by the CPU (four Cortex-A53 cores) and, since 1.13.0, shown and
+  scaled by the display chip's video layer (before, the CPU also drew every picture, which
+  stuttered from 720p up; not yet confirmed on a box). YouTube's *automatic* quality is 480p.
+* **Statistics:** *Settings* -> **Show system statistics** puts a small panel in the corner
+  of every screen, also over a video: processor load in total and per core, its speed and
+  temperature, memory, and for a video its size, decoder, whether the video layer or the
+  processor draws it, and pictures shown and dropped. (On all boards.)
 * **Dreamcast** games are not available: the box's Mali-450 GPU cannot run Flycast. Game Boy,
   Game Boy Color and Cab Rush work.
 * **Boot settings** are in `extlinux/extlinux.conf` on the boot partition, as on the Orange Pi.
 * **Serial console:** UART pads on the box's board (if any), **1,500,000 baud** (`ttyS2`).
+
+#### Installing BSPlayer in the box (no card needed afterwards)
+On this box *Settings* has three more rows, near the bottom. They work while BSPlayer runs
+from the microSD card, and each asks before it starts. **Not yet tried on a box.**
+
+1. **Back up the box's system (Android).** Plug in a USB drive first (FAT32, exFAT or NTFS).
+   The whole internal memory is copied, compressed, to the folder `BSPlayer-backup/emmc-001`
+   on the USB drive or card with the most free space. It takes up to an hour, and needs
+   between a few GB and the full size of the internal memory, depending on how full Android
+   was. The player keeps working meanwhile; do not unplug the drive. Keep the backup: it is
+   the only way back to Android.
+2. **Install BSPlayer to the internal memory.** This **erases Android** and everything else
+   in the internal memory, then copies BSPlayer from the card (under a minute) together with
+   your settings. Shut down, take the card out and switch on: the box starts BSPlayer by
+   itself. The rest of the internal memory becomes the MUSIC partition on the first start;
+   music still comes from USB drives, as nothing can be copied onto that partition yet.
+3. **Restore the box's system from the backup.** Start the box from the BSPlayer card again
+   (a card in the slot always starts instead of the internal memory), plug in the drive with
+   the backup, and choose this row: the newest backup is written back, and the box is as it was.
+
+To update BSPlayer in the box, start from a card with the new version and install again.
+
+What the install does, for the cautious: the box's own boot loader (Rockchip miniloader) is
+kept, since it is the one known to start this box and it always looks at the card first, so a
+BSPlayer card keeps working even if the installed system should not start. U-Boot, the kernel
+and the system are copied from the card, and Android's partition table (GPT) is replaced. The
+backup's parts are plain gzip files: joined in order (`copy /b emmc.img.gz.001+emmc.img.gz.002
+emmc.img.gz`) they are one image the Multitool can restore too.
 
 ### Supported storage and formats
 * File systems: FAT32, exFAT, NTFS, ext4 (HFS+ as a module). All are mounted **read-only**, so
@@ -524,7 +559,8 @@ br2-external/                    Buildroot external tree
                                  linux.fragment, config.txt, cmdline.txt, post-image.sh, inittab
   board/opi5plus/                Orange Pi 5 Plus: board.conf, buildroot.fragment,
                                  linux.fragment, extlinux.conf, post-image.sh, inittab
-  board/h96maxplus/              RK3328 TV boxes: the same files plus the device tree
+  board/h96maxplus/              RK3328 TV boxes: the same files plus the device tree and
+                                 boxtool (backup / install / restore of the internal memory)
   package/tinymusic/             Buildroot package for the player
   package/bsp-aa/                Buildroot package for the Android Auto helper (pins aasdk)
 src/player/                      the player (C)
@@ -621,6 +657,7 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | Pi 3B boot, HDMI output, USB storage, keyboard/mouse, audio jack/HDMI, volume | **Tested by the user on a Pi 3B (v1.0)** | checklist below |
 | Orange Pi 5 Plus: boot, HDMI 1/2, jack, HDMI audio, USB, Bluetooth dongle | **Not yet tested on hardware**; the image is built by CI | Orange Pi 5 Plus section |
 | RK3328 TV box (H96 Max+): boot from the card, HDMI picture and sound, AV jack, optical, Ethernet, USB | **Booting from the card with Android on the eMMC: confirmed** on an H96 Max+ (1.12.1 boot loader). The rest not yet confirmed on hardware; the device tree is compiled against Linux 7.3.7 locally | H96 Max+ section |
+| RK3328 TV box: back up Android, install BSPlayer to the internal memory, restore | **Not yet tested on hardware.** `tests/boxtool-test.py` runs the tool on image files (backup round trip, install layout, refusals) | H96 Max+ section |
 | Bluetooth: phone → Pi streaming, Pi → speakers/headphones, pairing | **Works on hardware since v1.2.2** (user report; v1.2.0/v1.2.1 failed because bluetoothd blocked the start script) | Bluetooth menu, diagnostics report |
 | Touch: DSI 7", HDMI/USB touch, Waveshare DSI/HDMI, 3.5" SPI | **Waveshare 7" HDMI still fails in v1.2.2** (cause not found yet: v1.2.3 shows a live tap counter in *Settings* and logs the device details); others untested | Touch screens table, diagnostics report |
 | Idle RAM, CPU during playback, boot time | **Not yet measured** | checklist below |

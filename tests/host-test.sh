@@ -156,6 +156,9 @@ if grep -q "FAILED" "$OUT/touch-driver-test.txt"; then
 	exit 1
 fi
 
+echo "==> TV box internal memory tool test"
+python3 "$ROOT/tests/boxtool-test.py" | tee "$OUT/boxtool-test.txt"
+
 echo "==> decode test"
 mapfile -d '' FILES < <(find "$MUSIC" -type f \( -name '*.mp3' -o -name '*.flac' -o -name '*.ogg' -o -name '*.m4a' -o -name '*.wav' -o -name '*.opus' \) -print0 | sort -z)
 "$PLAYER" --decode-test "${FILES[@]}" | tee "$OUT/decode-test.txt"

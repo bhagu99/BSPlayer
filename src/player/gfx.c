@@ -668,8 +668,8 @@ static void kms_probe(void)
     if (xioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr) < 0)
         np = 0;
     np = MIN(np, pr.count_planes);
-    kplane_t pri, vid[MAX_CAND], osd[MAX_CAND];
-    int nvid = 0, nosd = 0, yu12 = 0;
+    kplane_t pri, vid[MAX_CAND], osd[MAX_CAND], cur[MAX_CAND];
+    int nvid = 0, nosd = 0, ncur = 0, yu12 = 0;
     int vyu[MAX_CAND];
     memset(&pri, 0, sizeof pri);
     for (uint32_t i = 0; i < np; i++) {
@@ -707,9 +707,17 @@ static void kms_probe(void)
             }
             if (has_argb && nosd < MAX_CAND)
                 osd[nosd++] = p;
+        } else if (type == PT_CURSOR && has_argb && ncur < MAX_CAND) {
+            cur[ncur++] = p;
         }
     }
     free(ids);
+    /* A "cursor" plane that takes ARGB can carry the interface too. Rockchip's
+     * VOP (RK3328) has just one overlay plane and one such cursor plane, both
+     * full windows: the picture goes on the overlay, the interface on the
+     * cursor plane above it. Tried after the real overlay planes. */
+    for (int i = 0; i < ncur && nosd < MAX_CAND; i++)
+        osd[nosd++] = cur[i];
     /* one picture format for all: YUV420 (what the decoders give) where offered */
     int nv = 0;
     for (int i = 0; i < nvid; i++)

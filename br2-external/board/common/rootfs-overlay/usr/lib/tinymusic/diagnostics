@@ -138,9 +138,20 @@ hexdump_() { # FILE: hex bytes, 16 per line
 		[ -f "$c/status" ] && echo "${c##*/}: $(cat "$c/status")"
 	done
 
+	echo; echo "=================== built-in Wi-Fi / Bluetooth chip (SDIO) ==================="
+	for d in /sys/bus/sdio/devices/*; do
+		[ -e "$d/vendor" ] || continue
+		echo "${d##*/}: vendor $(cat "$d/vendor") device $(cat "$d/device") class $(cat "$d/class" 2>/dev/null)" \
+			"driver $(basename "$(readlink "$d/driver" 2>/dev/null)" 2>/dev/null)"
+	done
+	ls /sys/bus/sdio/devices 2>/dev/null | grep -q . || echo "no SDIO device found"
+	for n in /sys/class/net/*; do
+		echo "network interface ${n##*/}: $(basename "$(readlink "$n/device/driver" 2>/dev/null)" 2>/dev/null)"
+	done
+
 	echo; echo "=================== player log ==================="
 	show /tmp/log/tinymusic.log.1 /tmp/log/tinymusic.log /tmp/log/music-partition.log \
-		/tmp/log/diagnostics.log
+		/tmp/log/diagnostics.log /tmp/log/boxtool.log
 
 	echo; echo "=================== kernel log ==================="
 	run dmesg

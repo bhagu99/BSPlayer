@@ -1,0 +1,520 @@
+#!/usr/bin/python3
+"""BSPlayer on an RK3328 TV box: the box's internal memory (eMMC).
+
+  boxtool backup    copy the whole internal memory (Android) to a USB drive
+                    or to the card's MUSIC partition, compressed
+  boxtool install   put BSPlayer into the internal memory: the box then
+                    starts it without a card
+  boxtool restore   write the newest backup back to the internal memory
+
+Started by the player (Settings). Progress and the result go to
+/run/tinymusic/box-status as one line: "run TEXT", "ok TEXT" or "err TEXT"
+(the player shows TEXT on one line: keep it under about 110 characters).
+All three only work while BSPlayer runs from a microSD card.
+
+Backup format: <volume>/BSPlayer-backup/emmc-NNN/emmc.img.gz.001, .002 ...
+Every part is a complete gzip file of at most 2000 MiB (FAT32 cannot hold
+larger files than 4 GiB); joined in order (copy /b, cat) they are one .img.gz
+of the whole eMMC, which the Multitool can restore as well. info.txt holds
+the size and checksum and is written last.
+
+Install layout on the eMMC (the same as on the card, see post-image.sh):
+  sector 0x40    the boot loader that is already there is kept when it is a
+                 Rockchip miniloader (it is the one known to start this box,
+                 and it looks at the card first); otherwise the card's
+  sector 0x4000  uboot.img, 0x6000 trust.img: copied from the card
+  p1 boot, p2 system: copied from the card; root= in extlinux.conf is changed
+  p3 settings: new, with a copy of the current settings
+  p4 MUSIC: made on the first start, as on a card
+The old GPT (both copies) is wiped so that nothing brings Android's partition
+table back.
+"""
+import fcntl
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+STATUS = os.environ.get('BOXTOOL_STATUS', '/run/tinymusic/box-status')
+LOCK = os.environ.get('BOXTOOL_LOCK', '/run/tinymusic/box.lock')
+TEST = 'BOXTOOL_DST' in os.environ          # image files instead of devices
+PART_LIMIT = int(os.environ.get('BOXTOOL_PART_MB', '2000')) << 20
+SECTOR = 512
+CHUNK = 4 << 20
+DIRNAME = 'BSPlayer-backup'
+BLKRRPART = 0x125F
+
+IDB = 0x40          # idbloader
+RESERVED = 0x2000   # parameter / vendor storage of Rockchip's layout
+UBOOT = 0x4000      # uboot.img, then trust.img at 0x6000
+FIRST_PART = 0x8000
+
+
+class Fail(Exception):
+    pass
+
+
+def status(kind, text):
+    text = ' '.join(str(text).split())
+    try:
+        with open(STATUS + '.tmp', 'w') as f:
+            f.write('%s %s\n' % (kind, text))
+        os.replace(STATUS + '.tmp', STATUS)
+    except OSError:
+        pass
+    print('%s: %s' % (kind, text), flush=True)
+
+
+def gb(n):
+    return '%.1f GB' % (n / 1e9)
+
+
+def dev_size(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        return os.lseek(fd, 0, os.SEEK_END)
+    finally:
+        os.close(fd)
+
+
+def root_disk():
+    """The card BSPlayer runs from, as (disk, system partition)."""
+    if TEST:
+        return os.environ['BOXTOOL_SRC'], os.environ.get('BOXTOOL_SRC_ROOT', '/dev/mmcblk0p2')
+    try:
+        cmdline = open('/proc/cmdline').read()
+    except OSError:
+        cmdline = ''
+    m = re.search(r'\broot=(/dev/mmcblk\d+)p(\d+)\b', cmdline)
+    if not m:
+        raise Fail('Cannot tell which card BSPlayer runs from')
+    return m.group(1), m.group(1) + 'p' + m.group(2)
+
+
+def emmc_disk():
+    if TEST:
+        return os.environ['BOXTOOL_DST']
+    for n in sorted(os.listdir('/sys/block')):
+        if not re.fullmatch(r'mmcblk\d+', n):
+            continue
+        try:
+            kind = open('/sys/block/%s/device/type' % n).read().strip()
+        except OSError:
+            continue
+        if kind == 'MMC':
+            return '/dev/' + n
+    raise Fail('This box has no internal memory (eMMC) that Linux can see')
+
+
+def devices():
+    src, rootpart = root_disk()
+    dst = emmc_disk()
+    if src == dst:
+        raise Fail('BSPlayer is running from the internal memory. Start it from a microSD card for this.')
+    return src, rootpart, dst
+
+
+# ---------------------------------------------------------------- volumes
+
+def volumes():
+    """Mounted music volumes: (mount point, device, free bytes)."""
+    if TEST:
+        dirs = [d for d in os.environ.get('BOXTOOL_MEDIA', '').split(':') if d]
+        mounts = [('test', d) for d in dirs]
+    else:
+        mounts = []
+        for line in open('/proc/mounts'):
+            f = line.split()
+            if len(f) > 1 and f[1].startswith('/media/'):
+                mounts.append((f[0], f[1].replace('\\040', ' ')))
+    out = []
+    for dev, mnt in mounts:
+        try:
+            st = os.statvfs(mnt)
+        except OSError:
+            continue
+        out.append((mnt, dev, st.f_bavail * st.f_frsize))
+    return out
+
+
+def free_bytes(path):
+    st = os.statvfs(path)
+    return st.f_bavail * st.f_frsize
+
+
+def remount(mnt, mode):
+    if TEST:
+        return True
+    return subprocess.call(['mount', '-o', 'remount,' + mode, mnt],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+
+
+def vol_name(mnt):
+    return os.path.basename(mnt.rstrip('/')).replace('_', ' ')
+
+
+# ---------------------------------------------------------------- backup
+
+def cmd_backup():
+    _src, _rootpart, dst = devices()
+    vols = volumes()
+    if not vols:
+        raise Fail('Plug in a USB drive to hold the backup (or use a card with a MUSIC partition)')
+    mnt, _dev, free = max(vols, key=lambda v: v[2])
+    total = dev_size(dst)
+    if free < (1 << 30):
+        raise Fail('%s has under 1 GB free: use a larger USB drive for the backup' % vol_name(mnt))
+    if not remount(mnt, 'rw'):
+        raise Fail('%s cannot be written to' % vol_name(mnt))
+    name = vol_name(mnt)
+    bdir = None
+    try:
+        base = os.path.join(mnt, DIRNAME)
+        os.makedirs(base, exist_ok=True)
+        n = 1
+        for e in os.listdir(base):
+            m = re.fullmatch(r'emmc-(\d+)', e)
+            if m:
+                n = max(n, int(m.group(1)) + 1)
+        bdir = os.path.join(base, 'emmc-%03d' % n)
+        os.mkdir(bdir)
+
+        crc = 0
+        done = 0
+        parts = 0
+        out = None
+        comp = None
+        written = 0
+        last = 0.0
+        with open(dst, 'rb', buffering=0) as src:
+            while done < total:
+                data = src.read(min(CHUNK, total - done))
+                if not data:
+                    raise Fail('Reading the internal memory failed at %s' % gb(done))
+                crc = zlib.crc32(data, crc)
+                if out is None:
+                    parts += 1
+                    out = open(os.path.join(bdir, 'emmc.img.gz.%03d' % parts), 'wb')
+                    comp = zlib.compressobj(1, zlib.DEFLATED, 31)
+                    written = 0
+                z = comp.compress(data)
+                done += len(data)
+                # a part ends before it can pass the limit; the data so far
+                # always ends on a 4 MiB boundary of the image
+                if written + len(z) + CHUNK > PART_LIMIT or done >= total:
+                    z += comp.flush()
+                    out.write(z)
+                    out.flush()
+                    os.fsync(out.fileno())
+                    out.close()
+                    out = None
+                else:
+                    out.write(z)
+                    written += len(z)
+                if free_bytes(mnt) < (48 << 20):
+                    raise Fail('%s is full: the backup needs more room. Use a larger or emptier USB drive.' % name)
+                now = time.monotonic()
+                if now - last >= 1.0:
+                    last = now
+                    status('run', 'Backing up the internal memory to %s: %d%% (%s of %s). Do not unplug.'
+                           % (name, done * 100 // total, gb(done), gb(total)))
+        with open(os.path.join(bdir, 'info.txt'), 'w', newline='\r\n') as f:
+            f.write('BSPlayer backup of the internal memory (eMMC) of an RK3328 TV box\n'
+                    'size=%d\nparts=%d\ncrc32=%08x\ncomplete=1\n\n'
+                    'Restore: BSPlayer started from a microSD card, Settings, "Restore the box\'s system".\n'
+                    'Or join the parts in order (Windows: copy /b emmc.img.gz.001+emmc.img.gz.002 emmc.img.gz)\n'
+                    'into one emmc.img.gz, which the Multitool restores too.\n' % (total, parts, crc))
+            f.flush()
+            os.fsync(f.fileno())
+        size = sum(os.path.getsize(os.path.join(bdir, e)) for e in os.listdir(bdir))
+        bdir = None
+        return 'Backup saved on %s in %s/emmc-%03d (%s). Keep it: it is the way back to Android.' % (
+            name, DIRNAME, n, gb(size))
+    except OSError as e:
+        raise Fail('Writing the backup to %s failed: %s' % (name, e.strerror or e))
+    finally:
+        if bdir:                        # incomplete: remove it
+            shutil.rmtree(bdir, ignore_errors=True)
+        os.sync()
+        remount(mnt, 'ro')
+
+
+# ---------------------------------------------------------------- restore
+
+def find_backups():
+    found = []
+    for mnt, _dev, _free in volumes():
+        base = os.path.join(mnt, DIRNAME)
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        for e in names:
+            m = re.fullmatch(r'emmc-(\d+)', e)
+            if not m:
+                continue
+            d = os.path.join(base, e)
+            info = {}
+            try:
+                for line in open(os.path.join(d, 'info.txt')):
+                    k, sep, v = line.strip().partition('=')
+                    if sep:
+                        info[k] = v
+                size, parts = int(info['size']), int(info['parts'])
+                crc = int(info['crc32'], 16)
+            except (OSError, KeyError, ValueError):
+                continue
+            if info.get('complete') != '1':
+                continue
+            files = [os.path.join(d, 'emmc.img.gz.%03d' % (i + 1)) for i in range(parts)]
+            if not all(os.path.isfile(f) for f in files):
+                continue
+            found.append((int(m.group(1)), d, files, size, crc, mnt))
+    found.sort()
+    return found
+
+
+def cmd_restore():
+    _src, _rootpart, dst = devices()
+    backups = find_backups()
+    if not backups:
+        raise Fail('No backup found. Plug in the USB drive that has the folder %s.' % DIRNAME)
+    _n, bdir, files, size, crc_want, mnt = backups[-1]
+    total = dev_size(dst)
+    if size > total:
+        raise Fail('The backup (%s) is larger than the internal memory (%s): it is from another box'
+                   % (gb(size), gb(total)))
+    unmount_all(dst)
+    label = '%s/%s' % (vol_name(mnt), os.path.basename(bdir))
+    crc = 0
+    done = 0
+    last = 0.0
+    try:
+        with open(dst, 'r+b', buffering=0) as out:
+            for path in files:
+                dec = zlib.decompressobj(31)
+                with open(path, 'rb') as f:
+                    while True:
+                        z = f.read(1 << 20)
+                        if not z:
+                            break
+                        while True:
+                            data = dec.decompress(z, CHUNK)
+                            z = dec.unconsumed_tail
+                            if data:
+                                if done + len(data) > size:
+                                    raise Fail('too long')
+                                out.write(data)
+                                crc = zlib.crc32(data, crc)
+                                done += len(data)
+                            if dec.eof:      # the next gzip member, if any
+                                z = dec.unused_data
+                                dec = zlib.decompressobj(31)
+                                if not z:
+                                    break
+                            elif not data and not z:
+                                break        # all of this input is used up
+                        now = time.monotonic()
+                        if now - last >= 1.0:
+                            last = now
+                            status('run', 'Restoring %s to the internal memory: %d%% (%s of %s). '
+                                          'Do not unplug or switch off.'
+                                   % (label, done * 100 // size, gb(done), gb(size)))
+            os.fsync(out.fileno())
+            if done != size or crc != crc_want:
+                raise Fail('%s of %s read, checksum %s' % (gb(done), gb(size), 'ok' if crc == crc_want else 'wrong'))
+            reread(out)
+    except (OSError, zlib.error, Fail) as e:
+        print('restore of %s stopped at %s: %s' % (label, gb(done), getattr(e, 'strerror', None) or e))
+        raise Fail('Restore failed (%s). The internal memory is incomplete: restore again.'
+                   % ('damaged backup' if isinstance(e, (zlib.error, Fail)) else e.strerror or e))
+    print('restored %s' % label)
+    return 'The box\'s system is restored. Shut down and take the card out to start it.'
+
+
+# ---------------------------------------------------------------- install
+
+def unmount_all(disk):
+    if TEST:
+        return
+    for line in open('/proc/mounts').read().splitlines():
+        f = line.split()
+        if len(f) > 1 and re.fullmatch(re.escape(disk) + r'(p\d+)?', f[0]):
+            if subprocess.call(['umount', f[1]]) != 0:
+                raise Fail('The internal memory is in use (%s)' % f[1])
+
+
+def reread(f):
+    if TEST:
+        return
+    os.sync()
+    for _ in range(10):
+        try:
+            fcntl.ioctl(f.fileno(), BLKRRPART)
+            return
+        except OSError:
+            time.sleep(0.5)
+
+
+def copy_range(src, out, start, count, what):
+    """Copies sectors [start, start+count) from the card to the same place."""
+    src.seek(start * SECTOR)
+    out.seek(start * SECTOR)
+    left = count * SECTOR
+    while left:
+        data = src.read(min(CHUNK, left))
+        if not data:
+            raise Fail('Reading the card failed (%s)' % what)
+        out.write(data)
+        left -= len(data)
+
+
+def cmd_install():
+    src_disk, rootpart, dst = devices()
+    dst_name = '/dev/mmcblk1' if TEST else dst      # as the kernel will call it
+    if not re.fullmatch(r'/dev/mmcblk\d+p2', rootpart) or not re.fullmatch(r'/dev/mmcblk\d+', dst_name):
+        raise Fail('Unexpected device names (%s, %s)' % (rootpart, dst))
+    new_root = dst_name + 'p2'
+    old = ('root=%s ' % rootpart).encode()
+    new = ('root=%s ' % new_root).encode()
+    if len(old) != len(new):
+        raise Fail('Unexpected device names (%s, %s)' % (rootpart, new_root))
+
+    with open(src_disk, 'rb', buffering=0) as src:
+        mbr = src.read(SECTOR)
+        if len(mbr) != SECTOR or mbr[510:512] != b'\x55\xaa':
+            raise Fail('The card has no partition table')
+        parts = []
+        for i in range(4):
+            e = mbr[446 + 16 * i:462 + 16 * i]
+            parts.append((e[4], struct.unpack('<I', e[8:12])[0], struct.unpack('<I', e[12:16])[0]))
+        (t1, s1, n1), (t2, s2, n2), (t3, s3, n3) = parts[:3]
+        if t1 != 0x0c or s1 != FIRST_PART or not n2 or not n3 or not s1 + n1 <= s2 or not s2 + n2 <= s3:
+            raise Fail('The card does not look like a BSPlayer card')
+        total = dev_size(dst)
+        if total < (s3 + n3) * SECTOR + (64 << 20):
+            raise Fail('The internal memory is too small (%s)' % gb(total))
+
+        # the boot partition, with root= pointing at the internal memory
+        src.seek(s1 * SECTOR)
+        boot = bytearray()
+        while len(boot) < n1 * SECTOR:
+            data = src.read(min(CHUNK, n1 * SECTOR - len(boot)))
+            if not data:
+                raise Fail('Reading the card failed (boot partition)')
+            boot += data
+        if boot.count(old) < 1:
+            raise Fail('extlinux.conf on the card has no "%s"' % old.decode().strip())
+        boot = boot.replace(old, new)
+
+        unmount_all(dst)
+        status('run', 'Installing BSPlayer to the internal memory: starting. Do not unplug or switch off.')
+        try:
+            with open(dst, 'r+b', buffering=0) as out:
+                # the boot loader that is there: a Rockchip miniloader is kept
+                out.seek(IDB * SECTOR)
+                have = out.read((RESERVED - IDB) * SECTOR)
+                keep = any(s in have for s in (b'Load uboot', b'LoadTrust', b'Boot1 Release Time'))
+                del have
+
+                zero = bytes(SECTOR)
+                # both GPT copies and the old parameter/vendor area
+                out.seek(SECTOR)
+                out.write(zero * (IDB - 1))
+                out.seek(RESERVED * SECTOR)
+                out.write(zero * (UBOOT - RESERVED))
+                out.seek(total - 34 * SECTOR)
+                out.write(zero * 34)
+                if not keep:
+                    copy_range(src, out, IDB, RESERVED - IDB, 'boot loader')
+                status('run', 'Installing BSPlayer to the internal memory: boot loader. '
+                              'Do not unplug or switch off.')
+                copy_range(src, out, UBOOT, FIRST_PART - UBOOT, 'U-Boot')
+                out.seek(s1 * SECTOR)
+                out.write(boot)
+                status('run', 'Installing BSPlayer to the internal memory: system. '
+                              'Do not unplug or switch off.')
+                copy_range(src, out, s2, n2, 'system')
+                # settings partition: empty (made on the first start if the
+                # copy below does not happen); the space after it too, so that
+                # no old file system shows up in the new MUSIC partition
+                out.seek(s3 * SECTOR)
+                out.write(bytes(min(n3 * SECTOR, 1 << 20)))
+                end = (s3 + n3) * SECTOR
+                out.seek(end)
+                out.write(bytes(min(8 << 20, total - 34 * SECTOR - end)))
+                # the partition table last: p1..p3 as on the card, no p4
+                table = bytearray(mbr)
+                table[440:444] = os.urandom(4)
+                table[446 + 48:446 + 64] = bytes(16)
+                out.seek(0)
+                out.write(bytes(table))
+                os.fsync(out.fileno())
+                reread(out)
+        except OSError as e:
+            raise Fail('Writing the internal memory failed: %s. Run the install again, or restore the backup.'
+                       % (e.strerror or e))
+
+    copy_settings(dst + 'p3')
+    os.sync()
+    print('boot loader: %s' % ('the box\'s own miniloader was kept' if keep else 'written from the card'))
+    return 'BSPlayer is installed. Shut down, take the card out and switch on: the box starts BSPlayer by itself.'
+
+
+def copy_settings(part):
+    """Best effort: without it the settings start fresh."""
+    if TEST:
+        return
+    for _ in range(50):
+        if os.path.exists(part):
+            break
+        time.sleep(0.1)
+    else:
+        return
+    mnt = '/run/tinymusic/box-data'
+    quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if subprocess.call(['mke2fs', '-q', '-t', 'ext4', '-L', 'BSPDATA', '-F', part], **quiet) != 0:
+            return
+        os.makedirs(mnt, exist_ok=True)
+        if subprocess.call(['mount', '-t', 'ext4', part, mnt], **quiet) != 0:
+            return
+        try:
+            shutil.copytree('/data/tinymusic', os.path.join(mnt, 'tinymusic'), symlinks=True,
+                            ignore=shutil.ignore_patterns('.music-partition-done', '*.tmp'))
+        except (OSError, shutil.Error):
+            pass
+        os.sync()
+        subprocess.call(['umount', mnt], **quiet)
+    except OSError:
+        pass
+
+
+def main():
+    cmds = {'backup': cmd_backup, 'install': cmd_install, 'restore': cmd_restore}
+    if len(sys.argv) != 2 or sys.argv[1] not in cmds:
+        sys.exit('usage: boxtool backup|install|restore')
+    os.makedirs(os.path.dirname(LOCK), exist_ok=True)
+    lock = open(LOCK, 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print('another boxtool is running')     # its status stays on screen
+        sys.exit(2)
+    status('run', 'Starting')
+    try:
+        status('ok', cmds[sys.argv[1]]())
+    except Fail as e:
+        status('err', e)
+        sys.exit(1)
+    except Exception as e:                       # noqa: a bug: say so, do not hang
+        status('err', 'Unexpected error: %r' % (e,))
+        raise
+
+
+if __name__ == '__main__':
+    main()

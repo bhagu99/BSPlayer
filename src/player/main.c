@@ -121,7 +121,7 @@ int list_count(int v)
         yt_unlock();
         return n;
     }
-    case V_SETTINGS: return G.nouts + SET_FIXED_COUNT;
+    case V_SETTINGS: return G.nouts + set_count();
     }
     return 0;
 }
@@ -941,6 +941,9 @@ static void read_board(void)
             board[strcspn(board, "\r\n \t")] = 0;
         fclose(f);
     }
+    if (getenv("TINYMUSIC_BOARD")) /* tests */
+        str_copy(board, sizeof board, getenv("TINYMUSIC_BOARD"));
+    G.box = !strcmp(board, "h96maxplus");
 }
 
 static void video_screen(int *w, int *h)
@@ -2156,6 +2159,82 @@ static void save_diagnostics(void)
     G.toast_until = now_ms() + 10000;
 }
 
+/* ---------------- RK3328 TV box: the internal memory ----------------
+ * Backup, install and restore are done by /usr/lib/tinymusic/boxtool, which
+ * takes minutes; it reports through one line in BOX_STATUS: "run TEXT",
+ * "ok TEXT" or "err TEXT". */
+#define BOX_STATUS "/run/tinymusic/box-status"
+static int64_t box_started;
+
+static void box_ask(int dlg)
+{
+    if (G.box_state == BOX_RUNNING)
+        toast("%s", G.box_status[0] ? G.box_status : "Still working on the internal memory, please wait");
+    else
+        open_dialog(dlg, NULL);
+}
+
+static void box_start(int op)
+{
+    static const char *const cmd[] = { "backup", "install", "restore" };
+    if (!G.appliance) {
+        toast("The internal memory is only available on the appliance");
+        return;
+    }
+    if (G.box_state == BOX_RUNNING)
+        return;
+    save_state_now(); /* install copies the settings as they are now */
+    unlink(BOX_STATUS);
+    char line[160];
+    snprintf(line, sizeof line, "/usr/lib/tinymusic/boxtool %s >>/tmp/log/boxtool.log 2>&1 &", cmd[op - SET_BOX_BACKUP]);
+    G.box_op = op;
+    G.dirty |= DIRTY_FULL;
+    if (system(line) != 0) {
+        G.box_state = BOX_FAILED;
+        str_copy(G.box_status, sizeof G.box_status, "Could not start the tool");
+        toast("%s", G.box_status);
+        return;
+    }
+    G.box_state = BOX_RUNNING;
+    box_started = now_ms();
+    str_copy(G.box_status, sizeof G.box_status, "Starting");
+    toast("Starting\xE2\x80\xA6");
+}
+
+static void box_check(void)
+{
+    static int64_t last;
+    int64_t now = now_ms();
+    if (G.box_state != BOX_RUNNING || now - last < 500)
+        return;
+    last = now;
+    char line[400] = "";
+    if (read_small_file(BOX_STATUS, line, sizeof line) <= 0) {
+        if (now - box_started > 20000) {
+            G.box_state = BOX_FAILED;
+            str_copy(G.box_status, sizeof G.box_status, "No answer from the tool (see /tmp/log/boxtool.log)");
+            toast("%s", G.box_status);
+            G.dirty |= DIRTY_FULL;
+        }
+        return;
+    }
+    line[strcspn(line, "\r\n")] = 0;
+    const char *text = strchr(line, ' ');
+    text = text ? text + 1 : "";
+    int state = !strncmp(line, "ok ", 3) ? BOX_OK : !strncmp(line, "err ", 4) ? BOX_FAILED : BOX_RUNNING;
+    if (state == BOX_RUNNING && !strcmp(text, G.box_status)) {
+        G.toast_until = MAX(G.toast_until, now + 3000); /* the progress stays on screen */
+        return;
+    }
+    str_copy(G.box_status, sizeof G.box_status, text);
+    G.box_state = state;
+    toast("%s", text);
+    G.toast_until = now + (state == BOX_RUNNING ? 5000 : 60000);
+    if (state != BOX_RUNNING)
+        unlink(BOX_STATUS);
+    G.dirty |= DIRTY_FULL;
+}
+
 static void open_dialog(int d, const char *arg)
 {
     G.dialog = d;
@@ -2187,6 +2266,9 @@ static void dialog_confirm(void)
     switch (d) {
     case DLG_SHUTDOWN: power_action(0); break;
     case DLG_REBOOT: power_action(1); break;
+    case DLG_BOX_BACKUP: box_start(SET_BOX_BACKUP); break;
+    case DLG_BOX_INSTALL: box_start(SET_BOX_INSTALL); break;
+    case DLG_BOX_RESTORE: box_start(SET_BOX_RESTORE); break;
     case DLG_DELETE_PLAYLIST: {
         char *p = xasprintf("%s/%s", G.playlist_dir, G.dialog_arg);
         if (unlink(p) == 0)
@@ -2913,7 +2995,7 @@ static void activate(void)
         if (i < G.nouts) {
             select_output(i);
         } else {
-            switch (i - G.nouts) {
+            switch (set_kind(i - G.nouts)) {
             case SET_ARROWS:
                 G.set.arrow_nav = !G.set.arrow_nav;
                 mark_settings();
@@ -3006,7 +3088,14 @@ static void activate(void)
                     yt_update();
                 break;
             case SET_RESCAN: rescan(); break;
+            case SET_STATS:
+                G.set.stats = !G.set.stats;
+                mark_settings();
+                break;
             case SET_DIAG: save_diagnostics(); break;
+            case SET_BOX_BACKUP: box_ask(DLG_BOX_BACKUP); break;
+            case SET_BOX_INSTALL: box_ask(DLG_BOX_INSTALL); break;
+            case SET_BOX_RESTORE: box_ask(DLG_BOX_RESTORE); break;
             case SET_REBOOT: open_dialog(DLG_REBOOT, NULL); break;
             case SET_SHUTDOWN: open_dialog(DLG_SHUTDOWN, NULL); break;
             }
@@ -4363,6 +4452,7 @@ static int periodic(void)
     static int64_t last_bt_tick;
     input_tick();
     diag_check();
+    box_check();
     tt_periodic(now);
     static int64_t last_touchdrv;
     if (!G.tt_pending && now - last_touchdrv >= 3000) { /* kept drivers, also after a replug */
@@ -4459,6 +4549,11 @@ static int periodic(void)
     }
     if (G.view == V_SETTINGS && now - last_info_redraw > 2000) {
         last_info_redraw = now;
+        G.dirty |= DIRTY_FULL;
+    }
+    static int64_t last_stats_redraw;
+    if (G.set.stats && now - last_stats_redraw >= 1000) { /* the statistics panel: once a second */
+        last_stats_redraw = now;
         G.dirty |= DIRTY_FULL;
     }
     /* persistence: debounced settings/queue, playback position every 60 s */
@@ -4743,6 +4838,51 @@ static int run_render_test(const char *prefix)
         rc = 1;
     printf("wrote %s\n", path);
     G.dialog = DLG_NONE;
+
+    /* RK3328 TV box: the internal memory rows in Settings and their dialogs */
+    {
+        int was = G.box, n0 = list_count(V_SETTINGS);
+        G.box = 1;
+        printf("box: %d settings rows, %d with the box rows\n", n0 - (was ? SET_BOX_ROWS : 0), list_count(V_SETTINGS));
+        if (list_count(V_SETTINGS) != G.nouts + SET_FIXED_COUNT || set_kind(SET_BOX_BACKUP) != SET_BOX_BACKUP)
+            rc = 1;
+        G.box = 0;
+        if (list_count(V_SETTINGS) != G.nouts + SET_FIXED_COUNT - SET_BOX_ROWS || set_kind(SET_BOX_BACKUP) != SET_REBOOT ||
+            set_kind(SET_DIAG) != SET_DIAG) {
+            printf("box: FAILED: wrong rows without the box\n");
+            rc = 1;
+        }
+        G.box = 1;
+        G.view = V_SETTINGS;
+        G.lists[V_SETTINGS].sel = G.nouts + SET_BOX_INSTALL;
+        G.lists[V_SETTINGS].free_scroll = 0;
+        G.box_state = BOX_RUNNING;
+        G.box_op = SET_BOX_BACKUP;
+        G.set.stats = 1;
+        toast("Backing up the internal memory to USB DRIVE: 37%% (10.7 GB of 29.1 GB). Do not unplug.");
+        ui_render(1);
+        snprintf(path, sizeof path, "%s-box-settings.ppm", prefix);
+        if (gfx_save_ppm(path) < 0)
+            rc = 1;
+        printf("wrote %s\n", path);
+        G.toast[0] = 0;
+        G.toast_until = 0;
+        G.box_state = BOX_IDLE;
+        static const int dlg[] = { DLG_BOX_BACKUP, DLG_BOX_INSTALL, DLG_BOX_RESTORE };
+        static const char *const dn[] = { "backup", "install", "restore" };
+        for (int k = 0; k < 3; k++) {
+            G.dialog = dlg[k];
+            ui_render(1);
+            snprintf(path, sizeof path, "%s-box-dialog-%s.ppm", prefix, dn[k]);
+            if (gfx_save_ppm(path) < 0)
+                rc = 1;
+            printf("wrote %s\n", path);
+        }
+        G.dialog = DLG_NONE;
+        G.set.stats = 0;
+        G.box = was;
+        G.lists[V_SETTINGS].sel = G.lists[V_SETTINGS].top = 0;
+    }
 
     /* the on-screen keyboard: YouTube search (letters), Wi-Fi password (symbols) */
     G.view = V_YOUTUBE;

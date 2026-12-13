@@ -79,6 +79,8 @@ int settings_load(settings_t *s, const char *file)
             s->yt_maxh = CLAMP(atoi(v), 0, 1080);
         else if (!strcmp(k, "youtube_audio_quality"))
             s->yt_aq = CLAMP(atoi(v), 0, 2);
+        else if (!strcmp(k, "show_statistics"))
+            s->stats = atoi(v) != 0;
         else if (!strcmp(k, "eq_on"))
             s->eq_on = atoi(v) != 0;
         else if (!strcmp(k, "eq_preset"))
@@ -111,9 +113,9 @@ int settings_save(const settings_t *s, const char *file)
     sb_printf(&sb, "resume_path=%s\nresume_pos=%.1f\nresume_playing=%d\nqueue_index=%d\n",
               s->resume_path, s->resume_pos, s->resume_playing, s->queue_index);
     sb_printf(&sb, "video_resume=%d\nvideo_next=%d\nvideo_subtitles=%d\nvideo_fit=%d\nvideo_hw=%d\n"
-                   "video_delay_ms=%d\nyoutube_quality=%d\nyoutube_audio_quality=%d\n",
+                   "video_delay_ms=%d\nyoutube_quality=%d\nyoutube_audio_quality=%d\nshow_statistics=%d\n",
               s->v_resume, s->v_next, s->v_subs, s->v_fit, s->v_hw, s->v_delay_ms, s->yt_maxh,
-              s->yt_aq);
+              s->yt_aq, s->stats);
     sb_printf(&sb, "eq_on=%d\neq_preset=%d\neq_gains=", s->eq_on, s->eq_preset);
     for (int b = 0; b < EQ_BANDS; b++)
         sb_printf(&sb, b ? ",%d" : "%d", s->eq_gains[b]);

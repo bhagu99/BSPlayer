@@ -726,7 +726,7 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
                  sub, w - mw - S(60));
         return;
     }
-    int k = i - G.nouts;
+    int k = set_kind(i - G.nouts);
     switch (k) {
     case SET_ARROWS:
         row_text(s, x, y, w, h, "Arrow keys \xE2\x86\x91 \xE2\x86\x93", NULL,
@@ -804,10 +804,28 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
     case SET_RESCAN:
         row_text(s, x, y, w, h, "Rescan music and videos", NULL, "F5", 0, sel, C_TEXT);
         break;
+    case SET_STATS:
+        row_text(s, x, y, w, h, "Show system statistics", NULL,
+                 G.set.stats ? "on (processor, memory, video)" : "off", 0, sel, C_TEXT);
+        break;
     case SET_DIAG:
         row_text(s, x, y, w, h, "Save diagnostics report", NULL, "bsplayer-report.txt on USB drive / SD card", 0, sel,
                  C_TEXT);
         break;
+    case SET_BOX_BACKUP:
+    case SET_BOX_INSTALL:
+    case SET_BOX_RESTORE: {
+        static const char *const label[] = { "Back up the box's system (Android)", "Install BSPlayer to the internal memory",
+                                             "Restore the box's system from the backup" };
+        static const char *const hint[] = { "to a USB drive or the card", "erases Android: back up first",
+                                            "erases the internal memory" };
+        const char *v = hint[k - SET_BOX_BACKUP];
+        if (G.box_op == k && G.box_state != BOX_IDLE)
+            v = G.box_state == BOX_RUNNING ? "working\xE2\x80\xA6 do not switch off" : G.box_state == BOX_OK ? "done" : "failed";
+        row_text(s, x, y, w, h, label[k - SET_BOX_BACKUP], NULL, v, 0, sel,
+                 k == SET_BOX_BACKUP || G.box_state == BOX_RUNNING ? C_TEXT : C_DANGER);
+        break;
+    }
     case SET_REBOOT:
         row_text(s, x, y, w, h, "Restart", NULL, NULL, 0, sel, C_TEXT);
         break;
@@ -1070,6 +1088,136 @@ static void sample_cpu(void)
     }
     G.cpu_prev_ticks = ticks;
     G.cpu_prev_ms = now;
+}
+
+/* ---------------- system statistics panel ----------------
+ * Settings > "Show system statistics": a small panel in the top right corner
+ * of every screen, also over a video. Sampled once a second. */
+#define ST_MAXCPU 8
+static struct {
+    int64_t at;
+    int ncpu, total, core[ST_MAXCPU];
+    unsigned long long busy[ST_MAXCPU + 1], all[ST_MAXCPU + 1];
+    int mhz, mhz_max;
+    char temp[24];
+    long mem_total, mem_avail, mem_cached, rss; /* kB */
+    long shown, dropped;
+    double fps; /* pictures shown per second, measured */
+    int64_t video_at;
+} ST;
+
+static void stats_sample(void)
+{
+    int64_t now = now_ms();
+    if (ST.at && now - ST.at < 950)
+        return;
+    char buf[4096];
+    if (read_small_file("/proc/stat", buf, sizeof buf) > 0) {
+        int n = 0;
+        for (char *ln = strtok(buf, "\n"); ln; ln = strtok(NULL, "\n")) {
+            if (strncmp(ln, "cpu", 3))
+                break;
+            int idx = ln[3] == ' ' ? 0 : atoi(ln + 3) + 1; /* 0 = all cores together */
+            if (idx > ST_MAXCPU)
+                continue;
+            unsigned long long v[8] = { 0 };
+            char *p = strchr(ln, ' ');
+            for (int k = 0; k < 8 && p; k++) {
+                v[k] = strtoull(p, &p, 10);
+            }
+            unsigned long long all = 0;
+            for (int k = 0; k < 8; k++)
+                all += v[k];
+            unsigned long long busy = all - v[3] - v[4]; /* not idle, not waiting for the disk */
+            int pct = 0;
+            if (ST.at && all > ST.all[idx])
+                pct = (int)((busy - ST.busy[idx]) * 100 / (all - ST.all[idx]));
+            ST.busy[idx] = busy;
+            ST.all[idx] = all;
+            if (idx == 0)
+                ST.total = CLAMP(pct, 0, 100);
+            else {
+                ST.core[idx - 1] = CLAMP(pct, 0, 100);
+                n = MAX(n, idx);
+            }
+        }
+        ST.ncpu = n;
+    }
+    char t[64];
+    ST.mhz = ST.mhz_max = 0;
+    if (read_small_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", t, sizeof t) > 0)
+        ST.mhz = atoi(t) / 1000;
+    if (read_small_file("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", t, sizeof t) > 0)
+        ST.mhz_max = atoi(t) / 1000;
+    ST.temp[0] = 0;
+    if (read_small_file("/sys/class/thermal/thermal_zone0/temp", t, sizeof t) > 0)
+        snprintf(ST.temp, sizeof ST.temp, "%ld \xC2\xB0" "C", atol(t) / 1000);
+    ST.mem_total = read_meminfo("MemTotal:");
+    ST.mem_avail = read_meminfo("MemAvailable:");
+    ST.mem_cached = read_meminfo("\nCached:");
+    ST.rss = 0;
+    if (read_small_file("/proc/self/statm", t, sizeof t) > 0) {
+        long pages = 0;
+        if (sscanf(t, "%*s %ld", &pages) == 1)
+            ST.rss = pages * (sysconf(_SC_PAGESIZE) / 1024);
+    }
+    sample_cpu();
+    vinfo_t vi;
+    video_get_info(&vi);
+    if (vi.active && ST.video_at && now > ST.video_at && vi.shown >= ST.shown)
+        ST.fps = (double)(vi.shown - ST.shown) * 1000.0 / (double)(now - ST.video_at);
+    else
+        ST.fps = 0;
+    ST.shown = vi.shown;
+    ST.dropped = vi.dropped;
+    ST.video_at = vi.active ? now : 0;
+    ST.at = now;
+}
+
+static void draw_stats(surface_t *s)
+{
+    if (!G.set.stats)
+        return;
+    stats_sample();
+    char l[5][200];
+    int n = 0;
+    char cores[80] = "";
+    for (int i = 0; i < ST.ncpu; i++) {
+        size_t k = strlen(cores);
+        snprintf(cores + k, sizeof cores - k, i ? " %d" : "%d", ST.core[i]);
+    }
+    snprintf(l[n++], sizeof l[0], "Processor %d%% \xC2\xB7 cores %s%s", ST.total, cores[0] ? cores : "n/a",
+             cores[0] ? " %" : "");
+    char freq[48] = "speed n/a";
+    if (ST.mhz)
+        snprintf(freq, sizeof freq, "%d of %d MHz", ST.mhz, ST.mhz_max);
+    snprintf(l[n++], sizeof l[0], "%s \xC2\xB7 %s \xC2\xB7 player %d%% of one core", freq, ST.temp[0] ? ST.temp : "temp n/a",
+             G.cpu_pct);
+    if (ST.mem_total > 0)
+        snprintf(l[n++], sizeof l[0], "Memory %ld of %ld MB used \xC2\xB7 files cache %ld MB \xC2\xB7 player %ld MB",
+                 (ST.mem_total - MAX(ST.mem_avail, 0)) / 1024, ST.mem_total / 1024, MAX(ST.mem_cached, 0) / 1024,
+                 ST.rss / 1024);
+    vinfo_t vi;
+    video_get_info(&vi);
+    if (vi.active) {
+        snprintf(l[n++], sizeof l[0], "Video %dx%d %s (%s) \xC2\xB7 %s", vi.width, vi.height, vi.codec,
+                 vi.hw ? "hardware decoder" : "processor decodes",
+                 gfx_vlayer_active() ? "shown by the display's video layer" : "drawn by the processor");
+        snprintf(l[n++], sizeof l[0], "%.1f pictures/s shown (file: %.1f) \xC2\xB7 %ld shown, %ld dropped", ST.fps, vi.fps,
+                 vi.shown, vi.dropped);
+    } else {
+        snprintf(l[n++], sizeof l[0], "Display %dx%d (%s)", W, H, gfx_backend());
+    }
+    int pw = 0, lh = text_h(0, 13) + S(4);
+    for (int i = 0; i < n; i++)
+        pw = MAX(pw, text_w(0, 13, l[i]));
+    pw += S(24);
+    int ph = n * lh + S(14), px = W - pw - S(10), py = S(8);
+    if (G.toast[0] && now_ms() <= G.toast_until)
+        py = S(68); /* under the message at the top */
+    draw_rrect(s, px, py, pw, ph, S(10), 0xD0000000u);
+    for (int i = 0; i < n; i++)
+        text(s, 0, 13, px + S(12), py + S(7) + i * lh, i == 0 ? 0xFFFFFFFFu : 0xFFC8D0D8u, l[i], pw - S(24));
 }
 
 static void draw_info(surface_t *s, int x, int y, int w, int h)
@@ -2664,6 +2812,24 @@ static void draw_dialog(surface_t *s)
         yes = "Shut down";
         danger = 1;
         break;
+    case DLG_BOX_BACKUP:
+        title = "Back up the box's system?";
+        msg = "Copies the internal memory (Android) to the USB drive or card with most free space. "
+              "Takes up to an hour.";
+        yes = "Back up";
+        break;
+    case DLG_BOX_INSTALL:
+        title = "Install to the internal memory?";
+        msg = "Android and everything else in the internal memory is erased. Back up the box's system first.";
+        yes = "Erase and install";
+        danger = 1;
+        break;
+    case DLG_BOX_RESTORE:
+        title = "Restore the box's system?";
+        msg = "Writes the newest backup to the internal memory. BSPlayer installed there is erased.";
+        yes = "Restore";
+        danger = 1;
+        break;
     case DLG_REBOOT:
         title = "Restart?";
         msg = "The player will be back in a few seconds.";
@@ -3120,6 +3286,7 @@ static void draw_video_osd(surface_t *s)
     if (v->sheet)
         draw_sheet(s);
     draw_toast(s, 0, W);
+    draw_stats(s);
     if (G.dialog)
         draw_dialog(s);
 }
@@ -3250,6 +3417,7 @@ void ui_render(int full)
         draw_view(s, cx, cw, ch);
         gfx_unclip(s);
         draw_toast(s, cx, cw);
+        draw_stats(s);
     }
     draw_bar(s);
     if (G.dialog)

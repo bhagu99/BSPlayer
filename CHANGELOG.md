@@ -3,6 +3,38 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.13.0 - 2026-12-13
+
+**H96 Max+ / RK3328 TV box: BSPlayer can be installed in the box itself, and
+Android can be backed up and restored. Smoother videos and built-in Wi-Fi on
+the box, and a statistics panel on all boards.**
+
+- TV box: videos are now shown and scaled by the display chip's video layer.
+  The RK3328 has one overlay layer and one "cursor" layer; the player wanted
+  two overlay layers, so it drew every picture with the processor, which
+  stuttered from 720p up. The cursor layer now carries the controls.
+- TV box: driver and firmware for the Broadcom BCM43342 ("SP6330") Wi-Fi chip
+  of many of these boxes (Armbian's kernel patch and firmware). The
+  diagnostics report now names the box's Wi-Fi chip.
+- All boards: *Settings* -> **Show system statistics** shows a small panel in
+  the corner, also over a video: processor load per core, speed, temperature,
+  memory, and how a video is decoded and shown, with pictures shown and
+  dropped.
+
+- Three new rows in *Settings* on the TV box image, for when BSPlayer runs
+  from the microSD card:
+  - **Back up the box's system (Android)** copies the whole internal memory,
+    compressed, to a USB drive (folder `BSPlayer-backup`).
+  - **Install BSPlayer to the internal memory** erases Android and copies
+    BSPlayer and your settings into the box. Afterwards the box starts
+    BSPlayer without a card; a BSPlayer card in the slot still starts first.
+  - **Restore the box's system from the backup** writes the newest backup
+    back.
+
+  Each asks before it starts and shows its progress. The box's own boot
+  loader is kept, so the card keeps working whatever happens. See *H96 Max+*
+  in the README. Not yet tried on a box.
+
 ## 1.12.1 - 2026-12-13
 
 **The H96 Max+ / RK3328 TV box image now starts from the card with Android

@@ -1,6 +1,7 @@
 # Sourced by the BSPlayer scripts: finds the card the system booted from,
 # from root= on the kernel command line (Raspberry Pi: /dev/mmcblk0p2,
-# Orange Pi 5 Plus SD slot: /dev/mmcblk1p2).
+# Orange Pi 5 Plus SD slot: /dev/mmcblk1p2; RK3328 TV box: card
+# /dev/mmcblk0p2, or /dev/mmcblk1p2 once installed in the internal memory).
 #   DISK       whole device             /dev/mmcblk0
 #   BOOTPART   p1  FAT boot partition
 #   ROOTPART   p2  squashfs root filesystem
