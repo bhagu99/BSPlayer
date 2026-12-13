@@ -1,4 +1,4 @@
-# BSPlayer for Raspberry Pi 3 Model B and Orange Pi 5 Plus
+# BSPlayer for Raspberry Pi 3 Model B, Orange Pi 5 Plus and RK3328 TV boxes
 
 BSPlayer (called TinyMusicOS up to version 1.3.1) is a dedicated music player operating system. Flash it, plug in a USB drive with music,
 connect speakers and a screen, power on, and the board boots straight into a fullscreen music player.
@@ -16,8 +16,10 @@ It opens on a **Home** dashboard with a tile for every menu.
 |---|---|---|
 | Raspberry Pi 3 Model B | `BSPlayer-<version>-RPi3B.img.gz` | tested on hardware by the user |
 | Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | **new in v1.3.0, not yet tested on hardware** |
+| H96 Max+ and other RK3328 TV boxes | `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` | **new in v1.12.0, not yet tested on hardware** |
 
-Kernels: Raspberry Pi's 6.18 kernel (rpi-6.18.y) on the Pi, mainline Linux 7.3 on the Orange Pi.
+Kernels: Raspberry Pi's 6.18 kernel (rpi-6.18.y) on the Pi, mainline Linux 7.3 on the Orange Pi
+and the TV boxes.
 
 ```
 Raspberry Pi firmware ─► Linux kernel (32-bit, custom config) ─► BusyBox init (rcS)
@@ -75,6 +77,48 @@ Differences from the Raspberry Pi:
 * **Serial console:** the 3-pin debug UART header, **1,500,000 baud** (`ttyS2`).
 * Touch screens: USB touch screens and HDMI touch monitors work; DSI and SPI screens are
   Raspberry Pi only.
+
+### H96 Max+ (RK3328 TV box)
+The image is for the **RK3328** H96 Max+ (4 GB RAM, 32 or 64 GB) and works on most other
+Android TV boxes with an RK3328 or RK3318 chip, for example ones whose board is labelled
+`RK3318_V1.x` or `RK3328_V2.x`. H96 Max+ boxes with other chips (RK3528, RK3566, Amlogic,
+Allwinner) need a different image. Android's *Settings → About* shows the chip.
+
+**This image has not been tried on a box yet.** Its boot loader and device tree come from
+Armbian's community build for these boxes, which users report working on the H96 Max+ RK3328.
+
+1. Download `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` and flash it to a microSD card
+   exactly as above.
+2. **Make the box start from the card.** The RK3328 starts its internal memory (eMMC) before
+   the SD card, and with Android in there most boxes never look at the card. The usual way is
+   Armbian's free **Multitool** for these boxes (see the Armbian forum thread
+   "CSC Armbian for RK3318/RK3328 TV box boards"):
+   * flash the Multitool to a second card, boot the box from it (it starts from the card even
+     with Android installed on most boxes), then
+   * **Backup flash** (keep the file: it is the only way back to Android), then
+   * **Erase flash**. The box now has no system of its own and starts from whichever card is in it.
+
+   Some boxes start from the card without this: try the BSPlayer card first. If the box only
+   shows its Android logo, erase the eMMC as above. To return to Android, restore the backup
+   with the Multitool. A box that will not start the Multitool either needs the "maskrom"
+   method from the same thread (briefly shorting the eMMC clock pad at power-on).
+3. Put the BSPlayer card in the box's microSD slot, connect the screen to HDMI, and power on.
+   The player looks and works as on the other boards. Use a USB keyboard and/or mouse (a
+   2.4 GHz "air mouse" with a USB receiver works too); the box's infrared remote is not supported.
+
+Differences from the other boards:
+* **Sound outputs** in *Settings*: *HDMI*, *3.5 mm headphone jack* (the box's AV jack: its
+  sound channels), *SPDIF* (the optical output), plus USB DACs and Bluetooth devices.
+* **Network:** the box's Ethernet port (100 Mbit) or a USB Wi-Fi stick (see *Network*). The
+  box's own Wi-Fi chip works only if it is a Realtek RTL8723CS/8821CS/8822BS/8822CS (most H96
+  Max+ boxes have other chips). Its Bluetooth is not supported: use a USB Bluetooth dongle as on
+  the Orange Pi.
+* **Videos** are decoded by the CPU (four Cortex-A53 cores): 720p H.264 is the comfortable
+  limit, and YouTube's *automatic* quality is 480p. Higher resolutions may stutter.
+* **Dreamcast** games are not available: the box's Mali-450 GPU cannot run Flycast. Game Boy,
+  Game Boy Color and Cab Rush work.
+* **Boot settings** are in `extlinux/extlinux.conf` on the boot partition, as on the Orange Pi.
+* **Serial console:** UART pads on the box's board (if any), **1,500,000 baud** (`ttyS2`).
 
 ### Supported storage and formats
 * File systems: FAT32, exFAT, NTFS, ext4 (HFS+ as a module). All are mounted **read-only**, so
@@ -157,7 +201,10 @@ Type with the on-screen keyboard (tap or click the search box) or a USB keyboard
   digits and symbols, ⌫ deletes, ⌨ hides the keyboard, and Search (Connect for Wi-Fi) finishes.
   Typing on a real keyboard hides it.
 * *Settings → YouTube: video quality* limits the picture size (automatic: 720p on the Raspberry Pi
-  3B, 1080p on the Orange Pi 5 Plus). Pictures are H.264, which the Pi decodes in hardware.
+  3B and 480p on the RK3328 TV box, 1080p on the Orange Pi 5 Plus). Pictures are H.264, which the Pi decodes in hardware.
+* *Settings → YouTube Music: sound quality* picks the songs' stream: standard (AAC, 128 kbit/s,
+  the default), high (Opus, about 160 kbit/s) or data saver (about 50 kbit/s, for a phone
+  hotspot). It applies from the next song.
 * YouTube changes its site from time to time and then needs a newer **yt-dlp** (the program that
   finds the streams). *Settings → YouTube: update support* downloads the newest one (kept on the
   card, active after a restart).
@@ -280,10 +327,11 @@ podcast apps, messages).
 Open **Network** in the menu.
 
 * **Ethernet:** plug in the cable; the address comes automatically (DHCP). Raspberry Pi 3B:
-  built-in port. Orange Pi 5 Plus: either 2.5G port. USB Ethernet adapters (Realtek, ASIX) work too.
+  built-in port. Orange Pi 5 Plus: either 2.5G port. RK3328 TV box: its 100 Mbit port. USB
+  Ethernet adapters (Realtek, ASIX) work too.
 * **Wi-Fi:** the list shows the networks around; Enter (or tap) on one and type its password.
   Saved networks reconnect after a reboot; Del or *Forget* removes one. The Raspberry Pi 3B has
-  Wi-Fi built in; on the Orange Pi 5 Plus use a USB Wi-Fi adapter (Realtek RTL8188/8192/8811/8821/
+  Wi-Fi built in; on the Orange Pi 5 Plus and the TV boxes use a USB Wi-Fi adapter (Realtek RTL8188/8192/8811/8821/
   8822, MediaTek MT7601U/MT7610U/MT7612U, Ralink RT5370 and similar). Orange Pi's M.2 Wi-Fi card is
   not supported yet.
 * The time is set from the internet (needed for secure connections). Nothing on the player is
@@ -401,6 +449,7 @@ first build (most of it is the cross-toolchain and kernel).
 ```sh
 ./build.sh                       # Raspberry Pi 3B (default board)
 ./build.sh --board opi5plus      # Orange Pi 5 Plus
+./build.sh --board h96maxplus    # H96 Max+ / RK3328 TV boxes
 ./build.sh docker                # same, inside the reproducible Docker image
 BOARD=opi5plus ./build.sh docker
 ./build.sh boards                # list the supported boards
@@ -428,6 +477,13 @@ kernel (`arm64` defconfig trimmed to Rockchip by `board/opi5plus/linux.fragment`
 `rk3588-orangepi-5-plus` device tree). The boot loader is not built: the image carries
 Armbian's prebuilt `u-boot-rockchip.bin` (U-Boot 2026.01, TF-A 2.13, Rockchip DDR init v1.20),
 written at 32 KiB on the card. See `board/opi5plus/u-boot/README.md` for why and for its sources.
+
+The RK3328 TV box build is the same 64-bit toolchain and Linux 7.3 kernel
+(`board/h96maxplus/linux.fragment`) with BSPlayer's own device tree
+`board/h96maxplus/rk3328-h96-max-plus.dts`, a mainline version of Armbian's `rk3318-box` tree.
+The boot loader is Armbian's prebuilt `idbloader.img` (32 KiB) and `u-boot.itb` (8 MiB):
+U-Boot 2026.04, TF-A 2.13 and Rockchip's RK3318/RK3328 DDR init; see
+`board/h96maxplus/u-boot/README.md`.
 
 ### GitHub Actions
 `.github/workflows/build.yml`:
@@ -466,6 +522,7 @@ br2-external/                    Buildroot external tree
                                  linux.fragment, config.txt, cmdline.txt, post-image.sh, inittab
   board/opi5plus/                Orange Pi 5 Plus: board.conf, buildroot.fragment,
                                  linux.fragment, extlinux.conf, post-image.sh, inittab
+  board/h96maxplus/              RK3328 TV boxes: the same files plus the device tree
   package/tinymusic/             Buildroot package for the player
   package/bsp-aa/                Buildroot package for the Android Auto helper (pins aasdk)
 src/player/                      the player (C)
@@ -494,8 +551,8 @@ both and keeps them in step. Queue entries are `ytm:<id>` (sound) and videos `yt
 
 | Partition | FS | Size | Purpose |
 |---|---|---|---|
-| (raw) | | 16 MiB | Orange Pi only: U-Boot at 32 KiB, before the first partition |
-| p1 | FAT32 | 48 MiB (Pi) / 64 MiB (Orange Pi) | firmware, kernel, DTB, overlays, `config.txt` / `extlinux.conf` |
+| (raw) | | 16 MiB | Orange Pi: U-Boot at 32 KiB; TV box: idbloader at 32 KiB, U-Boot at 8 MiB |
+| p1 | FAT32 | 48 MiB (Pi) / 64 MiB (Orange Pi, TV box) | firmware, kernel, DTB, overlays, `config.txt` / `extlinux.conf` |
 | p2 | squashfs | ~image | root file system, never written |
 | p3 | ext4 | 16 MiB | settings, queue, playlists (`/data`) |
 | p4 | FAT32 "MUSIC" | rest of card | created on first boot |
@@ -529,12 +586,13 @@ player sleeps in `poll()`. While playing it redraws only the progress bar, once 
 **Audio outputs.** Raspberry Pi: the 3.5 mm jack uses the firmware `bcm2835 Headphones` card,
 HDMI uses the `vc4-hdmi` card through alsa-lib's `hdmi:` PCM (IEC958). Orange Pi 5 Plus: the jack
 is the ES8388 codec (ALSA card `Analog`; its output mixer is switched on at boot by
-`audio-init`), and each HDMI port has its own card (*HDMI*, *HDMI 2*). USB DACs are detected
+`audio-init`), and each HDMI port has its own card (*HDMI*, *HDMI 2*). RK3328 TV box: cards
+`HDMI`, `Analog` (the RK3328's own codec on the AV jack) and `SPDIF`. USB DACs are detected
 automatically. If the selected output is missing, the player falls back to the system default.
 
 **Board differences** are kept out of the shared scripts: `disk.sh` finds the boot card from
-`root=` on the kernel command line (`mmcblk0` on the Pi, `mmcblk1` for the Orange Pi's SD slot),
-so mounting, the MUSIC partition and the diagnostics report work the same on both.
+`root=` on the kernel command line (`mmcblk0` on the Pi and the TV box, `mmcblk1` for the Orange
+Pi's SD slot), so mounting, the MUSIC partition and the diagnostics report work the same on all.
 
 ---
 
@@ -560,6 +618,7 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |
 | Pi 3B boot, HDMI output, USB storage, keyboard/mouse, audio jack/HDMI, volume | **Tested by the user on a Pi 3B (v1.0)** | checklist below |
 | Orange Pi 5 Plus: boot, HDMI 1/2, jack, HDMI audio, USB, Bluetooth dongle | **Not yet tested on hardware**; the image is built by CI | Orange Pi 5 Plus section |
+| RK3328 TV box (H96 Max+): boot from the card, HDMI picture and sound, AV jack, optical, Ethernet, USB | **Not yet tested on hardware**; the device tree is compiled against Linux 7.3.7 locally, the image is built by CI | H96 Max+ section |
 | Bluetooth: phone → Pi streaming, Pi → speakers/headphones, pairing | **Works on hardware since v1.2.2** (user report; v1.2.0/v1.2.1 failed because bluetoothd blocked the start script) | Bluetooth menu, diagnostics report |
 | Touch: DSI 7", HDMI/USB touch, Waveshare DSI/HDMI, 3.5" SPI | **Waveshare 7" HDMI still fails in v1.2.2** (cause not found yet: v1.2.3 shows a live tap counter in *Settings* and logs the device details); others untested | Touch screens table, diagnostics report |
 | Idle RAM, CPU during playback, boot time | **Not yet measured** | checklist below |

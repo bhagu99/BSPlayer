@@ -930,7 +930,7 @@ static void save_state_now(void)
  * A video takes over the whole screen. The music is paused when it starts and
  * stays paused afterwards (restored at the same position). */
 
-static char board[32]; /* "rpi3b", "opi5plus", "" = desktop */
+static char board[32]; /* "rpi3b", "opi5plus", "h96maxplus", "" = desktop */
 static void open_dialog(int d, const char *arg);
 
 static void read_board(void)
@@ -1004,7 +1004,10 @@ static int video_too_heavy(const track_t *t, char *why, size_t n)
     const char *c = t->vcodec, *cl = codec_label(t->vcodec);
     char res[16];
     snprintf(res, sizeof res, "%dp", lo);
-    if (!strcmp(board, "rpi3b")) {
+    /* four Cortex-A53 cores: the Raspberry Pi 3B (H.264 in hardware) and
+     * the RK3328 TV boxes (everything in software) */
+    int box = !strcmp(board, "h96maxplus");
+    if (!strcmp(board, "rpi3b") || box) {
         int hw = G.set.v_hw && video_hw_h264_available();
         int heavy;
         if (lo > 1088 || hi > 1920)
@@ -1018,8 +1021,8 @@ static int video_too_heavy(const track_t *t, char *why, size_t n)
         else
             heavy = lo > 720;
         if (heavy)
-            snprintf(why, n, "This %s %s video is more than the Raspberry Pi 3B can decode smoothly. It may stutter.",
-                     res, cl);
+            snprintf(why, n, "This %s %s video is more than the %s can decode smoothly. It may stutter.", res, cl,
+                     box ? "TV box" : "Raspberry Pi 3B");
         return heavy;
     }
     if (!strcmp(board, "opi5plus") && (lo > 1440 || hi > 2560)) {
@@ -2990,6 +2993,12 @@ static void activate(void)
                     toast("YouTube videos: automatic (%dp on this board)", yt_quality());
                 break;
             }
+            case SET_YT_AUDIO:
+                G.set.yt_aq = (G.set.yt_aq + 1) % YT_AQ_COUNT;
+                yt_set_audio_quality(G.set.yt_aq);
+                mark_settings();
+                toast("YouTube Music: %s (from the next song)", yt_audio_quality_name(G.set.yt_aq));
+                break;
             case SET_YT_UPDATE:
                 if (!NET.online)
                     toast("Not connected to the internet \xE2\x80\x94 see Network");
@@ -4983,6 +4992,7 @@ int main(int argc, char **argv)
     if (!render_prefix)
         settings_load(&G.set, G.settings_file);
     G.theme_idx = theme_find(G.set.theme);
+    yt_set_audio_quality(G.set.yt_aq);
 
     if (font_init() < 0)
         LOG("main: fonts unavailable, the screen will stay blank");

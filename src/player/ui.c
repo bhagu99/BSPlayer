@@ -784,6 +784,10 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
         row_text(s, x, y, w, h, "YouTube: video quality", NULL, q, 0, sel, C_TEXT);
         break;
     }
+    case SET_YT_AUDIO:
+        row_text(s, x, y, w, h, "YouTube Music: sound quality", NULL,
+                 yt_audio_quality_name(G.set.yt_aq), 0, sel, C_TEXT);
+        break;
     case SET_YT_UPDATE: {
         char v[240];
         yt_lock();

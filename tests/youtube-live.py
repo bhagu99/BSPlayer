@@ -92,15 +92,19 @@ def main():
               '%d results, %.1f s %s' % (len(items), time.time() - t, end[0][2:] if end else ''))
         for it in items[:a.n]:
             vid = it[2]
-            for mode in (('video', 'audio') if kind == 'video' else ('audio',)):
+            # music: every sound quality setting (Settings → YouTube Music)
+            asks = ([('video', 'normal'), ('audio', 'normal')] if kind == 'video' else
+                    [('audio', q) for q in ('normal', 'high', 'low')])
+            for mode, aq in asks:
                 replies.clear()
                 t = time.time()
-                m.run('r', m.do_resolve, vid, mode, '720')
+                m.run('r', m.do_resolve, vid, mode, '720', aq)
                 r = replies[-1] if replies else ('none',)
+                what = 'resolve %s%s %s' % (mode, '' if aq == 'normal' else ' ' + aq, vid)
                 if r[0] != 'url':
-                    check('resolve %s %s' % (mode, vid), False, str(r[2:]))
+                    check(what, False, str(r[2:]))
                     continue
-                check('resolve %s %s' % (mode, vid), True, '%.1f s: %s' % (time.time() - t, r[4][:50]))
+                check(what, True, '%.1f s: %s' % (time.time() - t, r[4][:50]))
                 if r[2] != '-':
                     stream('  picture', r[2])
                 if r[3] != '-':

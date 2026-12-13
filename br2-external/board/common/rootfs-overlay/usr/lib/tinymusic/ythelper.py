@@ -12,7 +12,8 @@ separated by tabs; tabs and newlines inside values are replaced by spaces.
   <- end     REQ ok | error MESSAGE
   <- thumb   ID FILE               (later: thumbnail downloaded)
 
-  -> resolve REQ ID MODE MAXH      MODE: audio | video
+  -> resolve REQ ID MODE MAXH [AQ] MODE: audio | video
+                                   AQ (sound only): normal | high | low
   <- url     REQ VIDEO_URL|- AUDIO_URL|- TITLE CHANNEL DURATION_S
   <- end     REQ error MESSAGE     (only on failure)
 
@@ -333,7 +334,17 @@ def extract_video(url, fmt):
     raise last
 
 
-def do_resolve(req, vid, mode, maxh):
+# Sound-only formats (YouTube Music) per quality setting. YouTube offers
+# AAC at 128 kbit/s (m4a, format 140), Opus at about 160, 70 and 50 kbit/s
+# (251, 250, 249) and for some videos a very low 30 kbit/s (599, 600).
+AUDIO_FORMATS = {
+    'normal': 'bestaudio[ext=m4a]/bestaudio[acodec=opus]/bestaudio/best',
+    'high': 'bestaudio[acodec=opus]/bestaudio/best',
+    'low': 'worstaudio[abr>=40]/worstaudio/bestaudio/best',
+}
+
+
+def do_resolve(req, vid, mode, maxh, aq='normal'):
     if yt_dlp is None:
         raise RuntimeError('yt-dlp is not installed')
     wait_for_clock()
@@ -342,7 +353,7 @@ def do_resolve(req, vid, mode, maxh):
     except ValueError:
         h = 720
     if mode == 'audio':
-        fmt = 'bestaudio[ext=m4a]/bestaudio[acodec=opus]/bestaudio/best'
+        fmt = AUDIO_FORMATS.get(aq, AUDIO_FORMATS['normal'])
     else:
         # H.264 (the Raspberry Pi decodes it in hardware) + AAC sound
         fmt = ('bestvideo[vcodec^=avc1][height<=%d][fps<=30]+bestaudio[ext=m4a]/'
@@ -584,7 +595,7 @@ def main():
         if cmd == 'search' and len(f) >= 4:
             _pool.submit(run, req, do_search, f[2], f[3])
         elif cmd == 'resolve' and len(f) >= 5:
-            _pool.submit(run, req, do_resolve, f[2], f[3], f[4])
+            _pool.submit(run, req, do_resolve, f[2], f[3], f[4], *f[5:6])
         elif cmd == 'update':
             _pool.submit(run, req, do_update)
         elif cmd == 'quit':

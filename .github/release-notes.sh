@@ -55,6 +55,7 @@ Each board has its own image. Download the \`.img.gz\` for your board:
 EOF
 has RPi3B && echo "| Raspberry Pi 3 Model B | \`${P}RPi3B.img.gz\` |"
 has OrangePi5Plus && echo "| Orange Pi 5 Plus (RK3588) | \`${P}OrangePi5Plus.img.gz\` |"
+has H96MaxPlus-RK3328 && echo "| H96 Max+ and other RK3328 TV boxes (test) | \`${P}H96MaxPlus-RK3328.img.gz\` |"
 has RPi3B-NewKernel && echo "| Raspberry Pi 3 Model B, newer kernel (test) | \`${P}RPi3B-NewKernel.img.gz\` |"
 has OrangePi5Plus-NewKernel && echo "| Orange Pi 5 Plus, newer kernel (test) | \`${P}OrangePi5Plus-NewKernel.img.gz\` |"
 if has RPi3B-NewKernel || has OrangePi5Plus-NewKernel; then
@@ -80,6 +81,9 @@ The \`.img\` files are the same images uncompressed. \`SHA256SUMS-$SUM<board>\` 
 2. Put the card in the board. Connect a screen and speakers, and plug in a USB drive with music.
 3. Power on: the player starts by itself. On the first boot the free space on the card
    becomes a **MUSIC** partition you can fill from any PC.
+
+RK3328 TV box: most boxes start Android from their internal memory before they look at
+the card. See *H96 Max+* in the README for how to make the box start from the card.
 
 If Windows offers to format the card's other partitions, click **Cancel**.
 Full instructions are in the [README](https://github.com/$REPO/blob/v$V/README.md).

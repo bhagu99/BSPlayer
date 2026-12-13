@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs after all packages are installed into the target directory and before
 # the root filesystem image is created. Shared by all boards.
-# $1 = TARGET_DIR, $2 = board (rpi3b, opi5plus: BR2_ROOTFS_POST_SCRIPT_ARGS)
+# $1 = TARGET_DIR, $2 = board (rpi3b, opi5plus, h96maxplus: BR2_ROOTFS_POST_SCRIPT_ARGS)
 set -euo pipefail
 
 TARGET="$1"
@@ -50,6 +50,7 @@ fi
 # Release information.
 case "$BOARD" in
 opi5plus) BOARD_NAME="Orange Pi 5 Plus" ;;
+h96maxplus) BOARD_NAME="H96 Max+ (RK3328 TV box)" ;;
 *)        BOARD_NAME="Raspberry Pi 3 Model B" ;;
 esac
 echo "$BOARD" > "$TARGET/etc/bsplayer-board"

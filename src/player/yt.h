@@ -61,6 +61,11 @@ void yt_search(int kind, const char *query);
 int yt_resolve(const char *id, int video, int maxh, char *vurl, char *aurl, size_t urln, char *title,
                size_t titlen, char *err, size_t errn, int (*cancel)(void));
 
+/* sound quality of YouTube Music (sound-only) streams, the setting */
+enum { YT_AQ_NORMAL, YT_AQ_HIGH, YT_AQ_LOW, YT_AQ_COUNT };
+void yt_set_audio_quality(int q);
+const char *yt_audio_quality_name(int q); /* for Settings: "standard (AAC 128 kbit/s)" */
+
 /* the downloaded thumbnail (JPEG file) of a video, NULL = not (yet) there */
 const char *yt_thumb(const char *id, char *buf, size_t n);
 

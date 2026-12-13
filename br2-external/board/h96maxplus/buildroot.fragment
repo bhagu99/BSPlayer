@@ -1,0 +1,45 @@
+# H96 Max+ and other RK3328 Android TV boxes (Rockchip RK3328, 4x Cortex-A53,
+# 64-bit). Buildroot has no defconfig for them, so this file is complete on
+# its own (together with configs/tinymusicos.fragment).
+#
+# Boot chain: RK3328 boot ROM -> idbloader.img at 32 KiB on the card (Rockchip
+# DDR init + U-Boot SPL) -> u-boot.itb at 8 MiB (TF-A BL31 + U-Boot 2026.04),
+# both Armbian's prebuilt "rk3318-box" files -> extlinux.conf on the FAT boot
+# partition -> mainline Linux with BSPlayer's own device tree
+# (board/h96maxplus/rk3328-h96-max-plus.dts).
+
+# ---------------------------------------------------------------- target
+BR2_aarch64=y
+BR2_cortex_a53=y
+BR2_KERNEL_HEADERS_6_6=y
+
+# ---------------------------------------------------------------- system
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/common/rootfs-overlay $(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/h96maxplus/rootfs-overlay"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/h96maxplus/post-image.sh"
+BR2_ROOTFS_POST_SCRIPT_ARGS="h96maxplus"
+
+# ---------------------------------------------------------------- kernel
+# The same mainline kernel as the Orange Pi 5 Plus. RK3328 HDMI (picture and
+# sound), its audio codec, Ethernet and USB have been upstream for years.
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="7.3.7"
+BR2_LINUX_KERNEL_USE_ARCH_DEFAULT_CONFIG=y
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/h96maxplus/linux.fragment"
+BR2_LINUX_KERNEL_IMAGE=y
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+BR2_LINUX_KERNEL_CUSTOM_DTS_PATH="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/h96maxplus/rk3328-h96-max-plus.dts"
+BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
+BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y
+
+# ---------------------------------------------------------------- boot loader
+# Not built here: post-image.sh writes Armbian's prebuilt files
+# (board/h96maxplus/u-boot), as for the Orange Pi 5 Plus.
+BR2_PACKAGE_HOST_DTC=y
+
+# ---------------------------------------------------------------- Bluetooth
+# the box's own Bluetooth chip is not supported: firmware for the common
+# Realtek USB dongles (CSR8510 dongles need none)
+BR2_PACKAGE_LINUX_FIRMWARE=y
+BR2_PACKAGE_LINUX_FIRMWARE_RTL_87XX_BT=y
+BR2_PACKAGE_LINUX_FIRMWARE_RTL_88XX_BT=y

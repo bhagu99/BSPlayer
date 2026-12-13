@@ -3,6 +3,27 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.12.0 - 2026-12-13
+
+**A new image for the H96 Max+ and other RK3328 TV boxes, and a sound quality
+setting for YouTube Music.**
+
+- New image `BSPlayer-1.12.0-H96MaxPlus-RK3328.img.gz` for RK3328 Android TV
+  boxes such as the H96 Max+ (4 GB RAM, 32/64 GB). It has the same player as
+  the other images: music, videos, YouTube and YouTube Music, Android Auto,
+  retro games and Cab Rush. Sound goes to HDMI, the AV jack, the optical
+  output or a USB/Bluetooth device; the network is the box's Ethernet port
+  or a USB Wi-Fi stick. Not on this image: Dreamcast games (the Mali-450 GPU
+  is too old for Flycast) and the box's own Wi-Fi/Bluetooth chip in most
+  boxes. Videos are decoded by the CPU, so 720p is the comfortable limit.
+  The box starts Android from its internal memory before it looks at the
+  card: see *H96 Max+* in the README for how to boot BSPlayer from the card.
+  **This image has not been tried on a box yet.**
+- *Settings → YouTube Music: sound quality* sits under *YouTube: video
+  quality*: standard (AAC, 128 kbit/s, as before), high (Opus, about
+  160 kbit/s) or data saver (about 50 kbit/s, handy on a phone hotspot). A
+  change applies from the next song.
+
 ## 1.11.1 - 2026-12-12
 
 **A tidier menu bar and player bar.**

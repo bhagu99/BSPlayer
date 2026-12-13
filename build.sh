@@ -14,6 +14,7 @@
 # Board: --board <name> before the command, or BOARD=<name> (default rpi3b):
 #   rpi3b          Raspberry Pi 3 Model B
 #   opi5plus       Orange Pi 5 Plus
+#   h96maxplus     H96 Max+ and other RK3328 TV boxes
 #   e.g.  ./build.sh --board opi5plus      BOARD=opi5plus ./build.sh docker
 # Output: output/<board>/build (Buildroot), output/<board>/deploy (release files)
 #

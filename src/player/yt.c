@@ -334,13 +334,14 @@ static int new_req(void) /* locked */
 }
 
 /* sends a request line (fields cleaned of tabs/newlines): 0 or -1 */
-static int send_req(int req, const char *cmd, const char *a, const char *b, const char *c)
+static int send_req(int req, const char *cmd, const char *a, const char *b, const char *c,
+                    const char *d)
 {
     yt_start();
     char buf[1024];
-    const char *args[3] = { a, b, c };
+    const char *args[4] = { a, b, c, d };
     int n = snprintf(buf, sizeof buf, "%s\t%d", cmd, req);
-    for (int i = 0; i < 3 && args[i]; i++) {
+    for (int i = 0; i < 4 && args[i]; i++) {
         buf[n++] = '\t';
         for (const char *s = args[i]; *s && n < (int)sizeof buf - 3; s++)
             buf[n++] = (*s == '\t' || *s == '\n' || *s == '\r') ? ' ' : *s;
@@ -378,7 +379,7 @@ void yt_search(int kind, const char *query)
     int req = new_req();
     H.search_req[kind] = req; /* items of an older search are ignored */
     pthread_mutex_unlock(&H.lk);
-    if (send_req(req, "search", kind == YT_MUSIC ? "music" : "video", query, NULL) < 0) {
+    if (send_req(req, "search", kind == YT_MUSIC ? "music" : "video", query, NULL, NULL) < 0) {
         pthread_mutex_lock(&H.lk);
         if (H.search_req[kind] == req) {
             r->busy = 0;
@@ -388,6 +389,25 @@ void yt_search(int kind, const char *query)
         pthread_mutex_unlock(&H.lk);
     }
     wake();
+}
+
+static int audio_quality; /* YT_AQ_*, set by the main thread */
+
+void yt_set_audio_quality(int q)
+{
+    __atomic_store_n(&audio_quality, q, __ATOMIC_RELAXED);
+}
+
+const char *yt_audio_quality_name(int q)
+{
+    switch (q) {
+    case YT_AQ_HIGH:
+        return "high (Opus, about 160 kbit/s)";
+    case YT_AQ_LOW:
+        return "data saver (about 50 kbit/s)";
+    default:
+        return "standard (AAC, 128 kbit/s)";
+    }
 }
 
 int yt_resolve(const char *id, int video, int maxh, char *vurl, char *aurl, size_t urln, char *title,
@@ -413,7 +433,10 @@ int yt_resolve(const char *id, int video, int maxh, char *vurl, char *aurl, size
     p->req = new_req();
     int req = p->req;
     pthread_mutex_unlock(&H.lk);
-    int sent = send_req(req, "resolve", id, video ? "video" : "audio", h);
+    static const char *aq[] = { "normal", "high", "low" };
+    int q = __atomic_load_n(&audio_quality, __ATOMIC_RELAXED);
+    int sent = send_req(req, "resolve", id, video ? "video" : "audio", h,
+                        aq[q >= 0 && q < (int)ARRAY_LEN(aq) ? q : 0]);
     pthread_mutex_lock(&H.lk);
     int64_t until = now_ms() + 150000; /* QuickJS on a Pi 3 can take a while */
     int rc = -1;
@@ -477,7 +500,7 @@ void yt_update(void)
     int req = new_req();
     H.update_req = req;
     pthread_mutex_unlock(&H.lk);
-    int sent = send_req(req, "update", NULL, NULL, NULL);
+    int sent = send_req(req, "update", NULL, NULL, NULL, NULL);
     pthread_mutex_lock(&H.lk);
     if (sent < 0) {
         YT.updating = 0;
