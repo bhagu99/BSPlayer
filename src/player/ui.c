@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -811,6 +812,9 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
     case SET_DIAG:
         row_text(s, x, y, w, h, "Save diagnostics report", NULL, "bsplayer-report.txt on USB drive / SD card", 0, sel,
                  C_TEXT);
+        break;
+    case SET_ABOUT:
+        row_text(s, x, y, w, h, "About " TM_PLAYER_NAME, NULL, "version " TM_VERSION, 0, sel, C_TEXT);
         break;
     case SET_BOX_BACKUP:
     case SET_BOX_INSTALL:
@@ -2780,12 +2784,74 @@ static void draw_osk(surface_t *s)
     }
 }
 
+/* One value of /etc/os-release (written by the image build: version, release
+ * date, board, what the release is about). "" when it is not there. */
+static void os_release(const char *key, char *out, size_t n)
+{
+    out[0] = 0;
+    const char *path = getenv("TM_OS_RELEASE");
+    FILE *f = fopen(path ? path : "/etc/os-release", "r");
+    if (!f)
+        return;
+    char line[1024];
+    size_t kl = strlen(key);
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, key, kl) || line[kl] != '=')
+            continue;
+        char *v = line + kl + 1;
+        v[strcspn(v, "\r\n")] = 0;
+        size_t l = strlen(v);
+        if (l >= 2 && v[0] == '"' && v[l - 1] == '"') {
+            v[l - 1] = 0;
+            v++;
+        }
+        str_copy(out, n, v);
+        break;
+    }
+    fclose(f);
+}
+
+/* the About page: which release this is */
+static void draw_about(surface_t *s, int bx, int by, int bw)
+{
+    char date[40], board[80], built[40], sum[700], v[300];
+    os_release("BSPLAYER_RELEASE_DATE", date, sizeof date);
+    os_release("BSPLAYER_BOARD_NAME", board, sizeof board);
+    os_release("BUILD_ID", built, sizeof built);
+    os_release("BSPLAYER_SUMMARY", sum, sizeof sum);
+    struct utsname u;
+    memset(&u, 0, sizeof u);
+    uname(&u);
+    int lx = bx + S(32), vx = bx + S(190), vw = bw - S(190) - S(32), y = by + S(84), lh = S(32);
+    snprintf(v, sizeof v, "%s%s%s", TM_VERSION, date[0] ? "  \xC2\xB7  released " : "", date);
+    text(s, 0, 17, lx, y, C_FAINT, "Version", vx - lx);
+    text(s, 1, 17, vx, y, C_TEXT, v, vw);
+    y += lh;
+    if (board[0]) {
+        snprintf(v, sizeof v, "%s%s%s", board, built[0] ? "  \xC2\xB7  built " : "", built);
+        text(s, 0, 17, lx, y, C_FAINT, "Image for", vx - lx);
+        text(s, 0, 17, vx, y, C_TEXT, v, vw);
+        y += lh;
+    }
+    snprintf(v, sizeof v, "%s %s (%s)", u.sysname, u.release, u.machine);
+    text(s, 0, 17, lx, y, C_FAINT, "System", vx - lx);
+    text(s, 0, 17, vx, y, C_TEXT, v, vw);
+    y += lh;
+    text(s, 0, 17, lx, y, C_FAINT, "Website", vx - lx);
+    text(s, 0, 17, vx, y, C_TEXT, "github.com/bhagu99/BSPlayer  \xC2\xB7  all changes: Releases", vw);
+    y += lh + S(8);
+    if (sum[0]) {
+        text(s, 0, 17, lx, y, C_FAINT, "In this release", vx - lx);
+        text_wrap(s, 0, 16, vx, y + S(1), C_DIM, sum, vw, 5, 0);
+    }
+}
+
 static void draw_dialog(surface_t *s)
 {
     draw_rect(s, 0, 0, W, H, 0xB0000000u);
     const char *code = G.dialog == DLG_BT_PAIR ? BT.prompt.code : "";
-    int pass = G.dialog == DLG_WIFI_PASS;
-    int bw = S(580), bh = code[0] || pass ? S(320) : S(236);
+    int pass = G.dialog == DLG_WIFI_PASS, about = G.dialog == DLG_ABOUT;
+    int bw = about ? S(820) : S(580), bh = about ? S(450) : code[0] || pass ? S(320) : S(236);
     int kbh = osk_visible() ? osk_height() : 0; /* above the on-screen keyboard */
     int bx = (W - bw) / 2, by = kbh ? MAX(S(8), (H - kbh - bh) / 2) : (H - bh) / 2;
     draw_rrect(s, bx, by, bw, bh, S(18), C_PANEL2);
@@ -2894,6 +2960,10 @@ static void draw_dialog(surface_t *s)
         yes = "Forget";
         danger = 1;
         break;
+    case DLG_ABOUT:
+        title = "About " TM_PLAYER_NAME;
+        yes = "Close";
+        break;
     case DLG_HEAVY:
         title = "This video may stutter";
         snprintf(m, sizeof m, "%s", G.dialog_arg);
@@ -2902,7 +2972,9 @@ static void draw_dialog(surface_t *s)
         break;
     }
     text(s, 1, 28, bx + S(32), by + S(28), C_TEXT, title, bw - S(64));
-    if (code[0] || pass)
+    if (about)
+        draw_about(s, bx, by, bw);
+    else if (code[0] || pass)
         text(s, 0, 17, bx + S(32), by + S(82), C_DIM, msg, bw - S(64));
     else
         text_wrap(s, 0, 17, bx + S(32), by + S(82), C_DIM, msg, bw - S(64), 2, 0);
@@ -2942,8 +3014,10 @@ static void draw_dialog(surface_t *s)
     }
     int btw = S(200), bth = S(54), bty = by + bh - bth - S(28);
     int nx = bx + bw - S(32) - btw * 2 - S(16), yx = bx + bw - S(32) - btw;
-    draw_rrect(s, nx, bty, btw, bth, S(12), C_ROW_SEL);
-    text_center(s, 0, 19, nx + btw / 2, bty + (bth - text_h(0, 19)) / 2, C_TEXT, no, btw);
+    if (!about) {
+        draw_rrect(s, nx, bty, btw, bth, S(12), C_ROW_SEL);
+        text_center(s, 0, 19, nx + btw / 2, bty + (bth - text_h(0, 19)) / 2, C_TEXT, no, btw);
+    }
     draw_rrect(s, yx, bty, btw, bth, S(12), danger ? C_DANGER : C_ACCENT);
     text_center(s, 1, 19, yx + btw / 2, bty + (bth - text_h(1, 19)) / 2, C_DARK, yes, btw);
     /* hit testing walks the list backwards: the catcher must come first */
@@ -2954,7 +3028,8 @@ static void draw_dialog(surface_t *s)
         hit_add(fx, fy + fh + S(4), text_w(0, 14, "Tap here to hide the password") + S(10), S(28), A_WIFI_SHOW, 0,
                 HIT_DIALOG);
     }
-    hit_add(nx, bty, btw, bth, A_DLG_NO, 0, HIT_DIALOG);
+    if (!about)
+        hit_add(nx, bty, btw, bth, A_DLG_NO, 0, HIT_DIALOG);
     hit_add(yx, bty, btw, bth, A_DLG_YES, 0, HIT_DIALOG);
 }
 

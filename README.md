@@ -401,6 +401,9 @@ Open **Bluetooth** in the menu.
   either says "not ready", pairing or phone audio will fail: see *Troubleshooting* below.
 
 ### Troubleshooting: diagnostics report
+*Settings* -> **About BSPlayer** shows which release is running: version, release date, board,
+build date, system, and the headline of the release.
+
 Plug in a USB drive (FAT32, exFAT or NTFS), then *Settings* -> **Save diagnostics report**. After
 about 15 seconds the screen says where `bsplayer-report.txt` was saved: on every plugged-in USB
 drive, on the SD card's MUSIC partition and on its boot partition. Shut down from *Settings*

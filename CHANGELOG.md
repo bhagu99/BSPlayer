@@ -3,6 +3,14 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.14.0 - 2026-12-14
+
+**A new About page shows which release is running: version, release date,
+board, build date, system, and what the release is about.**
+
+- *Settings* -> **About BSPlayer** opens it. The release date and the headline
+  come from this changelog when the image is built.
+
 ## 1.13.1 - 2026-12-14
 
 **H96 Max+ / RK3328 TV box: two fixes found in a diagnostics report from a

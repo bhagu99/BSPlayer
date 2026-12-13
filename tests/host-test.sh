@@ -175,6 +175,12 @@ chmod +x "$ROOT/tests/fake-bsp-aa.py" "$ROOT/tests/fake-flycast.sh"
 # a Dreamcast game of the user's own: listed and started in (a stand-in for) Flycast
 mkdir -p "$MUSIC/Games/Dreamcast"
 head -c 4096 /dev/zero > "$MUSIC/Games/Dreamcast/Test Drive.chd"
+# the About page reads the release details the image build writes to /etc/os-release
+bash "$ROOT/br2-external/board/common/release-info.sh" "$(cat "$ROOT/VERSION")" "Host test" \
+	"$ROOT/CHANGELOG.md" > "$OUT/os-release"
+grep -q '^BSPLAYER_RELEASE_DATE="20' "$OUT/os-release" && grep -q '^BSPLAYER_SUMMARY="..' "$OUT/os-release" ||
+	{ echo "release-info.sh: no date or headline for $(cat "$ROOT/VERSION") in CHANGELOG.md"; exit 1; }
+export TM_OS_RELEASE="$OUT/os-release"
 for size in 1920x1080 1280x720; do
 	rm -f "$OUT/aa-commands-$size.txt" "$OUT/flycast-$size.txt"
 	TM_AAHELPER="$ROOT/tests/fake-bsp-aa.py" FAKE_AA_H264="$OUT/android-auto.h264" TM_SYSFS="$FS" \

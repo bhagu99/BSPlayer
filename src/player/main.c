@@ -3093,6 +3093,7 @@ static void activate(void)
                 mark_settings();
                 break;
             case SET_DIAG: save_diagnostics(); break;
+            case SET_ABOUT: open_dialog(DLG_ABOUT, ""); break;
             case SET_BOX_BACKUP: box_ask(DLG_BOX_BACKUP); break;
             case SET_BOX_INSTALL: box_ask(DLG_BOX_INSTALL); break;
             case SET_BOX_RESTORE: box_ask(DLG_BOX_RESTORE); break;
@@ -4868,9 +4869,9 @@ static int run_render_test(const char *prefix)
         G.toast[0] = 0;
         G.toast_until = 0;
         G.box_state = BOX_IDLE;
-        static const int dlg[] = { DLG_BOX_BACKUP, DLG_BOX_INSTALL, DLG_BOX_RESTORE };
-        static const char *const dn[] = { "backup", "install", "restore" };
-        for (int k = 0; k < 3; k++) {
+        static const int dlg[] = { DLG_BOX_BACKUP, DLG_BOX_INSTALL, DLG_BOX_RESTORE, DLG_ABOUT };
+        static const char *const dn[] = { "backup", "install", "restore", "about" };
+        for (int k = 0; k < 4; k++) {
             G.dialog = dlg[k];
             ui_render(1);
             snprintf(path, sizeof path, "%s-box-dialog-%s.ppm", prefix, dn[k]);

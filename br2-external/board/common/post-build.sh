@@ -61,6 +61,9 @@ VERSION_ID="$VERSION"
 PRETTY_NAME="BSPlayer $VERSION ($BOARD_NAME)"
 HOME_URL="https://github.com/bhagu99/BSPlayer"
 EOF
+# what the About page shows: release date and headline, board, build date
+bash "${BR2_EXTERNAL_TINYMUSICOS_PATH}/board/common/release-info.sh" "$VERSION" "$BOARD_NAME" \
+	"${BR2_EXTERNAL_TINYMUSICOS_PATH}/../CHANGELOG.md" >> "$TARGET/etc/os-release"
 echo "BSPlayer $VERSION ($BOARD_NAME)" > "$TARGET/etc/bsplayer-release"
 
 # Firmware for a board's built-in Wi-Fi chips that linux-firmware does not
