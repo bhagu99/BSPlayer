@@ -3,6 +3,20 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.12.1 - 2026-12-13
+
+**The H96 Max+ / RK3328 TV box image now starts from the card with Android
+still installed.**
+
+- The box image's boot loader is now the one the Multitool uses, written in
+  Rockchip's legacy layout (`idbloader.img`, `uboot.img` at 8 MiB,
+  `trust.img` at 12 MiB). Android's own boot loader on the box checks the
+  card for exactly this layout and starts it, so there is no need to erase
+  the internal memory: take the card out and the box starts Android again.
+  The 1.12.0 image used a mainline U-Boot layout that Android's loader does
+  not read, so the box went straight to Android. Confirmed on an H96 Max+
+  RK3328 with Android installed: the card starts BSPlayer.
+
 ## 1.12.0 - 2026-12-13
 
 **A new image for the H96 Max+ and other RK3328 TV boxes, and a sound quality

@@ -16,7 +16,7 @@ It opens on a **Home** dashboard with a tile for every menu.
 |---|---|---|
 | Raspberry Pi 3 Model B | `BSPlayer-<version>-RPi3B.img.gz` | tested on hardware by the user |
 | Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | **new in v1.3.0, not yet tested on hardware** |
-| H96 Max+ and other RK3328 TV boxes | `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` | **new in v1.12.0, not yet tested on hardware** |
+| H96 Max+ and other RK3328 TV boxes | `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` | **new in v1.12.0; starting from the card with Android installed confirmed on an H96 Max+ (v1.12.1 boot loader)** |
 
 Kernels: Raspberry Pi's 6.18 kernel (rpi-6.18.y) on the Pi, mainline Linux 7.3 on the Orange Pi
 and the TV boxes.
@@ -84,26 +84,27 @@ Android TV boxes with an RK3328 or RK3318 chip, for example ones whose board is 
 `RK3318_V1.x` or `RK3328_V2.x`. H96 Max+ boxes with other chips (RK3528, RK3566, Amlogic,
 Allwinner) need a different image. Android's *Settings → About* shows the chip.
 
-**This image has not been tried on a box yet.** Its boot loader and device tree come from
-Armbian's community build for these boxes, which users report working on the H96 Max+ RK3328.
+**Tested so far:** on an H96 Max+ RK3328 with Android installed, the card starts BSPlayer
+(1.12.1 boot loader). The other functions (sound outputs, network, video) are not yet
+confirmed on a box. The device tree comes from Armbian's community build for these boxes;
+the boot loader is the Multitool's (below).
 
 1. Download `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` and flash it to a microSD card
    exactly as above.
-2. **Make the box start from the card.** The RK3328 starts its internal memory (eMMC) before
-   the SD card, and with Android in there most boxes never look at the card. The usual way is
-   Armbian's free **Multitool** for these boxes (see the Armbian forum thread
-   "CSC Armbian for RK3318/RK3328 TV box boards"):
-   * flash the Multitool to a second card, boot the box from it (it starts from the card even
-     with Android installed on most boxes), then
-   * **Backup flash** (keep the file: it is the only way back to Android), then
-   * **Erase flash**. The box now has no system of its own and starts from whichever card is in it.
+2. Put the card in the box's microSD slot, connect the screen to HDMI, and power on. **Android
+   stays installed:** Android's own boot loader checks the card first and starts BSPlayer from
+   it (since 1.12.1 the card carries its boot loader in the layout Android's loader reads, as
+   the Multitool does). Take the card out and the box starts Android again. BSPlayer never
+   writes to the internal memory (eMMC).
 
-   Some boxes start from the card without this: try the BSPlayer card first. If the box only
-   shows its Android logo, erase the eMMC as above. To return to Android, restore the backup
-   with the Multitool. A box that will not start the Multitool either needs the "maskrom"
-   method from the same thread (briefly shorting the eMMC clock pad at power-on).
-3. Put the BSPlayer card in the box's microSD slot, connect the screen to HDMI, and power on.
-   The player looks and works as on the other boards. Use a USB keyboard and/or mouse (a
+   If the box still shows only its Android logo, its loader does not check the card. Then use
+   Armbian's free **Multitool** for these boxes (Armbian forum thread "CSC Armbian for
+   RK3318/RK3328 TV box boards"): boot it from a second card, **Backup flash** (keep the
+   file: it is the only way back to Android), then **Erase flash**; the box then starts from
+   whichever card is in it. To return to Android, restore the backup with the Multitool. A box
+   that will not start the Multitool either needs the "maskrom" method from the same thread
+   (briefly shorting the eMMC clock pad at power-on).
+3. The player looks and works as on the other boards. Use a USB keyboard and/or mouse (a
    2.4 GHz "air mouse" with a USB receiver works too); the box's infrared remote is not supported.
 
 Differences from the other boards:
@@ -481,9 +482,10 @@ written at 32 KiB on the card. See `board/opi5plus/u-boot/README.md` for why and
 The RK3328 TV box build is the same 64-bit toolchain and Linux 7.3 kernel
 (`board/h96maxplus/linux.fragment`) with BSPlayer's own device tree
 `board/h96maxplus/rk3328-h96-max-plus.dts`, a mainline version of Armbian's `rk3318-box` tree.
-The boot loader is Armbian's prebuilt `idbloader.img` (32 KiB) and `u-boot.itb` (8 MiB):
-U-Boot 2026.04, TF-A 2.13 and Rockchip's RK3318/RK3328 DDR init; see
-`board/h96maxplus/u-boot/README.md`.
+The boot loader is the Multitool project's, in Rockchip's legacy layout so that Android's
+loader on the box can start it from the card: `idbloader.img` (Rockchip DDR init and
+miniloader, 32 KiB), `uboot.img` (U-Boot 2021.07, 8 MiB) and `trust.img` (Rockchip BL31,
+12 MiB); see `board/h96maxplus/u-boot/README.md`.
 
 ### GitHub Actions
 `.github/workflows/build.yml`:
@@ -618,7 +620,7 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |
 | Pi 3B boot, HDMI output, USB storage, keyboard/mouse, audio jack/HDMI, volume | **Tested by the user on a Pi 3B (v1.0)** | checklist below |
 | Orange Pi 5 Plus: boot, HDMI 1/2, jack, HDMI audio, USB, Bluetooth dongle | **Not yet tested on hardware**; the image is built by CI | Orange Pi 5 Plus section |
-| RK3328 TV box (H96 Max+): boot from the card, HDMI picture and sound, AV jack, optical, Ethernet, USB | **Not yet tested on hardware**; the device tree is compiled against Linux 7.3.7 locally, the image is built by CI | H96 Max+ section |
+| RK3328 TV box (H96 Max+): boot from the card, HDMI picture and sound, AV jack, optical, Ethernet, USB | **Booting from the card with Android on the eMMC: confirmed** on an H96 Max+ (1.12.1 boot loader). The rest not yet confirmed on hardware; the device tree is compiled against Linux 7.3.7 locally | H96 Max+ section |
 | Bluetooth: phone → Pi streaming, Pi → speakers/headphones, pairing | **Works on hardware since v1.2.2** (user report; v1.2.0/v1.2.1 failed because bluetoothd blocked the start script) | Bluetooth menu, diagnostics report |
 | Touch: DSI 7", HDMI/USB touch, Waveshare DSI/HDMI, 3.5" SPI | **Waveshare 7" HDMI still fails in v1.2.2** (cause not found yet: v1.2.3 shows a live tap counter in *Settings* and logs the device details); others untested | Touch screens table, diagnostics report |
 | Idle RAM, CPU during playback, boot time | **Not yet measured** | checklist below |

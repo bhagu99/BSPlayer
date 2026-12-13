@@ -3,10 +3,14 @@
 # $1 = BINARIES_DIR
 #
 #  sdcard.img (MBR)
-#   32 KiB   idbloader.img (DDR init + U-Boot SPL), read by the RK3328 boot ROM
-#   8 MiB    u-boot.itb (TF-A BL31 + U-Boot), loaded by the SPL
-#            both outside the partition table: Armbian's prebuilt files from
-#            board/h96maxplus/u-boot (see README there).
+#   32 KiB   idbloader.img  Rockchip DDR init + miniloader
+#   8 MiB    uboot.img      U-Boot in Rockchip's "LOADER" format, 4 copies
+#   12 MiB   trust.img      Rockchip BL31 ("trust"), 4 MiB
+#            all outside the partition table: the Multitool project's files
+#            from board/h96maxplus/u-boot (see README there). This is the
+#            layout Android's own boot loader on the box understands: it
+#            checks the SD card first and starts uboot.img/trust.img from
+#            it, so the card boots without erasing the eMMC.
 #   p1  FAT32  BSPBOOT  64 MiB at 16 MiB   kernel, device tree, extlinux.conf
 #   p2  squashfs (ro)                        root filesystem
 #   p3  ext4   BSPDATA  16 MiB              settings, queue, playlists
@@ -20,14 +24,16 @@ DTB=rk3328-h96-max-plus.dtb
 
 die() { echo "post-image: ERROR: $*" >&2; exit 1; }
 
-# the boot loader: Armbian's build, checked against its checksums
+# the boot loader: the Multitool project's files, checked against their checksums
 UB="$BOARD_DIR/u-boot"
-for f in idbloader.img u-boot.itb; do
+for f in idbloader.img uboot.img trust.img; do
 	gzip -dc "$UB/$f.gz" > "$BIN/$f" || die "cannot unpack $UB/$f.gz"
 done
 (cd "$BIN" && sha256sum -c "$UB/u-boot.sha256") || die "the boot loader does not match its checksums"
+# Rockchip's loaderimage writes four identical 1 MiB copies; so do we
+for i in 1 2 3 4; do cat "$BIN/uboot.img"; done > "$BIN/uboot-x4.img"
 
-for f in idbloader.img u-boot.itb Image "$DTB" rootfs.squashfs; do
+for f in idbloader.img uboot-x4.img trust.img Image "$DTB" rootfs.squashfs; do
 	[ -f "$BIN/$f" ] || die "missing $BIN/$f"
 done
 
@@ -82,10 +88,15 @@ image sdcard.img {
 		image = "idbloader.img"
 		offset = 32K
 	}
-	partition u-boot {
+	partition uboot {
 		in-partition-table = "false"
-		image = "u-boot.itb"
+		image = "uboot-x4.img"
 		offset = 8M
+	}
+	partition trust {
+		in-partition-table = "false"
+		image = "trust.img"
+		offset = 12M
 	}
 	partition boot {
 		partition-type = 0xC

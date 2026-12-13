@@ -82,8 +82,8 @@ The \`.img\` files are the same images uncompressed. \`SHA256SUMS-$SUM<board>\` 
 3. Power on: the player starts by itself. On the first boot the free space on the card
    becomes a **MUSIC** partition you can fill from any PC.
 
-RK3328 TV box: most boxes start Android from their internal memory before they look at
-the card. See *H96 Max+* in the README for how to make the box start from the card.
+RK3328 TV box: Android can stay installed; its boot loader starts BSPlayer from the card.
+If the box still starts Android, see *H96 Max+* in the README.
 
 If Windows offers to format the card's other partitions, click **Cancel**.
 Full instructions are in the [README](https://github.com/$REPO/blob/v$V/README.md).
