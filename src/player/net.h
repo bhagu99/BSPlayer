@@ -30,6 +30,7 @@ typedef struct {
     net_if_t ifs[NET_MAX_IF];
     int nifs;
     char wifi_if[16];     /* the Wi-Fi interface wpa_supplicant runs on, "" = none */
+    char chip[120];       /* the built-in (SDIO) Wi-Fi chip and its driver, "" = none found */
     int wpa_ok;           /* control socket answers */
     char wpa_state[32];   /* COMPLETED, SCANNING, ... */
     char ssid[64];        /* connected / connecting network */

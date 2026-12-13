@@ -1,0 +1,28 @@
+# Firmware for the boxes' built-in SDIO Wi-Fi chips that the Buildroot
+# linux-firmware package does not carry (or carries without the settings file
+# the chip needs). post-build.sh fetches each file from
+#   https://raw.githubusercontent.com/armbian/firmware/<commit>/<source>
+# and installs it as /lib/firmware/<target> after checking its git blob id.
+commit 316863bcae02ba6829e65f479e35cac8ebf4d657
+# <git blob id (sha1)>                     <source>                                        <target>
+# Broadcom BCM4334 (AmPak AP6334, HS2734C / SP2734C): the settings file is Armbian's for these boxes
+76a1453477c385b4723fd7ca4e8e0f438ff3944a brcm/brcmfmac4334-sdio.bin                      brcm/brcmfmac4334-sdio.bin
+6aea4139f892bff20d7bbdc8f531cc48dc90f4d9 brcm/brcmfmac4334-sdio.rockchip,rk3318-box.txt  brcm/brcmfmac4334-sdio.txt
+# Broadcom BCM4330 (AP6330)
+e3bc355467de633b9717ba1c2a7411ac4c4a8b6c brcm/brcmfmac4330-sdio.bin                      brcm/brcmfmac4330-sdio.bin
+9546246b91834ab78de0205dfbf95799a7cc2c3d brcm/brcmfmac4330-sdio.txt                      brcm/brcmfmac4330-sdio.txt
+# Broadcom BCM43362 (AP6210)
+c11dfb2a69b47d5be77a54a3d7e6ada563e9a54c brcm/brcmfmac43362-sdio.bin                     brcm/brcmfmac43362-sdio.bin
+6cb3fd730e9ca7a164f4ad38fe369cea979b6820 brcm/brcmfmac43362-sdio.txt                     brcm/brcmfmac43362-sdio.txt
+# Broadcom BCM43430 (AP6212)
+f3043f859a249b4369ff1605bd03bca472cda81d brcm/brcmfmac43430-sdio.bin                     brcm/brcmfmac43430-sdio.bin
+d93449f28fa7301187a122078a15afb9e8bec897 brcm/brcmfmac43430-sdio.clm_blob                brcm/brcmfmac43430-sdio.clm_blob
+8f0bf69063d3a256a9f0c81af52b63ef6ca38468 brcm/brcmfmac43430-sdio.txt                     brcm/brcmfmac43430-sdio.txt
+# Broadcom BCM43455 (AP6255)
+dcb959c895f30c553092fa942f50bb95be382ad3 brcm/brcmfmac43455-sdio.bin                     brcm/brcmfmac43455-sdio.bin
+3b9b5bdc15cd0a58a000441c3903539e0e3de080 brcm/brcmfmac43455-sdio.clm_blob                brcm/brcmfmac43455-sdio.clm_blob
+c1cc4c3c2e4a17f54109449c4f65d61ba9aa2b4b brcm/brcmfmac43455-sdio.txt                     brcm/brcmfmac43455-sdio.txt
+# Realtek RTL8703BS / RTL8723CS (rtw88; newer than the linux-firmware release used here)
+8d7b0db379abb1936b6062083da9ee2ae9449df6 rtw88/rtw8703b_fw.bin                           rtw88/rtw8703b_fw.bin
+# Realtek RTL8723BS (staging driver)
+8d534053823e47ba4e49c8600463af47fbec7306 rtlwifi/rtl8723bs_nic.bin                       rtlwifi/rtl8723bs_nic.bin

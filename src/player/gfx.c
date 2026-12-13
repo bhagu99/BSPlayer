@@ -738,6 +738,8 @@ static void kms_probe(void)
     pthread_mutex_unlock(&K.lk);
     LOG("gfx: video layer available: %d video plane(s) (%s), %d overlay plane(s)", nvid, yu12 ? "YUV420" : "NV12",
         nosd);
+    LOG("gfx: planes: main %u, picture %u, overlay %u%s%s", pri.id, vid[0].id, osd[0].id,
+        nosd > 1 ? " and others" : "", pri.prop[P_ZPOS] ? "" : " (no zpos)");
 }
 
 uint32_t gfx_vlayer_format(void)
@@ -903,13 +905,24 @@ static void plane_off(areq_t *r, const kplane_t *p)
     areq_add(r, p->id, p->prop[P_CRTC_ID], 0);
 }
 
+/* Without a zpos property the planes stack by kind: primary, overlays, cursor
+ * (and by id within a kind). Not by id alone: Rockchip's VOP registers its
+ * cursor window before its overlay window (RK3328: primary 35, cursor 38,
+ * overlay 42), although the cursor window is the top one. */
+static int plane_below(const kplane_t *a, const kplane_t *b)
+{
+    int ra = a->val[P_TYPE] == PT_PRIMARY ? 0 : a->val[P_TYPE] == PT_OVERLAY ? 1 : 2;
+    int rb = b->val[P_TYPE] == PT_PRIMARY ? 0 : b->val[P_TYPE] == PT_OVERLAY ? 1 : 2;
+    return ra != rb ? ra < rb : a->id < b->id;
+}
+
 /* zpos for video below overlay (and above the primary when it stays on) */
 static int pick_z(const kplane_t *v, const kplane_t *o, int keep_pri, int64_t *vz, int64_t *oz)
 {
     int64_t pz = K.pri.prop[P_ZPOS] ? (int64_t)K.pri.val[P_ZPOS] : -1;
     *vz = *oz = -1;
-    if (!v->prop[P_ZPOS] || !o->prop[P_ZPOS]) /* no zpos: planes stack in id order */
-        return v->id < o->id && (!keep_pri || K.pri.id < v->id) ? 0 : -1;
+    if (!v->prop[P_ZPOS] || !o->prop[P_ZPOS])
+        return plane_below(v, o) && (!keep_pri || plane_below(&K.pri, v)) ? 0 : -1;
     int64_t a = (int64_t)v->val[P_ZPOS], b = (int64_t)o->val[P_ZPOS];
     if (v->zmut)
         a = MAX(v->zmin, keep_pri ? pz + 1 : v->zmin);
@@ -958,6 +971,7 @@ static int vlayer_enter(const vbuf_t *b, const int *s, const int *d, int bt709)
         }
     }
     memset(K.osdb.map, 0, K.osdb.size);
+    int tried = 0, err = 0;
     for (int keep = 0; keep < 2; keep++)
         for (int vi = 0; vi < K.nvid; vi++)
             for (int oi = 0; oi < K.nosd; oi++) {
@@ -970,8 +984,13 @@ static int vlayer_enter(const vbuf_t *b, const int *s, const int *d, int bt709)
                 video_req(&r, v, o, b, s, d, bt709, 1, vz, oz);
                 if (!keep)
                     plane_off(&r, &K.pri);
-                if (areq_commit(&r, DRM_MODE_ATOMIC_TEST_ONLY) < 0)
+                tried++;
+                if (areq_commit(&r, DRM_MODE_ATOMIC_TEST_ONLY) < 0) {
+                    err = errno;
+                    LOG("gfx: picture plane %u with overlay plane %u%s: %s", v->id, o->id,
+                        keep ? " (main plane kept)" : "", strerror(err));
                     continue;
+                }
                 K.vi = vi;
                 K.oi = oi;
                 K.vz = vz;
@@ -979,8 +998,10 @@ static int vlayer_enter(const vbuf_t *b, const int *s, const int *d, int bt709)
                 K.pri_off = !keep;
                 if (keep) /* the primary plane stays under the picture: black */
                     memset(X.map, 0, X.map_size);
-                else if (areq_commit(&r, 0) < 0)
+                else if (areq_commit(&r, 0) < 0) {
+                    err = errno;
                     continue;
+                }
                 K.pri_map = X.map;
                 K.pri_pitch = X.pitch;
                 X.map = K.osdb.map;
@@ -991,7 +1012,8 @@ static int vlayer_enter(const vbuf_t *b, const int *s, const int *d, int bt709)
                     keep ? " (main plane kept)" : "");
                 return 0;
             }
-    LOG("gfx: the display refused the video planes (%s), videos are drawn by the processor", strerror(errno));
+    LOG("gfx: the display refused the video planes (%s), videos are drawn by the processor",
+        tried ? strerror(err) : "no pair of planes in the right order");
     pthread_mutex_lock(&K.lk);
     K.vfmt = 0; /* do not try again */
     pthread_mutex_unlock(&K.lk);

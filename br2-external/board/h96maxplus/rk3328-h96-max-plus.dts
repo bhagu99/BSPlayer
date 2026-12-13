@@ -146,14 +146,6 @@
 		};
 	};
 
-	/* on-board Wi-Fi (when it is a chip with a mainline driver) */
-	sdio_pwrseq: sdio-pwrseq {
-		compatible = "mmc-pwrseq-simple";
-		pinctrl-names = "default";
-		pinctrl-0 = <&wifi_enable_h>;
-		reset-gpios = <&gpio1 RK_PC2 GPIO_ACTIVE_LOW>;
-	};
-
 	/* the optical output */
 	spdif_sound: spdif-sound {
 		compatible = "simple-audio-card";
@@ -255,7 +247,7 @@
 
 &pinctrl {
 	pinctrl-names = "default";
-	pinctrl-0 = <&clk_32k_out>;
+	pinctrl-0 = <&clk_32k_out &wifi_enable_h>;
 
 	clk_32k {
 		clk_32k_out: clk-32k-out {
@@ -288,6 +280,20 @@
 	};
 };
 
+/*
+ * The on-board Wi-Fi module's enable line (WL_REG_ON / PDN) is held high from
+ * the start. The boxes wire the module to either SDIO controller (&sdio or
+ * &sdmmc_ext), and a power sequence can serve only one of them.
+ */
+&gpio1 {
+	wifi-enable-hog {
+		gpio-hog;
+		gpios = <RK_PC2 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "wifi-enable";
+	};
+};
+
 &pwm0 {
 	status = "okay";
 };
@@ -304,7 +310,6 @@
 	cap-sdio-irq;
 	disable-wp;
 	keep-power-in-suspend;
-	mmc-pwrseq = <&sdio_pwrseq>;
 	non-removable;
 	pinctrl-names = "default";
 	pinctrl-0 = <&sdmmc1_bus4 &sdmmc1_cmd &sdmmc1_clk>;
@@ -326,17 +331,23 @@
 	status = "okay";
 };
 
-/* some boxes wire their card slot to the second controller */
+/*
+ * The second controller: some boxes wire the Wi-Fi module to it, others their
+ * card slot. Looked at once at start-up, for either (so no card detect pin,
+ * which is the Wi-Fi module's wake line on the former).
+ */
 &sdmmc_ext {
+	#address-cells = <1>;
+	#size-cells = <0>;
 	bus-width = <4>;
 	cap-mmc-highspeed;
 	cap-sd-highspeed;
-	card-detect-delay = <500>;
-	cd-gpios = <&gpio3 RK_PA1 GPIO_ACTIVE_LOW>;
+	cap-sdio-irq;
 	disable-wp;
-	no-sdio;
+	keep-power-in-suspend;
+	non-removable;
 	pinctrl-names = "default";
-	pinctrl-0 = <&sdmmc0ext_clk &sdmmc0ext_cmd &sdmmc0ext_dectn &sdmmc0ext_bus4>;
+	pinctrl-0 = <&sdmmc0ext_clk &sdmmc0ext_cmd &sdmmc0ext_bus4>;
 	vmmc-supply = <&vcc_sd>;
 	status = "okay";
 };

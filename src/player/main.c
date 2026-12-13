@@ -4911,6 +4911,19 @@ static int run_render_test(const char *prefix)
     G.search_focus[YT_VIDEO] = 0;
     G.search[YT_VIDEO][0] = 0;
     memset(G.wifi_pass, 0, sizeof G.wifi_pass);
+    {
+        /* a TV box whose built-in Wi-Fi chip has no driver: the view names the chip */
+        net_state_t keep = NET;
+        NET.nifs = 0;
+        NET.wifi_if[0] = 0;
+        str_copy(NET.chip, sizeof NET.chip, "South Silicon Valley SSV6051P, 3030:3030, no driver for it in this version");
+        ui_render(1);
+        snprintf(path, sizeof path, "%s-network-chip.ppm", prefix);
+        if (gfx_save_ppm(path) < 0)
+            rc = 1;
+        printf("wrote %s\n", path);
+        NET = keep;
+    }
 
     /* Android Auto: with TM_AAHELPER set to the fake helper (tests/fake-bsp-aa.py)
      * a "phone" connects and projects; the picture must show, and a tap in

@@ -62,3 +62,35 @@ PRETTY_NAME="BSPlayer $VERSION ($BOARD_NAME)"
 HOME_URL="https://github.com/bhagu99/BSPlayer"
 EOF
 echo "BSPlayer $VERSION ($BOARD_NAME)" > "$TARGET/etc/bsplayer-release"
+
+# Firmware for a board's built-in Wi-Fi chips that linux-firmware does not
+# carry: board/<board>/wifi-firmware.list (fetched once, checked by git blob id).
+FWLIST="${BR2_EXTERNAL_TINYMUSICOS_PATH}/board/$BOARD/wifi-firmware.list"
+if [ -f "$FWLIST" ]; then
+	FWCACHE="${BSPLAYER_FW_CACHE:-${BR2_DL_DIR:-${BUILD_DIR:-/tmp}}/bsplayer-wifi-firmware}"
+	FWBASE="${BSPLAYER_FW_BASE:-https://raw.githubusercontent.com/armbian/firmware}"
+	FWCOMMIT=""
+	blob_id() { { printf 'blob %s\0' "$(wc -c < "$1" | tr -d ' ')"; cat "$1"; } | sha1sum | cut -d' ' -f1; }
+	mkdir -p "$FWCACHE"
+	while read -r id src dst; do
+		case "$id" in '' | '#'*) continue ;; esac
+		if [ "$id" = commit ]; then
+			FWCOMMIT="$src"
+			continue
+		fi
+		[ -n "$FWCOMMIT" ] && [ -n "$dst" ] || { echo "post-build: bad line in $FWLIST: $id $src $dst" >&2; exit 1; }
+		f="$FWCACHE/$id"
+		if [ ! -s "$f" ] || [ "$(blob_id "$f")" != "$id" ]; then
+			echo "post-build: fetching Wi-Fi firmware $src"
+			rm -f "$f"
+			wget -q -t 3 -T 60 -O "$f.part" "$FWBASE/$FWCOMMIT/$src" && mv "$f.part" "$f" ||
+				{ echo "post-build: cannot fetch $FWBASE/$FWCOMMIT/$src" >&2; exit 1; }
+		fi
+		if [ "$(blob_id "$f")" != "$id" ]; then
+			echo "post-build: $src is not the expected file (git blob id $(blob_id "$f"), wanted $id)" >&2
+			rm -f "$f"
+			exit 1
+		fi
+		install -D -m 0644 "$f" "$TARGET/lib/firmware/$dst"
+	done < "$FWLIST"
+fi

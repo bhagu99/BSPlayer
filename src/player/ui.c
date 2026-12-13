@@ -1841,6 +1841,12 @@ static void draw_network(surface_t *s, int x, int y, int w, int h)
                     w - S(40));
         text_center(s, 0, 16, x + w / 2, ly + S(98), C_FAINT,
                     any_wifi ? "" : "Use a network cable, or plug in a USB Wi-Fi adapter", w - S(40));
+        /* which chip the box has, and whether a driver took it */
+        if (!any_wifi && (NET.chip[0] || G.box)) {
+            char chip[200];
+            snprintf(chip, sizeof chip, "Built-in Wi-Fi chip: %s", NET.chip[0] ? NET.chip : "none detected");
+            text_center(s, 0, 15, x + w / 2, ly + S(132), C_FAINT, chip, w - S(40));
+        }
         return;
     }
     pill(s, x, ly, NET.scanning ? "Searching\xE2\x80\xA6" : "Search for Wi-Fi networks",

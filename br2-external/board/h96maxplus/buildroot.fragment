@@ -2,11 +2,11 @@
 # 64-bit). Buildroot has no defconfig for them, so this file is complete on
 # its own (together with configs/tinymusicos.fragment).
 #
-# Boot chain: RK3328 boot ROM -> idbloader.img at 32 KiB on the card (Rockchip
-# DDR init + U-Boot SPL) -> u-boot.itb at 8 MiB (TF-A BL31 + U-Boot 2026.04),
-# both Armbian's prebuilt "rk3318-box" files -> extlinux.conf on the FAT boot
-# partition -> mainline Linux with BSPlayer's own device tree
-# (board/h96maxplus/rk3328-h96-max-plus.dts).
+# Boot chain: RK3328 boot ROM -> Rockchip loader (the card's idbloader.img at
+# 32 KiB, or Android's in the internal memory) -> uboot.img at 8 MiB and
+# trust.img at 12 MiB (the Multitool's prebuilt files, board/h96maxplus/u-boot)
+# -> extlinux.conf on the FAT boot partition -> mainline Linux with BSPlayer's
+# own device tree (board/h96maxplus/rk3328-h96-max-plus.dts).
 
 # ---------------------------------------------------------------- target
 BR2_aarch64=y

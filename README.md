@@ -111,11 +111,13 @@ Differences from the other boards:
 * **Sound outputs** in *Settings*: *HDMI*, *3.5 mm headphone jack* (the box's AV jack: its
   sound channels), *SPDIF* (the optical output), plus USB DACs and Bluetooth devices.
 * **Network:** the box's Ethernet port (100 Mbit), a USB Wi-Fi stick (see *Network*), or the
-  box's own Wi-Fi chip if it is one of: Broadcom BCM43342 ("SP6330", since 1.13.0, not yet
-  confirmed on a box) or Realtek RTL8723CS/8821CS/8822BS/8822CS. Boxes have many different
-  chips: if *Network* shows no Wi-Fi, save a diagnostics report, which names the chip (section
-  "built-in Wi-Fi / Bluetooth chip"). The box's Bluetooth is not supported: use a USB Bluetooth
-  dongle as on the Orange Pi.
+  box's own Wi-Fi chip if it is one of: Broadcom BCM4334 (AP6334, HS2734C), BCM4330, BCM43342
+  ("SP6330"), BCM43362, BCM43430, BCM43455, or Realtek RTL8703BS/8723BS/8723CS/8723DS/8821CS/
+  8822BS/8822CS (since 1.13.1, not yet confirmed on a box). Boxes have many different chips:
+  when there is no Wi-Fi, *Network* shows a line "Built-in Wi-Fi chip:" with the chip's name
+  and whether a driver took it. SSV6051P, ESP8089 and RTL8189ES/FS have no Linux kernel
+  driver: use a USB Wi-Fi stick or the cable with those. The box's Bluetooth is not
+  supported: use a USB Bluetooth dongle as on the Orange Pi.
 * **Videos** are decoded by the CPU (four Cortex-A53 cores) and, since 1.13.0, shown and
   scaled by the display chip's video layer (before, the CPU also drew every picture, which
   stuttered from 720p up; not yet confirmed on a box). YouTube's *automatic* quality is 480p.

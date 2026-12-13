@@ -3,6 +3,33 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.13.1 - 2026-12-14
+
+**H96 Max+ / RK3328 TV box: two fixes found in a diagnostics report from a
+box running 1.13.0. The built-in Wi-Fi chip was never switched on, and the
+display's video layer was never used.**
+
+- Wi-Fi: the controller the chip sits on never started, because the kernel
+  waited for a part of its power switch that was never loaded ("pwrseq: reset
+  control not ready"). The chip's enable line is now simply held on.
+- Videos: 1.13.0 still drew every picture with the processor ("the display
+  refused the video planes"). The player assumed the display's layers stack
+  in the order of their numbers; on the RK3328 the top ("cursor") layer has a
+  lower number than the video layer, so no combination was even tried. Layers
+  are now ordered by kind.
+- Firmware and settings files for Broadcom BCM4334 (AP6334, HS2734C), BCM4330
+  (AP6330), BCM43362 (AP6210), BCM43430 (AP6212) and BCM43455 (AP6255), and
+  for Realtek RTL8703BS / RTL8723CS. New drivers: Realtek RTL8723BS and
+  RTL8723DS.
+- The Wi-Fi chip is now also found on boxes that wire it to the second SD
+  controller.
+- *Network* now shows, when there is no Wi-Fi: **Built-in Wi-Fi chip:** its
+  name and number, and whether a driver took it. The chips SSV6051P, ESP8089
+  and RTL8189ES/FS have no driver in the Linux kernel: with one of those, use
+  a USB Wi-Fi adapter or the network cable.
+
+Not yet tried on a box.
+
 ## 1.13.0 - 2026-12-13
 
 **H96 Max+ / RK3328 TV box: BSPlayer can be installed in the box itself, and

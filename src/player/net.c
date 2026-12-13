@@ -182,8 +182,72 @@ static int saved_id(const char *ssid)
 
 /* ---------------- state ---------------- */
 
+/* The built-in Wi-Fi chip of TV boxes sits on an SDIO bus: its name and
+ * whether a driver took it, for the Network view (which chip a box has is the
+ * first thing to know when its Wi-Fi does not show up). */
+static void read_chip(void)
+{
+    static const struct { unsigned vendor, device; const char *name; } known[] = {
+        { 0x02d0, 0x4330, "Broadcom BCM4330 (AP6330)" },   { 0x02d0, 0x4334, "Broadcom BCM4334 (AP6334)" },
+        { 0x02d0, 0xa962, "Broadcom BCM43362 (AP6210)" },  { 0x02d0, 0xa9a6, "Broadcom BCM43430 (AP6212)" },
+        { 0x02d0, 0xa9bf, "Broadcom BCM43455 (AP6255)" },  { 0x02d0, 0, "Broadcom" },
+        { 0x024c, 0xb703, "Realtek RTL8703BS" },           { 0x024c, 0xb723, "Realtek RTL8723BS" },
+        { 0x024c, 0xd723, "Realtek RTL8723DS" },           { 0x024c, 0x8179, "Realtek RTL8189ES" },
+        { 0x024c, 0xf179, "Realtek RTL8189FS" },           { 0x024c, 0xc821, "Realtek RTL8821CS" },
+        { 0x024c, 0xb822, "Realtek RTL8822BS" },           { 0x024c, 0xc822, "Realtek RTL8822CS" },
+        { 0x024c, 0, "Realtek" },                          { 0x3030, 0x3030, "South Silicon Valley SSV6051P" },
+        { 0x6666, 0x1111, "Espressif ESP8089" },
+    };
+    const char *dir = getenv("TM_SDIO_DIR");
+    if (!dir)
+        dir = "/sys/bus/sdio/devices";
+    NET.chip[0] = 0;
+    DIR *d = opendir(dir);
+    if (!d)
+        return;
+    unsigned vendor = 0, device = 0;
+    char driver[32] = "";
+    int found = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' || strlen(e->d_name) > 40)
+            continue;
+        char p[400], v[16], l[256];
+        snprintf(p, sizeof p, "%s/%s/vendor", dir, e->d_name);
+        if (read_small_file(p, v, sizeof v) <= 0)
+            continue;
+        if (!found) {
+            vendor = (unsigned)strtoul(v, NULL, 16);
+            snprintf(p, sizeof p, "%s/%s/device", dir, e->d_name);
+            if (read_small_file(p, v, sizeof v) > 0)
+                device = (unsigned)strtoul(v, NULL, 16);
+            found = 1;
+        }
+        /* any of the chip's functions may be the one the driver holds */
+        snprintf(p, sizeof p, "%s/%s/driver", dir, e->d_name);
+        ssize_t n = readlink(p, l, sizeof l - 1);
+        if (n > 0 && !driver[0]) {
+            l[n] = 0;
+            const char *b = strrchr(l, '/');
+            str_copy(driver, sizeof driver, b ? b + 1 : l);
+        }
+    }
+    closedir(d);
+    if (!found)
+        return;
+    const char *name = "";
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
+        if (known[i].vendor == vendor && (known[i].device == device || !known[i].device)) {
+            name = known[i].name;
+            break;
+        }
+    snprintf(NET.chip, sizeof NET.chip, "%s%s%04x:%04x%s%s", name, name[0] ? ", " : "", vendor, device,
+             driver[0] ? ", driver " : ", no driver for it in this version", driver);
+}
+
 static void read_ifs(void)
 {
+    read_chip();
     NET.nifs = 0;
     NET.wifi_if[0] = 0;
     DIR *d = opendir("/sys/class/net");
@@ -329,9 +393,9 @@ static void read_scan(void)
 
 void net_tick(void)
 {
-    char before[512];
-    snprintf(before, sizeof before, "%d|%s|%s|%d|%d|%s", NET.nifs, NET.wpa_state, NET.ssid, NET.naps, NET.online,
-             NET.online_ip);
+    char before[640];
+    snprintf(before, sizeof before, "%d|%s|%s|%d|%d|%s|%s", NET.nifs, NET.wpa_state, NET.ssid, NET.naps, NET.online,
+             NET.online_ip, NET.chip);
     for (int i = 0; i < NET.nifs; i++)
         snprintf(before + strlen(before), sizeof before - strlen(before), "|%s%d%s", NET.ifs[i].name,
                  NET.ifs[i].carrier, NET.ifs[i].ip);
@@ -374,9 +438,9 @@ void net_tick(void)
         NET.scanning = 0;
     }
 
-    char after[512];
-    snprintf(after, sizeof after, "%d|%s|%s|%d|%d|%s", NET.nifs, NET.wpa_state, NET.ssid, NET.naps, NET.online,
-             NET.online_ip);
+    char after[640];
+    snprintf(after, sizeof after, "%d|%s|%s|%d|%d|%s|%s", NET.nifs, NET.wpa_state, NET.ssid, NET.naps, NET.online,
+             NET.online_ip, NET.chip);
     for (int i = 0; i < NET.nifs; i++)
         snprintf(after + strlen(after), sizeof after - strlen(after), "|%s%d%s", NET.ifs[i].name, NET.ifs[i].carrier,
                  NET.ifs[i].ip);

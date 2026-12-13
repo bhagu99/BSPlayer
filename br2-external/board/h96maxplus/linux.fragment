@@ -261,8 +261,13 @@ CONFIG_RTW88_8723CS=m
 CONFIG_RTW88_8821CS=m
 CONFIG_RTW88_8822CS=m
 CONFIG_RTW88_8822BS=m
-# Broadcom SDIO Wi-Fi of many of these boxes (BCM43342 "SP6330" with
-# board/h96maxplus/patches/linux; firmware in the rootfs overlay)
+CONFIG_RTW88_8723DS=m
+# RTL8723BS: its driver is in staging
+CONFIG_STAGING=y
+CONFIG_RTL8723BS=m
+# Broadcom SDIO Wi-Fi of many of these boxes: BCM4334 (AP6334, HS2734C),
+# BCM4330 (AP6330), BCM43342 ("SP6330", with board/h96maxplus/patches/linux),
+# AP6210 / AP6212 / AP6255. Firmware: board/h96maxplus/wifi-firmware.list
 CONFIG_WLAN_VENDOR_BROADCOM=y
 CONFIG_BRCMUTIL=m
 CONFIG_BRCMFMAC=m
@@ -316,7 +321,6 @@ CONFIG_CIFS=n
 CONFIG_NFS_FS=n
 CONFIG_SOUNDWIRE=n
 CONFIG_FPGA=n
-CONFIG_STAGING=n
 
 # ---- debugging overhead ----
 CONFIG_DEBUG_INFO=n
