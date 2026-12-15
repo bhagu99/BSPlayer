@@ -146,6 +146,21 @@
 		};
 	};
 
+	/*
+	 * The Wi-Fi module's 32.768 kHz clock (pin GPIO1_D4). Broadcom modules
+	 * find networks without it but cannot join one. Nothing else uses this
+	 * clock, so without a user the kernel switches it off. (No reset line
+	 * here: see the wifi-enable hog.)
+	 */
+	sdio_pwrseq: sdio-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		clocks = <&cru SCLK_RTC32K>;
+		clock-names = "ext_clock";
+		assigned-clocks = <&cru SCLK_RTC32K>;
+		assigned-clock-parents = <&cru PLL_GPLL>;
+		assigned-clock-rates = <32768>;
+	};
+
 	/* the optical output */
 	spdif_sound: spdif-sound {
 		compatible = "simple-audio-card";
@@ -261,6 +276,16 @@
 		};
 	};
 
+	bluetooth {
+		bt_reg_on_h: bt-reg-on-h {
+			rockchip,pins = <1 RK_PC5 RK_FUNC_GPIO &pcfg_pull_down>;
+		};
+
+		bt_device_wake: bt-device-wake {
+			rockchip,pins = <1 RK_PC7 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
 	sdio-pwrseq {
 		wifi_enable_h: wifi-enable-h {
 			rockchip,pins = <1 RK_PC2 RK_FUNC_GPIO &pcfg_pull_none_4ma>;
@@ -310,6 +335,7 @@
 	cap-sdio-irq;
 	disable-wp;
 	keep-power-in-suspend;
+	mmc-pwrseq = <&sdio_pwrseq>;
 	non-removable;
 	pinctrl-names = "default";
 	pinctrl-0 = <&sdmmc1_bus4 &sdmmc1_cmd &sdmmc1_clk>;
@@ -364,6 +390,31 @@
 };
 
 /* serial console (pads on the board, 1500000 baud) */
+/*
+ * Bluetooth of the Broadcom Wi-Fi/Bluetooth modules (BCM4334 = AP6334 /
+ * HS2734C, BCM4330): on UART0, enable line GPIO1_C5, wake line GPIO1_C7 (as in
+ * Armbian's rk3318-box overlays). It shares the module's 32 kHz clock.
+ */
+&uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_xfer &uart0_cts &uart0_rts>;
+	uart-has-rtscts;
+	status = "okay";
+
+	bluetooth {
+		compatible = "brcm,bcm4334-bt", "brcm,bcm4330-bt";
+		clocks = <&cru SCLK_RTC32K>;
+		clock-names = "lpo";
+		device-wakeup-gpios = <&gpio1 RK_PC7 GPIO_ACTIVE_HIGH>;
+		max-speed = <1500000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_reg_on_h &bt_device_wake>;
+		shutdown-gpios = <&gpio1 RK_PC5 GPIO_ACTIVE_HIGH>;
+		vbat-supply = <&vcc_io>;
+		vddio-supply = <&vcc_18>;
+	};
+};
+
 &uart2 {
 	status = "okay";
 };

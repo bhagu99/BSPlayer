@@ -204,7 +204,7 @@ CONFIG_SND_USB_AUDIO=m
 CONFIG_SND_DRIVERS=y
 CONFIG_SND_ALOOP=m
 
-# ---- Bluetooth: the box's own chip is not supported; USB dongles ----
+# ---- Bluetooth: the Broadcom modules' own (UART0, hci_uart + btbcm), USB dongles ----
 CONFIG_BT=m
 CONFIG_BT_BREDR=y
 CONFIG_BT_LE=y
@@ -212,6 +212,11 @@ CONFIG_BT_HCIBTUSB=m
 CONFIG_BT_HCIBTUSB_RTL=y
 CONFIG_BT_HCIBTUSB_BCM=y
 CONFIG_BT_HCIUART=m
+CONFIG_SERIAL_DEV_BUS=y
+CONFIG_SERIAL_DEV_CTRL_TTYPORT=y
+CONFIG_BT_HCIUART_SERDEV=y
+CONFIG_BT_HCIUART_H4=y
+CONFIG_BT_HCIUART_BCM=y
 CONFIG_RFKILL=y
 CONFIG_FW_LOADER=y
 
@@ -245,6 +250,9 @@ CONFIG_USB_NET_CDC_NCM=m
 # Wi-Fi: common USB Wi-Fi sticks (Realtek, MediaTek, Ralink)
 CONFIG_WIRELESS=y
 CONFIG_CFG80211=m
+# no Wi-Fi power saving: the SDIO chips of these boxes lose packets with it
+# (joining a network fails, connections stall)
+CONFIG_CFG80211_DEFAULT_PS=n
 CONFIG_MAC80211=m
 CONFIG_WLAN=y
 CONFIG_RTL8XXXU=m
@@ -272,6 +280,9 @@ CONFIG_WLAN_VENDOR_BROADCOM=y
 CONFIG_BRCMUTIL=m
 CONFIG_BRCMFMAC=m
 CONFIG_BRCMFMAC_SDIO=y
+# debug messages (what brcmfmac.debug in /etc/modprobe.d selects) and debugfs entries
+CONFIG_BRCMDBG=y
+CONFIG_LOG_BUF_SHIFT=18
 CONFIG_MT7601U=m
 CONFIG_MT76x0U=m
 CONFIG_MT76x2U=m

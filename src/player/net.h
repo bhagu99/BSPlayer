@@ -7,11 +7,14 @@
 #ifndef TM_NET_H
 #define TM_NET_H
 
+#include <stddef.h>
+
 #define NET_MAX_IF 8
 #define NET_MAX_AP 48
 
 typedef struct {
     char name[16];
+    char driver[24]; /* kernel driver of the adapter, "" = unknown */
     int wifi;
     int carrier;   /* cable plugged in / Wi-Fi associated */
     char ip[16];   /* "" = no address */
@@ -51,6 +54,8 @@ void net_scan(void);
 /* psk NULL or "" for open networks; returns 0 or -1 */
 int net_connect(const char *ssid, const char *psk, int sae_only);
 int net_forget(const char *ssid);
+/* why the last net_connect() did not get through, from wpa_supplicant's log */
+void net_fail_reason(char *out, size_t n);
 /* the time is set (HTTPS works) */
 int net_clock_ok(void);
 

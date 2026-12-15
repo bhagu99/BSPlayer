@@ -15,7 +15,9 @@ typedef struct {
     int ax, ay; /* IE_ABS: 0..65535 */
     int touch;  /* event comes from a touch screen (no cursor, tap/drag gestures) */
     int pad;    /* IE_KEY from a game pad: its buttons (BTN_*), and its D-pad and
-                 * stick as KEY_LEFT/RIGHT/UP/DOWN */
+                 * stick as KEY_LEFT/RIGHT/UP/DOWN. 2: the pad has a button
+                 * layout set by the user, so BTN_SOUTH is the button marked A,
+                 * BTN_EAST the one marked B (see input_pad_set_map) */
 } in_event_t;
 
 typedef void (*input_cb)(const in_event_t *ev, void *ud);
@@ -48,5 +50,23 @@ typedef struct {
 void input_set_monitor(int on);
 int input_list(in_devinfo_t *out, int max);
 const char *input_event_name(int type, int code, char *buf, size_t n);
+
+/* Game pad button layouts. Pads differ in what their buttons send (the button
+ * marked A is BTN_SOUTH on one and BTN_EAST or BTN_THUMB on another), so the
+ * user can tell, per pad model, which button is which. A layout lists what
+ * the pad sends for A, B, X, Y, L, R, Select, Start (0: not set); those then
+ * arrive as BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR,
+ * BTN_SELECT, BTN_START. */
+#define PAD_ROLES 8
+/* the file the layouts are kept in: read now, written on every change */
+void input_pads_file(const char *path);
+/* on: pad buttons arrive as the pad sends them (for asking the user) */
+void input_pad_capture(int on);
+/* the idx-th connected pad; -1 when there are fewer */
+int input_pad_info(int idx, char *name, size_t n, unsigned *vid, unsigned *pid, int *mapped);
+/* index (for input_pad_info) of the pad whose button came last, -1: none */
+int input_pad_last(void);
+/* codes = NULL: back to the standard layout */
+void input_pad_set_map(unsigned vid, unsigned pid, const char *name, const int *codes);
 
 #endif

@@ -22,6 +22,9 @@ d93449f28fa7301187a122078a15afb9e8bec897 brcm/brcmfmac43430-sdio.clm_blob       
 dcb959c895f30c553092fa942f50bb95be382ad3 brcm/brcmfmac43455-sdio.bin                     brcm/brcmfmac43455-sdio.bin
 3b9b5bdc15cd0a58a000441c3903539e0e3de080 brcm/brcmfmac43455-sdio.clm_blob                brcm/brcmfmac43455-sdio.clm_blob
 c1cc4c3c2e4a17f54109449c4f65d61ba9aa2b4b brcm/brcmfmac43455-sdio.txt                     brcm/brcmfmac43455-sdio.txt
+# Bluetooth of the Broadcom modules (loaded by btbcm over UART0)
+d6dcfe86b2cb23adc554d66686aea85826d3d59f brcm/BCM4334B0.hcd                              brcm/BCM4334B0.hcd
+463ac80276e91b340394e26caa0ef27238e26637 brcm/BCM4330B1.hcd                              brcm/BCM4330B1.hcd
 # Realtek RTL8703BS / RTL8723CS (rtw88; newer than the linux-firmware release used here)
 8d7b0db379abb1936b6062083da9ee2ae9449df6 rtw88/rtw8703b_fw.bin                           rtw88/rtw8703b_fw.bin
 # Realtek RTL8723BS (staging driver)

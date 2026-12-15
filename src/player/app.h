@@ -41,7 +41,7 @@ enum { GMENU_RESUME, GMENU_RESTART, GMENU_QUIT, GMENU_COUNT };
 enum { FE_DIR, FE_AUDIO, FE_PLAYLIST, FE_VOLUME };
 
 enum { DLG_NONE, DLG_SHUTDOWN, DLG_REBOOT, DLG_DELETE_PLAYLIST, DLG_CLEAR_QUEUE, DLG_BT_FORGET, DLG_BT_RESET,
-       DLG_BT_PAIR, DLG_RESUME, DLG_HEAVY, DLG_WIFI_PASS, DLG_WIFI_FORGET, DLG_ABOUT, DLG_BOX_BACKUP, DLG_BOX_INSTALL,
+       DLG_BT_PAIR, DLG_RESUME, DLG_HEAVY, DLG_WIFI_PASS, DLG_WIFI_FORGET, DLG_ABOUT, DLG_PADMAP, DLG_BOX_BACKUP, DLG_BOX_INSTALL,
        DLG_BOX_RESTORE };
 
 /* clickable regions registered while drawing */
@@ -89,7 +89,7 @@ enum { DIRTY_BAR = 1, DIRTY_FULL = 2, DIRTY_VIDEO = 4 /* a new picture */ };
  * internal memory of an RK3328 TV box) exist only when G.box is set: use
  * set_kind() and set_count() instead of the raw row number. */
 enum { SET_ARROWS, SET_TOUCH, SET_TOUCH_TEST, SET_V_RESUME, SET_V_NEXT, SET_V_SUBS, SET_V_FIT, SET_V_HW, SET_V_DELAY, SET_YT_QUALITY,
-       SET_YT_AUDIO, SET_YT_UPDATE, SET_RESCAN, SET_STATS, SET_DIAG, SET_ABOUT, SET_BOX_BACKUP, SET_BOX_INSTALL, SET_BOX_RESTORE, SET_REBOOT,
+       SET_YT_AUDIO, SET_YT_UPDATE, SET_RESCAN, SET_STATS, SET_PADMAP, SET_DIAG, SET_ABOUT, SET_BOX_BACKUP, SET_BOX_INSTALL, SET_BOX_RESTORE, SET_REBOOT,
        SET_SHUTDOWN, SET_FIXED_COUNT };
 #define SET_BOX_ROWS 3
 enum { BOX_IDLE, BOX_RUNNING, BOX_OK, BOX_FAILED };
@@ -233,6 +233,15 @@ typedef struct {
     int box_state; /* BOX_ */
     int box_op;    /* the SET_BOX_ row that is running or ran last */
     char box_status[400]; /* the tool's last line */
+    /* game pad buttons (Settings): the user presses each button in turn */
+    int padmap_on;            /* the pads' buttons arrive unmapped */
+    int padmap_step;          /* 0..PAD_ROLES-1: the button asked for */
+    int padmap_codes[8];      /* what the pad sent for the buttons so far, 0 = skipped */
+    int padmap_have;          /* the pad is known (its first button came) */
+    unsigned padmap_vid, padmap_pid;
+    char padmap_name[64];
+    long long padmap_until;   /* the step is skipped then */
+    int pad_labels;           /* the latest pad button came from a pad with the user's layout */
 
     hit_t hits[256];
     int nhits;

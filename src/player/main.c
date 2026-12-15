@@ -2242,6 +2242,112 @@ static void open_dialog(int d, const char *arg)
     G.dirty |= DIRTY_FULL;
 }
 
+/* ---------------- game pad buttons: the user presses each in turn ---------------- */
+
+#define PADMAP_FIRST_MS 30000 /* waiting for the first button */
+#define PADMAP_STEP_MS 8000   /* then: a button the pad does not have is skipped */
+
+static void padmap_open(void)
+{
+    G.padmap_step = 0;
+    G.padmap_have = 0;
+    memset(G.padmap_codes, 0, sizeof G.padmap_codes);
+    G.padmap_name[0] = 0;
+    G.padmap_until = now_ms() + PADMAP_FIRST_MS;
+    G.padmap_on = 1;
+    input_pad_capture(1);
+    open_dialog(DLG_PADMAP, "");
+}
+
+static void padmap_finish(void)
+{
+    int n = 0;
+    for (int r = 0; r < PAD_ROLES; r++)
+        n += G.padmap_codes[r] != 0;
+    G.dialog = DLG_NONE;
+    G.dirty |= DIRTY_FULL;
+    if (!G.padmap_have || !n) {
+        toast("Game controller buttons: nothing changed");
+        return;
+    }
+    input_pad_set_map(G.padmap_vid, G.padmap_pid, G.padmap_name, G.padmap_codes);
+    LOG("input: button layout for '%s' %04x:%04x: %d %d %d %d %d %d %d %d", G.padmap_name, G.padmap_vid, G.padmap_pid,
+        G.padmap_codes[0], G.padmap_codes[1], G.padmap_codes[2], G.padmap_codes[3], G.padmap_codes[4],
+        G.padmap_codes[5], G.padmap_codes[6], G.padmap_codes[7]);
+    toast("Buttons saved for %s", G.padmap_name[0] ? G.padmap_name : "this controller");
+}
+
+static void padmap_next(void)
+{
+    if (++G.padmap_step >= PAD_ROLES)
+        padmap_finish();
+    G.padmap_until = now_ms() + PADMAP_STEP_MS;
+    G.dirty |= DIRTY_FULL;
+}
+
+/* a button of a pad, as the pad sends it */
+static void padmap_button(int code)
+{
+    int idx = input_pad_last();
+    unsigned vid = 0, pid = 0;
+    char name[64] = "";
+    if (idx < 0 || input_pad_info(idx, name, sizeof name, &vid, &pid, NULL) < 0)
+        return;
+    if (!G.padmap_have) {
+        G.padmap_have = 1;
+        G.padmap_vid = vid;
+        G.padmap_pid = pid;
+        str_copy(G.padmap_name, sizeof G.padmap_name, name);
+    } else if (vid != G.padmap_vid || pid != G.padmap_pid) {
+        return; /* another pad */
+    }
+    for (int r = 0; r < G.padmap_step; r++)
+        if (G.padmap_codes[r] == code)
+            return; /* already given to an earlier button */
+    G.padmap_codes[G.padmap_step] = code;
+    padmap_next();
+}
+
+/* back to what the buttons normally send, for the pad being set up (or the
+ * first one connected) */
+static void padmap_reset(void)
+{
+    unsigned vid = G.padmap_vid, pid = G.padmap_pid;
+    char name[64];
+    str_copy(name, sizeof name, G.padmap_name);
+    if (!G.padmap_have && input_pad_info(0, name, sizeof name, &vid, &pid, NULL) < 0) {
+        toast("Connect a game controller first");
+        return;
+    }
+    input_pad_set_map(vid, pid, name, NULL);
+    toast("Standard buttons for %s", name[0] ? name : "this controller");
+}
+
+static void padmap_tick(int64_t now)
+{
+    if (G.dialog != DLG_PADMAP) {
+        if (G.padmap_on) { /* closed, whichever way */
+            G.padmap_on = 0;
+            input_pad_capture(0);
+        }
+        return;
+    }
+    static int64_t shown;
+    if (now / 1000 != shown) { /* the countdown */
+        shown = now / 1000;
+        G.dirty |= DIRTY_FULL;
+    }
+    if (now < G.padmap_until)
+        return;
+    if (!G.padmap_have) {
+        G.dialog = DLG_NONE;
+        G.dirty |= DIRTY_FULL;
+        toast("No game controller button was pressed");
+    } else {
+        padmap_next(); /* the pad has no such button */
+    }
+}
+
 static void dialog_cancel(void)
 {
     int d = G.dialog;
@@ -2266,6 +2372,7 @@ static void dialog_confirm(void)
     switch (d) {
     case DLG_SHUTDOWN: power_action(0); break;
     case DLG_REBOOT: power_action(1); break;
+    case DLG_PADMAP: padmap_reset(); break;
     case DLG_BOX_BACKUP: box_start(SET_BOX_BACKUP); break;
     case DLG_BOX_INSTALL: box_start(SET_BOX_INSTALL); break;
     case DLG_BOX_RESTORE: box_start(SET_BOX_RESTORE); break;
@@ -2634,10 +2741,11 @@ static unsigned game_button_of(int code)
     case KEY_DOWN: return GB_DOWN;
     case KEY_X: case KEY_K: case KEY_SPACE:
     case BTN_EAST: case BTN_NORTH: case BTN_THUMB: /* positions as on a Game Boy: A on the right */
-        return GB_A;
+        /* a pad with the user's layout: by what the buttons are marked */
+        return G.pad_labels && code != BTN_THUMB ? (code == BTN_EAST ? GB_B : GB_A) : GB_A;
     case KEY_Z: case KEY_J: case KEY_LEFTALT:
     case BTN_SOUTH: case BTN_WEST: case BTN_THUMB2:
-        return GB_B;
+        return G.pad_labels && code != BTN_THUMB2 ? (code == BTN_SOUTH ? GB_A : GB_B) : GB_B;
     case KEY_ENTER: case KEY_KPENTER: case BTN_START: case BTN_BASE4: return GB_START;
     case KEY_BACKSPACE: case KEY_RIGHTSHIFT: case KEY_TAB: case BTN_SELECT: case BTN_BASE3: return GB_SELECT;
     }
@@ -3093,6 +3201,7 @@ static void activate(void)
                 mark_settings();
                 break;
             case SET_DIAG: save_diagnostics(); break;
+            case SET_PADMAP: padmap_open(); break;
             case SET_ABOUT: open_dialog(DLG_ABOUT, ""); break;
             case SET_BOX_BACKUP: box_ask(DLG_BOX_BACKUP); break;
             case SET_BOX_INSTALL: box_ask(DLG_BOX_INSTALL); break;
@@ -3377,6 +3486,17 @@ static void on_key(int code, int val)
             text_key(G.wifi_pass, sizeof G.wifi_pass, code);
         }
         G.dirty |= DIRTY_FULL;
+        return;
+    }
+    if (G.dialog == DLG_PADMAP) { /* Enter does nothing here: it would undo the layout */
+        if (rep)
+            return;
+        if (code == KEY_ESC || code == KEY_BACKSPACE)
+            dialog_cancel();
+        else if (code == KEY_SPACE && G.padmap_have)
+            padmap_next();
+        else if (code == KEY_DELETE)
+            dialog_confirm();
         return;
     }
     if (G.dialog) {
@@ -3919,6 +4039,15 @@ static void on_input(const in_event_t *e, void *ud)
         }
         return;
     }
+    if (e->type == IE_KEY && e->pad) {
+        if (G.dialog == DLG_PADMAP && G.padmap_on) { /* the pad's buttons are being asked for */
+            if (e->code >= BTN_MISC && e->value == 1)
+                padmap_button(e->code);
+            return;
+        }
+        if (e->code >= BTN_MISC)
+            G.pad_labels = e->pad == 2;
+    }
     surface_t *s = gfx_surface();
     int sw = s ? s->w : 1280, sh = s ? s->h : 720;
     if (G.aa_full && e->type != IE_KEY) {
@@ -4454,6 +4583,7 @@ static int periodic(void)
     input_tick();
     diag_check();
     box_check();
+    padmap_tick(now_ms());
     tt_periodic(now);
     static int64_t last_touchdrv;
     if (!G.tt_pending && now - last_touchdrv >= 3000) { /* kept drivers, also after a replug */
@@ -4492,8 +4622,11 @@ static int periodic(void)
         G.net_next = now + (NET.connecting[0] || NET.scanning ? 1000 : 2000);
         int was_online = NET.online;
         net_tick();
-        if (NET.connecting[0] && now - NET.connect_since > 25000) {
-            toast("Could not join %s \xE2\x80\x94 check the password", NET.connecting);
+        if (NET.connecting[0] && now - NET.connect_since > 40000) {
+            char why[96];
+            net_fail_reason(why, sizeof why);
+            LOG("net: could not join %s: %s", NET.connecting, why);
+            toast("Could not join %s: %s", NET.connecting, why);
             NET.connecting[0] = 0;
         }
         if (NET.online != was_online && G.net_gen_seen) /* not at start-up */
@@ -4869,9 +5002,18 @@ static int run_render_test(const char *prefix)
         G.toast[0] = 0;
         G.toast_until = 0;
         G.box_state = BOX_IDLE;
-        static const int dlg[] = { DLG_BOX_BACKUP, DLG_BOX_INSTALL, DLG_BOX_RESTORE, DLG_ABOUT };
-        static const char *const dn[] = { "backup", "install", "restore", "about" };
-        for (int k = 0; k < 4; k++) {
+        static const int dlg[] = { DLG_BOX_BACKUP, DLG_BOX_INSTALL, DLG_BOX_RESTORE, DLG_ABOUT, DLG_PADMAP };
+        static const char *const dn[] = { "backup", "install", "restore", "about", "padmap" };
+        /* the game pad buttons dialog, two buttons in */
+        G.padmap_have = 1;
+        G.padmap_step = 2;
+        G.padmap_codes[0] = BTN_EAST;
+        G.padmap_codes[1] = BTN_SOUTH;
+        G.padmap_vid = 0x057e;
+        G.padmap_pid = 0x2009;
+        G.padmap_until = now_ms() + 6000;
+        str_copy(G.padmap_name, sizeof G.padmap_name, "Wireless Gamepad");
+        for (int k = 0; k < 5; k++) {
             G.dialog = dlg[k];
             ui_render(1);
             snprintf(path, sizeof path, "%s-box-dialog-%s.ppm", prefix, dn[k]);
@@ -5172,6 +5314,11 @@ int main(int argc, char **argv)
     audio_set_eq(G.set.eq_on, G.set.eq_gains);
     lib_init();
     if (!render_prefix) {
+        {
+            char pf[600];
+            snprintf(pf, sizeof pf, "%s/gamepads.conf", G.data_dir);
+            input_pads_file(pf);
+        }
         input_init(G.appliance);
         G.bt_ok = bt_init(TM_PLAYER_NAME) >= 0;
         handle_bt();

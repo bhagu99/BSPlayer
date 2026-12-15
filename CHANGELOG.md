@@ -3,6 +3,51 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.14.1 - 2026-12-15
+
+**H96 Max+ / RK3328 TV box: fixes for the built-in Broadcom Wi-Fi, which
+found networks but could not join one, and its built-in Bluetooth. Game
+controller buttons can be set per controller. Joining Wi-Fi now tells the
+real reason when it fails, and the diagnostics report says much more about
+Wi-Fi, Bluetooth and the video layer.**
+
+- All boards: *Settings* -> **Game controller buttons**. Controllers differ
+  in what their buttons send, so on some the button marked A did nothing and
+  B confirmed. Press the buttons marked A, B, X, Y, L, R, Select and Start in
+  turn; a button the controller does not have is skipped after a few seconds.
+  The layout is remembered per controller model, the row shows the
+  controller's name, and **Standard layout** undoes it.
+- TV box, from a report of a box with a BCM4334 chip (every join ended with
+  "association rejected, status 16", whatever the password):
+  - the chip's 32.768 kHz clock was switched off by the kernel shortly after
+    start-up, because nothing claimed it. It now stays on, at the exact rate.
+  - the WPA key exchange is done by the system, not by the chip's old
+    firmware (the setting Raspberry Pi OS uses for these chips).
+- *Save diagnostics report* failed on NTFS drives that Windows had flagged as
+  "dirty" (unplugged without ejecting): the box mounts those read-only. The
+  report is now written anyway.
+- Wi-Fi: "Could not join ... check the password" was shown for every failure.
+  The message now says what happened: the password was not accepted, the
+  router refused or did not answer, or the network was not found. It waits
+  40 instead of 25 seconds before giving up.
+- *Network* shows the driver of each Wi-Fi adapter, for example
+  "Wi-Fi (wlan0, brcmfmac)".
+  - Wi-Fi power saving is off.
+
+  Not yet confirmed on a box which of these was the cause.
+- TV box: the Bluetooth half of the Broadcom module (BCM4334, BCM4330) is
+  set up, so the *Bluetooth* menu works without a USB dongle. Not yet tried
+  on a box.
+- The diagnostics report now has: the Wi-Fi driver's own messages while
+  joining, the networks in range with their signal, the chip's clock, the
+  display's layers as the kernel sees them, the processor's temperature and
+  speed. When the display refuses the video layer, the kernel's reason is
+  recorded, and the player log says for every video which way its pictures
+  go.
+- The message after saving a report is shorter: on a small screen only its
+  end ("failed: ...") was readable although the report had been saved on the
+  card.
+
 ## 1.14.0 - 2026-12-14
 
 **A new About page shows which release is running: version, release date,

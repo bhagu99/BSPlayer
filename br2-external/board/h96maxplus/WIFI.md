@@ -34,3 +34,13 @@ SSV6051P / SSV6256P (`3030:3030`), Espressif ESP8089 (`6666:1111`), Realtek RTL8
   `reset-gpio` driver, a module in the arm64 defconfig that nothing loaded), so the SDIO controller never started. Fixed in 1.13.1
   by the GPIO hog below. *Settings -> Save diagnostics report* lists the chip's SDIO vendor
   and device id under "built-in Wi-Fi / Bluetooth chip", which tells which driver a box needs.
+- 1.14.0 on an H96 Max+ with a BCM4334 (firmware 6.10.191): the chip was found and scanned, but
+  every join ended with `CTRL-EVENT-ASSOC-REJECT bssid=00:00:00:00:00:00 status_code=16`
+  (brcmfmac's "the firmware gave up"). Changes in 1.14.1, not yet confirmed which one matters:
+  - `clk_rtc32k` (the module's 32.768 kHz clock on GPIO1_D4) has no user in the device tree, so
+    the kernel gated it at late init. `sdio-pwrseq` (no reset line) now claims it as
+    `ext_clock`, from GPLL at exactly 32768 Hz.
+  - `brcmfmac feature_disable=0x82000` (no firmware supplicant, no firmware SAE), in
+    `/etc/modprobe.d/brcmfmac.conf` and on the kernel command line.
+  - `CONFIG_CFG80211_DEFAULT_PS=n`.
+  The diagnostics report shows the clock's rate and users and brcmfmac's parameters.

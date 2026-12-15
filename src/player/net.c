@@ -270,6 +270,16 @@ static void read_ifs(void)
             snprintf(p, sizeof p, "/sys/class/net/%s/phy80211", n);
             f->wifi = stat(p, &st) == 0;
         }
+        {
+            char l[256];
+            snprintf(p, sizeof p, "/sys/class/net/%s/device/driver", n);
+            ssize_t ln = readlink(p, l, sizeof l - 1);
+            if (ln > 0) {
+                l[ln] = 0;
+                const char *b = strrchr(l, '/');
+                str_copy(f->driver, sizeof f->driver, b ? b + 1 : l);
+            }
+        }
         snprintf(p, sizeof p, "/sys/class/net/%s/carrier", n);
         f->carrier = read_small_file(p, v, sizeof v) > 0 && v[0] == '1';
         if (sock >= 0) {
@@ -460,10 +470,63 @@ void net_scan(void)
     }
 }
 
+/* wpa_supplicant's log (see usr/lib/tinymusic/network) and where it ended
+ * when the last join was asked for */
+static long join_log_pos;
+
+static void join_log_path(char *p, size_t n)
+{
+    const char *dir = getenv("TM_WPA_LOG_DIR");
+    snprintf(p, n, "%s/wpa_supplicant-%s.log", dir ? dir : "/tmp/log", NET.wifi_if);
+}
+
+void net_fail_reason(char *out, size_t n)
+{
+    str_copy(out, n, "no answer from the Wi-Fi adapter");
+    char p[200];
+    join_log_path(p, sizeof p);
+    FILE *f = fopen(p, "r");
+    if (!f)
+        return;
+    fseek(f, 0, SEEK_END);
+    long end = ftell(f), from = join_log_pos <= end ? join_log_pos : 0;
+    if (end - from > 32768)
+        from = end - 32768;
+    fseek(f, from, SEEK_SET);
+    static char buf[32769];
+    size_t got = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[got] = 0;
+    const char *st = strstr(buf, "CTRL-EVENT-ASSOC-REJECT");
+    if (strstr(buf, "reason=WRONG_KEY") || strstr(buf, "4-Way Handshake failed")) {
+        /* also what a chip that loses the handshake packets looks like */
+        str_copy(out, n, "the password was not accepted");
+    } else if (st) {
+        const char *c = strstr(st, "status_code=");
+        int code = c ? atoi(c + 12) : 0;
+        if (code == 16) /* the chip's own time-out: it never got through */
+            str_copy(out, n, "the Wi-Fi chip got no answer from the router");
+        else
+            snprintf(out, n, "the router refused the connection (code %d)", code);
+    } else if (strstr(buf, "CTRL-EVENT-AUTH-REJECT") || strstr(buf, "timed out")) {
+        str_copy(out, n, "the router did not answer (weak signal?)");
+    } else if (strstr(buf, "CTRL-EVENT-NETWORK-NOT-FOUND") || !strstr(buf, "Trying to ")) {
+        str_copy(out, n, "the network was not found");
+    } else if (strstr(buf, "CTRL-EVENT-DISCONNECTED")) {
+        str_copy(out, n, "the connection was dropped right away");
+    }
+}
+
 int net_connect(const char *ssid, const char *psk, int sae_only)
 {
     if (!NET.wifi_if[0] || !ssid || !*ssid)
         return -1;
+    {
+        char p[200];
+        struct stat st;
+        join_log_path(p, sizeof p);
+        join_log_pos = stat(p, &st) == 0 ? (long)st.st_size : 0;
+    }
     char b[256], cmd[512], hex[200];
     int id = saved_id(ssid);
     if (id < 0) {

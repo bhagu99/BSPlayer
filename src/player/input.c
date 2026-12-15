@@ -46,7 +46,30 @@ typedef struct {
     unsigned short vid, pid;
     int last_type, last_code, last_value;
     int64_t last_ms;
+    int map; /* game pad: index of its button layout in pad_maps, -1 = standard */
 } dev_t_;
+
+/* button layouts the user set, by pad model (see input.h) */
+#define MAX_PAD_MAPS 16
+static struct {
+    unsigned vid, pid;
+    char name[64];
+    int code[PAD_ROLES];
+} pad_maps[MAX_PAD_MAPS];
+static int npad_maps;
+static char pad_file[512];
+static int pad_capture;
+static int pad_last = -1; /* index in devs */
+static const int pad_canon[PAD_ROLES] = { BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST,
+                                          BTN_TL,    BTN_TR,   BTN_SELECT, BTN_START };
+
+static int pad_map_find(unsigned vid, unsigned pid)
+{
+    for (int i = 0; i < npad_maps; i++)
+        if (pad_maps[i].vid == vid && pad_maps[i].pid == pid)
+            return i;
+    return -1;
+}
 
 enum { PD_LEFT = 1, PD_RIGHT = 2, PD_UP = 4, PD_DOWN = 8 };
 static const int pad_axes[4] = { ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y };
@@ -142,8 +165,10 @@ static void dev_open(const char *name)
         ioctl(fd, EVIOCGABS(d->mt ? ABS_MT_POSITION_X : ABS_X), &d->ax);
         ioctl(fd, EVIOCGABS(d->mt ? ABS_MT_POSITION_Y : ABS_Y), &d->ay);
     }
+    d->map = -1;
     if (pad) {
         d->pad = 1;
+        d->map = pad_map_find(id.vendor, id.product);
         for (int k = 0; k < 4; k++)
             if (TEST_BIT(pad_axes[k], abs) && ioctl(fd, EVIOCGABS(pad_axes[k]), &d->pax[k]) == 0)
                 d->has_pax[k] = d->pax[k].maximum > d->pax[k].minimum;
@@ -440,6 +465,18 @@ static void read_dev(int i, input_cb cb, void *ud)
                     o.code = e->code;
                     o.value = e->value;
                     o.pad = d->pad;
+                    if (d->pad && e->code >= BTN_MISC) {
+                        pad_last = (int)(d - devs);
+                        if (!pad_capture && d->map >= 0 && d->map < npad_maps) {
+                            /* the user's layout: what this pad sends -> the standard button */
+                            o.pad = 2;
+                            for (int r = 0; r < PAD_ROLES; r++)
+                                if (pad_maps[d->map].code[r] == e->code) {
+                                    o.code = pad_canon[r];
+                                    break;
+                                }
+                        }
+                    }
                 }
                 cb(&o, ud);
             } else if (e->type == EV_REL) {
@@ -552,4 +589,122 @@ void input_dispatch(const struct pollfd *pfd, int n, input_cb cb, void *ud)
                 break;
             }
     }
+}
+
+/* ---------------- game pad button layouts ---------------- */
+
+static void pad_maps_apply(void)
+{
+    for (int i = 0; i < ndev; i++)
+        if (devs[i].pad)
+            devs[i].map = pad_map_find(devs[i].vid, devs[i].pid);
+}
+
+static void pad_maps_save(void)
+{
+    if (!pad_file[0])
+        return;
+    char tmp[540];
+    snprintf(tmp, sizeof tmp, "%s.tmp", pad_file);
+    FILE *f = fopen(tmp, "w");
+    if (!f)
+        return;
+    fputs("# BSPlayer game pad button layouts: vendor:product, then what the pad sends for\n"
+          "# A B X Y L R Select Start (0 = standard), then its name\n", f);
+    for (int i = 0; i < npad_maps; i++) {
+        fprintf(f, "%04x:%04x", pad_maps[i].vid, pad_maps[i].pid);
+        for (int r = 0; r < PAD_ROLES; r++)
+            fprintf(f, " %d", pad_maps[i].code[r]);
+        fprintf(f, " %s\n", pad_maps[i].name);
+    }
+    if (fclose(f) == 0)
+        rename(tmp, pad_file);
+}
+
+void input_pads_file(const char *path)
+{
+    str_copy(pad_file, sizeof pad_file, path ? path : "");
+    npad_maps = 0;
+    FILE *f = pad_file[0] ? fopen(pad_file, "r") : NULL;
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof line, f) && npad_maps < MAX_PAD_MAPS) {
+            unsigned vid, pid;
+            int c[PAD_ROLES], used = 0;
+            if (sscanf(line, "%x:%x %d %d %d %d %d %d %d %d %n", &vid, &pid, &c[0], &c[1], &c[2], &c[3], &c[4], &c[5],
+                       &c[6], &c[7], &used) < 10)
+                continue;
+            int ok = 1;
+            for (int r = 0; r < PAD_ROLES; r++)
+                ok &= c[r] == 0 || (c[r] >= BTN_MISC && c[r] < KEY_MAX);
+            if (!ok || pad_map_find(vid, pid) >= 0)
+                continue;
+            pad_maps[npad_maps].vid = vid;
+            pad_maps[npad_maps].pid = pid;
+            memcpy(pad_maps[npad_maps].code, c, sizeof c);
+            line[strcspn(line, "\r\n")] = 0;
+            str_copy(pad_maps[npad_maps].name, sizeof pad_maps[0].name, used ? line + used : "");
+            npad_maps++;
+        }
+        fclose(f);
+    }
+    pad_maps_apply();
+}
+
+void input_pad_capture(int on)
+{
+    pad_capture = on;
+    if (on)
+        pad_last = -1;
+}
+
+int input_pad_info(int idx, char *name, size_t n, unsigned *vid, unsigned *pid, int *mapped)
+{
+    for (int i = 0; i < ndev; i++) {
+        if (!devs[i].pad || devs[i].ignored || idx-- > 0)
+            continue;
+        if (name)
+            str_copy(name, n, devs[i].label);
+        if (vid)
+            *vid = devs[i].vid;
+        if (pid)
+            *pid = devs[i].pid;
+        if (mapped)
+            *mapped = devs[i].map >= 0;
+        return 0;
+    }
+    return -1;
+}
+
+int input_pad_last(void)
+{
+    if (pad_last < 0 || pad_last >= ndev || !devs[pad_last].pad)
+        return -1;
+    int idx = 0;
+    for (int i = 0; i < pad_last; i++)
+        idx += devs[i].pad && !devs[i].ignored;
+    return idx;
+}
+
+void input_pad_set_map(unsigned vid, unsigned pid, const char *name, const int *codes)
+{
+    int i = pad_map_find(vid, pid);
+    if (!codes) {
+        if (i < 0)
+            return;
+        memmove(&pad_maps[i], &pad_maps[i + 1], (size_t)(npad_maps - i - 1) * sizeof pad_maps[0]);
+        npad_maps--;
+    } else {
+        if (i < 0) {
+            if (npad_maps >= MAX_PAD_MAPS) /* forget the oldest */
+                memmove(&pad_maps[0], &pad_maps[1], (size_t)(--npad_maps) * sizeof pad_maps[0]);
+            i = npad_maps++;
+        }
+        pad_maps[i].vid = vid;
+        pad_maps[i].pid = pid;
+        str_copy(pad_maps[i].name, sizeof pad_maps[i].name, name ? name : "");
+        memcpy(pad_maps[i].code, codes, sizeof pad_maps[i].code);
+    }
+    pad_maps_apply();
+    pad_maps_save();
 }

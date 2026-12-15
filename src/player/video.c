@@ -742,7 +742,11 @@ static void handle_frame(vdec_t *d, AVFrame *f, uint32_t gen)
     s->gen = gen;
     int sw = V.scr_w, sh = V.scr_h, fit = V.fit, rot = V.rotation;
     int planes = V.planes && !rot && !d->yuv_failed;
+    int want = V.planes;
     pthread_mutex_unlock(&V.lk);
+    if (d->frames == 0) /* once per video: which way its pictures go */
+        LOG("video: pictures %s%s", planes ? "go to the display's video layer" : "are drawn by the processor",
+            planes ? "" : !want ? " (no video layer)" : rot ? " (rotated video)" : " (no video layer buffer)");
 
     int w = 0, h = 0, ok = 0;
     if (planes) {

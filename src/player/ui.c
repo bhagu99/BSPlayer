@@ -813,6 +813,16 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
         row_text(s, x, y, w, h, "Save diagnostics report", NULL, "bsplayer-report.txt on USB drive / SD card", 0, sel,
                  C_TEXT);
         break;
+    case SET_PADMAP: {
+        char name[64], v[120];
+        int mapped = 0;
+        if (input_pad_info(0, name, sizeof name, NULL, NULL, &mapped) == 0)
+            snprintf(v, sizeof v, "%s \xC2\xB7 %s", name, mapped ? "your layout" : "standard layout");
+        else
+            str_copy(v, sizeof v, "connect a controller, then set its buttons");
+        row_text(s, x, y, w, h, "Game controller buttons", NULL, v, 0, sel, C_TEXT);
+        break;
+    }
     case SET_ABOUT:
         row_text(s, x, y, w, h, "About " TM_PLAYER_NAME, NULL, "version " TM_VERSION, 0, sel, C_TEXT);
         break;
@@ -1810,15 +1820,19 @@ static void draw_network(surface_t *s, int x, int y, int w, int h)
     for (int i = 0; i < NET.nifs; i++) {
         const net_if_t *f = &NET.ifs[i];
         char line[200];
-        const char *kind = f->wifi ? "Wi-Fi" : "Ethernet";
+        char kind[64];
+        /* the driver tells which Wi-Fi chip a TV box has */
+        snprintf(kind, sizeof kind, "%s", f->wifi ? "Wi-Fi" : "Ethernet");
+        char name[48];
+        snprintf(name, sizeof name, "%s%s%s", f->name, f->wifi && f->driver[0] ? ", " : "", f->wifi ? f->driver : "");
         if (f->ip[0])
-            snprintf(line, sizeof line, "%s (%s): connected \xC2\xB7 %s%s%s", kind, f->name, f->ip,
+            snprintf(line, sizeof line, "%s (%s): connected \xC2\xB7 %s%s%s", kind, name, f->ip,
                      f->wifi && NET.ssid[0] ? " \xC2\xB7 " : "", f->wifi ? NET.ssid : "");
         else if (f->wifi)
-            snprintf(line, sizeof line, "%s (%s): %s", kind, f->name,
+            snprintf(line, sizeof line, "%s (%s): %s", kind, name,
                      NET.connecting[0] ? "connecting\xE2\x80\xA6" : "not connected \xE2\x80\x94 choose a network below");
         else
-            snprintf(line, sizeof line, "%s (%s): %s", kind, f->name,
+            snprintf(line, sizeof line, "%s (%s): %s", kind, name,
                      f->carrier ? "cable connected, getting an address\xE2\x80\xA6" : "no cable");
         draw_circle(s, (float)(x + S(7)), (float)(ly + text_h(0, 17) / 2), (float)S(5),
                     f->ip[0] ? C_ACCENT : C_FAINT);
@@ -2846,12 +2860,58 @@ static void draw_about(surface_t *s, int bx, int by, int bw)
     }
 }
 
+/* game pad buttons: the user presses each button in turn */
+static void draw_padmap(surface_t *s, int bx, int by, int bw)
+{
+    static const char *const role[PAD_ROLES] = { "A", "B", "X", "Y", "L", "R", "Select", "Start" };
+    static const char *const what[PAD_ROLES] = {
+        "choose, confirm",          "go back",
+        "",                         "",
+        "left shoulder button",     "right shoulder button",
+        "also marked \xE2\x88\x92 or Back", "also marked + or Menu",
+    };
+    int lx = bx + S(32), cw = bw - S(64), y = by + S(80);
+    char l[200];
+    if (G.padmap_have)
+        snprintf(l, sizeof l, "%s  (%04x:%04x)", G.padmap_name[0] ? G.padmap_name : "Game controller", G.padmap_vid,
+                 G.padmap_pid);
+    else
+        str_copy(l, sizeof l, "Use the controller you want to set up.");
+    text(s, 0, 17, lx, y, C_DIM, l, cw);
+    y += S(40);
+    int st = CLAMP(G.padmap_step, 0, PAD_ROLES - 1);
+    snprintf(l, sizeof l, "Press the button marked  %s", role[st]);
+    text(s, 1, 30, lx, y, C_ACCENT, l, cw);
+    y += S(46);
+    long left = (long)((G.padmap_until - now_ms() + 999) / 1000);
+    snprintf(l, sizeof l, "%s%sbutton %d of %d%s", what[st], what[st][0] ? "  \xC2\xB7  " : "", st + 1, PAD_ROLES,
+             G.padmap_have ? "" : "");
+    text(s, 0, 17, lx, y, C_DIM, l, cw);
+    y += S(40);
+    /* the buttons so far */
+    int x = lx, cell = cw / PAD_ROLES;
+    for (int r = 0; r < PAD_ROLES; r++) {
+        int done = r < G.padmap_step;
+        uint32_t c = r == st ? C_ACCENT : done ? C_TEXT : C_FAINT;
+        text_center(s, r == st, 17, x + cell / 2, y, c, role[r], cell);
+        text_center(s, 0, 13, x + cell / 2, y + S(26), C_FAINT,
+                    !done ? (r == st ? "\xE2\x80\xA6" : "") : G.padmap_codes[r] ? "set" : "skipped", cell);
+        x += cell;
+    }
+    y += S(64);
+    if (G.padmap_have)
+        snprintf(l, sizeof l, "No such button? It is skipped in %ld s (keyboard: Space).", MAX(left, 0L));
+    else
+        str_copy(l, sizeof l, "The layout is remembered for this controller model.");
+    text(s, 0, 15, lx, y, C_FAINT, l, cw);
+}
+
 static void draw_dialog(surface_t *s)
 {
     draw_rect(s, 0, 0, W, H, 0xB0000000u);
     const char *code = G.dialog == DLG_BT_PAIR ? BT.prompt.code : "";
-    int pass = G.dialog == DLG_WIFI_PASS, about = G.dialog == DLG_ABOUT;
-    int bw = about ? S(820) : S(580), bh = about ? S(450) : code[0] || pass ? S(320) : S(236);
+    int pass = G.dialog == DLG_WIFI_PASS, about = G.dialog == DLG_ABOUT, padmap = G.dialog == DLG_PADMAP;
+    int bw = about || padmap ? S(820) : S(580), bh = about || padmap ? S(450) : code[0] || pass ? S(320) : S(236);
     int kbh = osk_visible() ? osk_height() : 0; /* above the on-screen keyboard */
     int bx = (W - bw) / 2, by = kbh ? MAX(S(8), (H - kbh - bh) / 2) : (H - bh) / 2;
     draw_rrect(s, bx, by, bw, bh, S(18), C_PANEL2);
@@ -2960,6 +3020,10 @@ static void draw_dialog(surface_t *s)
         yes = "Forget";
         danger = 1;
         break;
+    case DLG_PADMAP:
+        title = "Game controller buttons";
+        yes = "Standard layout";
+        break;
     case DLG_ABOUT:
         title = "About " TM_PLAYER_NAME;
         yes = "Close";
@@ -2974,6 +3038,8 @@ static void draw_dialog(surface_t *s)
     text(s, 1, 28, bx + S(32), by + S(28), C_TEXT, title, bw - S(64));
     if (about)
         draw_about(s, bx, by, bw);
+    else if (padmap)
+        draw_padmap(s, bx, by, bw);
     else if (code[0] || pass)
         text(s, 0, 17, bx + S(32), by + S(82), C_DIM, msg, bw - S(64));
     else
@@ -3018,8 +3084,10 @@ static void draw_dialog(surface_t *s)
         draw_rrect(s, nx, bty, btw, bth, S(12), C_ROW_SEL);
         text_center(s, 0, 19, nx + btw / 2, bty + (bth - text_h(0, 19)) / 2, C_TEXT, no, btw);
     }
-    draw_rrect(s, yx, bty, btw, bth, S(12), danger ? C_DANGER : C_ACCENT);
-    text_center(s, 1, 19, yx + btw / 2, bty + (bth - text_h(1, 19)) / 2, C_DARK, yes, btw);
+    /* "Standard layout" is not what one usually wants here: a plain button */
+    draw_rrect(s, yx, bty, btw, bth, S(12), padmap ? C_ROW_SEL : danger ? C_DANGER : C_ACCENT);
+    text_center(s, !padmap, 19, yx + btw / 2, bty + (bth - text_h(!padmap, 19)) / 2, padmap ? C_TEXT : C_DARK, yes,
+                btw);
     /* hit testing walks the list backwards: the catcher must come first */
     hits_clear(HIT_DIALOG);
     hit_add(0, 0, W, H, A_NONE, 0, HIT_DIALOG); /* swallow clicks elsewhere */

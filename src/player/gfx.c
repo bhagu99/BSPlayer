@@ -763,8 +763,10 @@ static int dumb_create(int w, int h, int bpp, vbuf_t *b)
     cd.width = (uint32_t)w;
     cd.height = (uint32_t)h;
     cd.bpp = (uint32_t)bpp;
-    if (X.fd < 0 || xioctl(X.fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd) < 0)
+    if (X.fd < 0 || xioctl(X.fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd) < 0) {
+        LOG("gfx: no display buffer %dx%d with %d bits: %s", w, h, bpp, X.fd < 0 ? "no display" : strerror(errno));
         return -1;
+    }
     b->handle = cd.handle;
     b->size = cd.size;
     b->pitch[0] = (int)cd.pitch;
@@ -959,8 +961,22 @@ static void video_req(areq_t *r, const kplane_t *v, const kplane_t *o, const vbu
     }
 }
 
+/* The kernel's own words on why it refuses a request go to the kernel log
+ * (and so into the diagnostics report) while this is on: driver, mode
+ * setting and atomic messages. Only around a failed attempt: it is verbose. */
+static void drm_debug(int on)
+{
+    FILE *f = fopen("/sys/module/drm/parameters/debug", "w");
+    if (!f)
+        return;
+    fputs(on ? "0x16" : "0", f);
+    fclose(f);
+}
+
 static int vlayer_enter(const vbuf_t *b, const int *s, const int *d, int bt709)
 {
+    LOG("gfx: video layer: picture %dx%d (part %d,%d %dx%d) shown at %d,%d %dx%d on a %dx%d screen, %s", b->w, b->h, s[0],
+        s[1], s[2], s[3], d[0], d[1], d[2], d[3], X.s.w, X.s.h, bt709 ? "BT.709" : "BT.601");
     if (!K.osdb.fb_id) {
         if (dumb_create(X.s.w, X.s.h, 32, &K.osdb) < 0)
             return -1;
@@ -989,6 +1005,10 @@ static int vlayer_enter(const vbuf_t *b, const int *s, const int *d, int bt709)
                     err = errno;
                     LOG("gfx: picture plane %u with overlay plane %u%s: %s", v->id, o->id,
                         keep ? " (main plane kept)" : "", strerror(err));
+                    /* once more, with the kernel saying why */
+                    drm_debug(1);
+                    areq_commit(&r, DRM_MODE_ATOMIC_TEST_ONLY);
+                    drm_debug(0);
                     continue;
                 }
                 K.vi = vi;
@@ -1000,6 +1020,11 @@ static int vlayer_enter(const vbuf_t *b, const int *s, const int *d, int bt709)
                     memset(X.map, 0, X.map_size);
                 else if (areq_commit(&r, 0) < 0) {
                     err = errno;
+                    LOG("gfx: picture plane %u with overlay plane %u: passed the test, then refused: %s", v->id, o->id,
+                        strerror(err));
+                    drm_debug(1);
+                    areq_commit(&r, 0);
+                    drm_debug(0);
                     continue;
                 }
                 K.pri_map = X.map;

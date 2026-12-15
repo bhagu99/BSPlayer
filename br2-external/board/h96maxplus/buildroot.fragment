@@ -40,7 +40,7 @@ BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y
 BR2_PACKAGE_HOST_DTC=y
 
 # ---------------------------------------------------------------- Bluetooth
-# the box's own Bluetooth chip is not supported: firmware for the common
+# the Broadcom modules' Bluetooth: board/h96maxplus/wifi-firmware.list; firmware for the common
 # Realtek USB dongles (CSR8510 dongles need none)
 BR2_PACKAGE_LINUX_FIRMWARE=y
 BR2_PACKAGE_LINUX_FIRMWARE_RTL_87XX_BT=y
