@@ -1,0 +1,561 @@
+#!/usr/bin/python3
+"""BSPlayer on an RK3328 TV box: the built-in Broadcom Wi-Fi chip's settings.
+
+A Broadcom chip needs a settings file (NVRAM) that describes the radio parts
+around it on the module. The boxes use modules of many makers, and with the
+wrong file the chip still finds networks but cannot transmit: every join ends
+with "status_code=16". The right file is the one in the box's own Android.
+
+  boxwifi scan    look through the internal memory (eMMC) for Android's
+                  settings files and device trees and keep copies
+  boxwifi boot    use the chosen settings file (rcS, before the network starts)
+  boxwifi watch   scan if not done yet, then watch the joins: after three
+                  "status_code=16" in a row the next settings file is tried,
+                  until a join gets through; that file is then kept
+
+Kept in /data/tinymusic/boxwifi:
+  nvram-<chip>-<n>.txt   the candidates, in the order they were found
+  android-<n>.dtb        Android's device trees (how the chip is wired)
+  android-dt.txt         their Wi-Fi / Bluetooth parts, readable (for the report)
+  current                the candidate in use ("stock" = the image's own file)
+  good                   written once a join got through with "current"
+  scan-done              the scan finished
+  log                    what was done
+
+The file in use is copied to /run/firmware/brcm/, which is put in front of
+/lib/firmware with the kernel's firmware_class.path.
+"""
+import hashlib
+import os
+import re
+import struct
+import subprocess
+import sys
+import time
+
+DIR = os.environ.get('BOXWIFI_DIR', '/data/tinymusic/boxwifi')
+TEST = 'BOXWIFI_DEV' in os.environ
+FWDIR = os.environ.get('BOXWIFI_FWDIR', '/run/firmware')
+STOCK = os.environ.get('BOXWIFI_STOCK', '/lib/firmware/brcm')
+WPA_LOGS = os.environ.get('BOXWIFI_WPA_LOGS', '/tmp/log')
+NETRUN = '/run/tinymusic/net'
+SCAN_LIMIT = int(os.environ.get('BOXWIFI_SCAN_MB', '8192')) << 20
+DTB_LIMIT = 512 << 20
+CHUNK = 8 << 20
+OVERLAP = 1 << 16
+BLOCK = 4096
+REJECTS = 3
+
+# SDIO device id -> (name in the firmware file names, how its settings look)
+CHIPS = {
+    0x4334: ('4334', re.compile(rb'^\s*devid\s*=\s*0x4380\b|^#.*(4334|6334|2734)', re.M | re.I)),
+}
+TEXT = bytes(range(0x20, 0x7f)) + b'\t\n\r'
+
+
+def log(text):
+    line = '%s %s' % (time.strftime('%H:%M:%S'), text)
+    print(line, flush=True)
+    try:
+        os.makedirs(DIR, exist_ok=True)
+        path = os.path.join(DIR, 'log')
+        if os.path.exists(path) and os.path.getsize(path) > 64000:
+            os.replace(path, path + '.old')
+        with open(path, 'a') as f:
+            f.write(line + '\n')
+    except OSError:
+        pass
+    if not TEST:
+        try:
+            with open('/dev/kmsg', 'w') as f:
+                f.write('<5>bsplayer: wifi settings: %s\n' % text)
+        except OSError:
+            pass
+
+
+def read(path, default=''):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.tmp', 'w') as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + '.tmp', path)
+
+
+# ---------------------------------------------------------------- the chip
+
+def chip():
+    """Name of the built-in Broadcom chip ('4334'), or None."""
+    if 'BOXWIFI_CHIP' in os.environ:
+        return os.environ['BOXWIFI_CHIP'] or None
+    base = '/sys/bus/sdio/devices'
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return None
+    for n in names:
+        try:
+            if int(read('%s/%s/vendor' % (base, n), '0'), 16) != 0x02d0:
+                continue
+            dev = int(read('%s/%s/device' % (base, n), '0'), 16)
+        except ValueError:
+            continue
+        if dev in CHIPS:
+            return CHIPS[dev][0]
+    return None
+
+
+def chip_test(name):
+    for cname, test in CHIPS.values():
+        if cname == name:
+            return test
+    return None
+
+
+def wait_chip(seconds):
+    end = time.monotonic() + seconds
+    while True:
+        c = chip()
+        if c or time.monotonic() >= end:
+            return c
+        time.sleep(0.5)
+
+
+# ---------------------------------------------------------------- scan
+
+def emmc():
+    """The internal memory, unless BSPlayer itself runs from it."""
+    if TEST:
+        return os.environ['BOXWIFI_DEV']
+    root = re.search(r'\broot=/dev/(mmcblk\d+)p\d+\b', read('/proc/cmdline'))
+    for n in sorted(os.listdir('/sys/block')):
+        if re.fullmatch(r'mmcblk\d+', n) and read('/sys/block/%s/device/type' % n) == 'MMC':
+            if root and root.group(1) == n:
+                return None
+            return '/dev/' + n
+    return None
+
+
+def is_text(data):
+    return bool(data) and not data.translate(None, TEXT)
+
+
+def nvram_at(fd, hit, size):
+    """The settings file around device offset 'hit', or None. A small file
+    starts on a block of its file system and is followed by zero bytes."""
+    start = hit - hit % BLOCK
+    for _ in range(2):                  # long comment headers
+        if start < BLOCK or not is_text(os.pread(fd, BLOCK, start - BLOCK)):
+            break
+        start -= BLOCK
+    data = os.pread(fd, min(48 * 1024, size - start), start)
+    end = len(data) - len(data.lstrip(TEXT))
+    text = data[:end]
+    if not 300 <= len(text) <= 40000 or end == len(data):
+        return None
+    if not re.search(rb'^\s*boardtype\s*=', text, re.M) or not re.search(rb'^\s*(xtalfreq|sromrev)\s*=', text, re.M):
+        return None
+    lines = [l.rstrip() for l in text.replace(b'\r', b'').split(b'\n')]
+    return b'\n'.join(lines).strip(b'\n') + b'\n'
+
+
+def dtb_at(fd, off, size):
+    head = os.pread(fd, 40, off)
+    if len(head) < 40:
+        return None
+    magic, total, o_struct, o_strings, _o_rsv, version = struct.unpack('>6I', head[:24])
+    if magic != 0xd00dfeed or version != 17 or not 4096 <= total <= (1 << 20) or off + total > size:
+        return None
+    if not o_struct < total or not o_strings < total:
+        return None
+    blob = os.pread(fd, total, off)
+    if len(blob) != total or b'rockchip' not in blob:
+        return None
+    return blob
+
+
+def cmd_scan(force=False):
+    done = os.path.join(DIR, 'scan-done')
+    if os.path.exists(done) and not force:
+        return True
+    dev = emmc()
+    if not dev:
+        log('no scan: BSPlayer runs from the internal memory (or the box has none)')
+        return False
+    try:
+        fd = os.open(dev, os.O_RDONLY)
+    except OSError as e:
+        log('no scan: %s: %s' % (dev, e.strerror))
+        return False
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+    nv = {}         # sha1 -> text, in the order found
+    dtbs = {}
+    t0 = time.monotonic()
+    try:
+        size = os.lseek(fd, 0, os.SEEK_END)
+        limit = min(size, SCAN_LIMIT)
+        log('looking for Android\'s Wi-Fi settings in the first %d MB of %s' % (limit >> 20, dev))
+        pos = 0
+        while pos < limit:
+            data = os.pread(fd, min(CHUNK + OVERLAP, size - pos), pos)
+            if not data:
+                break
+            i = data.find(b'manfid=0x2')
+            while i >= 0 and i < CHUNK:
+                if data[i + 10:i + 12].lower() == b'd0':
+                    text = nvram_at(fd, pos + i, size)
+                    if text:
+                        nv.setdefault(hashlib.sha1(text).hexdigest(), text)
+                i = data.find(b'manfid=0x2', i + 1)
+            if pos < DTB_LIMIT and len(dtbs) < 8:
+                i = data.find(b'\xd0\x0d\xfe\xed')
+                while i >= 0 and i < CHUNK:
+                    blob = dtb_at(fd, pos + i, size)
+                    if blob:
+                        dtbs.setdefault(hashlib.sha1(blob).hexdigest(), blob)
+                    i = data.find(b'\xd0\x0d\xfe\xed', i + 1)
+            pos += CHUNK
+    except OSError as e:
+        log('scan stopped: %s' % (e.strerror or e))
+        return False
+    finally:
+        os.close(fd)
+
+    os.makedirs(DIR, exist_ok=True)
+    for f in os.listdir(DIR):
+        if re.fullmatch(r'(nvram-.*\.txt|other-\d+\.txt|android-\d+\.dtb)', f):
+            os.remove(os.path.join(DIR, f))
+    counts = {}
+    other = 0
+    for text in nv.values():
+        for cname, test in CHIPS.values():
+            if test.search(text):
+                counts[cname] = counts.get(cname, 0) + 1
+                name = 'nvram-%s-%d.txt' % (cname, counts[cname])
+                break
+        else:
+            other += 1
+            name = 'other-%d.txt' % other
+            if other > 40:
+                continue
+        with open(os.path.join(DIR, name), 'wb') as f:
+            f.write(text)
+    parts = []
+    for n, blob in enumerate(dtbs.values(), 1):
+        with open(os.path.join(DIR, 'android-%d.dtb' % n), 'wb') as f:
+            f.write(blob)
+        try:
+            parts.append('--- android-%d.dtb (%d bytes)\n%s' % (n, len(blob), dt_text(blob)))
+        except Exception as e:              # noqa: a damaged tree must not stop the rest
+            parts.append('--- android-%d.dtb: not readable (%r)\n' % (n, e))
+    write(os.path.join(DIR, 'android-dt.txt'), '\n'.join(parts))
+    write(done, 'size=%d\n' % limit)
+    log('scan done in %d s: %d settings files (%s), %d device trees' % (
+        time.monotonic() - t0, len(nv),
+        ', '.join('%d for BCM%s' % (c, n) for n, c in sorted(counts.items())) or 'none for this chip',
+        len(dtbs)))
+    return True
+
+
+# ---------------------------------------------------------------- device tree
+
+DT_NODES = re.compile(r'wireless|bluetooth|wlan|wifi|sdio|pwrseq|rfkill|^bt|serial@ff110000|mmc@ff5[0-3]0000')
+DT_REFS = re.compile(r'gpio|irq|clocks|pinctrl-\d|supply|rockchip,pins')
+
+
+def dt_text(blob):
+    """The Wi-Fi / Bluetooth nodes of a device tree, as text."""
+    _m, total, o_struct, o_strings = struct.unpack('>4I', blob[:16])
+
+    def name_at(o):
+        return blob[o_strings + o:blob.index(b'\0', o_strings + o)].decode('latin-1')
+
+    nodes = []          # (path, [(prop, value)])
+    stack = []
+    pos = o_struct
+    while pos + 4 <= total:
+        tok = struct.unpack('>I', blob[pos:pos + 4])[0]
+        pos += 4
+        if tok == 1:
+            end = blob.index(b'\0', pos)
+            stack.append((blob[pos:end].decode('latin-1'), []))
+            nodes.append(('/' + '/'.join(s[0] for s in stack[1:]), stack[-1][1]))
+            pos = (end + 4) & ~3
+        elif tok == 2:
+            if stack:
+                stack.pop()
+        elif tok == 3:
+            ln, nameoff = struct.unpack('>2I', blob[pos:pos + 8])
+            pos += 8
+            if stack:
+                stack[-1][1].append((name_at(nameoff), blob[pos:pos + ln]))
+            pos = (pos + ln + 3) & ~3
+        elif tok == 9:
+            break
+    handles = {}
+    for path, props in nodes:
+        for k, v in props:
+            if k in ('phandle', 'linux,phandle') and len(v) == 4:
+                handles[struct.unpack('>I', v)[0]] = path.rsplit('/', 1)[-1] or '/'
+
+    def show(k, v):
+        if not v:
+            return ''
+        if v[-1] == 0 and is_text(v[:-1].replace(b'\0', b' ')) and v[:1] != b'\0':
+            return ' = ' + ', '.join('"%s"' % s for s in v[:-1].decode('latin-1').split('\0'))
+        if len(v) % 4 == 0 and len(v) <= 256:
+            cells = struct.unpack('>%dI' % (len(v) // 4), v)
+            ref = DT_REFS.search(k)
+            out = []
+            for i, c in enumerate(cells):
+                if ref and c in handles and (i == 0 or k.startswith('pinctrl-') or c > 0x20):
+                    out.append('&' + handles[c])
+                else:
+                    out.append('0x%x' % c if c > 9 else '%d' % c)
+            return ' = <%s>' % ' '.join(out)
+        return ' = [%s%s]' % (v[:32].hex(), '...' if len(v) > 32 else '')
+
+    lines = []
+    for path, props in nodes:
+        if path == '/':
+            for k, v in props:
+                if k in ('model', 'compatible'):
+                    lines.append('%s%s' % (k, show(k, v)))
+            continue
+        if not any(DT_NODES.search(p) for p in path.split('/')):
+            continue
+        lines.append(path + ' {')
+        for k, v in props:
+            lines.append('    %s%s' % (k, show(k, v)))
+        lines.append('}')
+        if len(lines) > 600:
+            lines.append('...')
+            break
+    return '\n'.join(lines) + '\n'
+
+
+# ---------------------------------------------------------------- use
+
+def candidates(cname):
+    """Names in the order they are tried: Android's files that differ from
+    the image's own, then the image's own ('stock')."""
+    stock = b''
+    try:
+        with open(os.path.join(STOCK, 'brcmfmac%s-sdio.txt' % cname), 'rb') as f:
+            stock = b'\n'.join(l.rstrip() for l in f.read().replace(b'\r', b'').split(b'\n')).strip(b'\n') + b'\n'
+    except OSError:
+        pass
+    found = []
+    try:
+        names = os.listdir(DIR)
+    except OSError:
+        names = []
+    for f in names:
+        m = re.fullmatch(r'nvram-%s-(\d+)\.txt' % re.escape(cname), f)
+        if m:
+            found.append((int(m.group(1)), f))
+    out = []
+    for _n, f in sorted(found):
+        try:
+            with open(os.path.join(DIR, f), 'rb') as h:
+                if h.read() != stock:
+                    out.append(f)
+        except OSError:
+            pass
+    return out + ['stock']
+
+
+def install(cname, name):
+    """Puts candidate 'name' where the driver looks first. True if the
+    driver has to be loaded again for it."""
+    dst = os.path.join(FWDIR, 'brcm', 'brcmfmac%s-sdio.txt' % cname)
+    want = b''
+    if name != 'stock':
+        try:
+            with open(os.path.join(DIR, name), 'rb') as f:
+                want = f.read()
+        except OSError:
+            return False
+    try:
+        with open(dst, 'rb') as f:
+            have = f.read()
+    except OSError:
+        have = b''
+    if have == want:
+        return False
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if want:
+        with open(dst + '.tmp', 'wb') as f:
+            f.write(want)
+        os.replace(dst + '.tmp', dst)
+    else:
+        os.remove(dst)
+    if not TEST:
+        try:
+            with open('/sys/module/firmware_class/parameters/path', 'w') as f:
+                f.write(FWDIR)
+        except OSError as e:
+            log('cannot set the firmware path: %s' % e.strerror)
+    return True
+
+
+def wifi_ifaces():
+    out = []
+    try:
+        names = os.listdir('/sys/class/net')
+    except OSError:
+        return out
+    for n in names:
+        try:
+            drv = os.path.basename(os.readlink('/sys/class/net/%s/device/driver' % n))
+        except OSError:
+            continue
+        if drv.startswith('brcmfmac'):
+            out.append(n)
+    return out
+
+
+def reload_driver(wait_network):
+    """Loads brcmfmac again so that it reads the settings file again."""
+    if TEST or os.environ.get('BOXWIFI_NOLOAD'):
+        return
+    quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ifs = wifi_ifaces()
+    for m in ('brcmfmac_wcc', 'brcmfmac_cyw', 'brcmfmac_bca', 'brcmfmac'):
+        subprocess.call(['rmmod', m], **quiet)
+    if os.path.isdir('/sys/module/brcmfmac'):
+        log('the Wi-Fi driver could not be unloaded: the new settings apply after a restart')
+        return
+    if wait_network:        # let usr/lib/tinymusic/network stop its services for the old interface
+        end = time.monotonic() + 10
+        while time.monotonic() < end and any(os.path.exists('%s/up-%s' % (NETRUN, i)) for i in ifs):
+            time.sleep(0.3)
+    subprocess.call(['modprobe', 'brcmfmac'], **quiet)
+
+
+def use(cname, name, wait_network):
+    write(os.path.join(DIR, 'current'), name + '\n')
+    if install(cname, name):
+        reload_driver(wait_network)
+        return True
+    return False
+
+
+def cmd_boot():
+    cname = chip()          # the SDIO bus is probed long before rcS gets here
+    cur = read(os.path.join(DIR, 'current'))
+    if not cname or not cur or cur == 'stock':
+        return
+    if cur not in candidates(cname):
+        return
+    if use(cname, cur, False):
+        log('using %s for the BCM%s' % (cur, cname))
+
+
+def wpa_events(offsets):
+    """New (rejects, joined) in wpa_supplicant's logs since the last call."""
+    rejects = 0
+    joined = False
+    try:
+        names = os.listdir(WPA_LOGS)
+    except OSError:
+        names = []
+    for n in names:
+        if not re.fullmatch(r'wpa_supplicant-.*\.log', n):
+            continue
+        iface = n[len('wpa_supplicant-'):-4]
+        if not TEST and iface not in wifi_ifaces():
+            continue
+        path = os.path.join(WPA_LOGS, n)
+        try:
+            size = os.path.getsize(path)
+            start = offsets.get(n, 0)
+            if size < start:
+                start = 0
+            with open(path, 'rb') as f:
+                f.seek(start)
+                data = f.read()
+            offsets[n] = start + len(data)
+        except OSError:
+            continue
+        rejects += data.count(b'status_code=16')
+        if b'CTRL-EVENT-CONNECTED' in data or b'Associated with' in data:
+            joined = True
+    return rejects, joined
+
+
+def cmd_watch():
+    cname = wait_chip(20)
+    if not cname:
+        return
+    cmd_scan()
+    cands = candidates(cname)
+    if len(cands) < 2:
+        log('Android has no other settings file for the BCM%s: the image\'s own is used' % cname)
+        return
+    good = os.path.join(DIR, 'good')
+    cur = read(os.path.join(DIR, 'current'))
+    switched = cur not in cands
+    if switched:
+        cur = cands[0]
+        log('trying %s for the BCM%s (%d to choose from)' % (cur, cname, len(cands)))
+        try:
+            os.remove(good)
+        except OSError:
+            pass
+        use(cname, cur, True)
+    if read(good) == cur:
+        return
+    offsets = {}
+    _r, joined = wpa_events(offsets)    # rejects only count from now on
+    if joined and not switched:
+        write(good, cur + '\n')
+        log('a join got through with %s: it is kept' % cur)
+        return
+    tried = 1
+    rejects = 0
+    while True:
+        time.sleep(float(os.environ.get('BOXWIFI_POLL', '4')))
+        r, joined = wpa_events(offsets)
+        if joined:
+            write(good, cur + '\n')
+            log('a join got through with %s: it is kept' % cur)
+            return
+        rejects += r
+        if rejects < REJECTS:
+            continue
+        if tried >= len(cands):
+            cur = cands[0]
+            use(cname, cur, True)
+            log('no settings file let a join through; back to %s' % cur)
+            return
+        cur = cands[(cands.index(cur) + 1) % len(cands)]
+        tried += 1
+        rejects = 0
+        log('the router did not hear the chip: trying %s' % cur)
+        use(cname, cur, True)
+        time.sleep(0 if TEST else 6)
+        offsets = {}
+        wpa_events(offsets)
+
+
+def main():
+    cmds = {'scan': lambda: cmd_scan(True), 'boot': cmd_boot, 'watch': cmd_watch}
+    if len(sys.argv) != 2 or sys.argv[1] not in cmds:
+        sys.exit('usage: boxwifi scan|boot|watch')
+    cmds[sys.argv[1]]()
+
+
+if __name__ == '__main__':
+    main()

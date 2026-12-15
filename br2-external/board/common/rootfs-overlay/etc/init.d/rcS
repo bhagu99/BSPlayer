@@ -35,8 +35,13 @@ find /sys/devices -name modalias -type f 2>/dev/null | xargs sort -u 2>/dev/null
 # --- persistent data partition ----------------------------------------------
 /usr/lib/tinymusic/mount-data
 
+# --- TV box: the Wi-Fi chip's settings file taken from the box's Android ----
+[ -s /data/tinymusic/boxwifi/current ] && [ -x /usr/lib/tinymusic/boxwifi ] &&
+	/usr/lib/tinymusic/boxwifi boot >/tmp/log/boxwifi.log 2>&1
+
 # --- network for YouTube (Ethernet + Wi-Fi, in the background) ------------
 /usr/lib/tinymusic/network >/dev/null 2>&1 &
+[ -x /usr/lib/tinymusic/boxwifi ] && /usr/lib/tinymusic/boxwifi watch >>/tmp/log/boxwifi.log 2>&1 &
 
 # --- D-Bus + Bluetooth (Bluetooth comes up in the background) ---------------
 if [ -x /usr/bin/dbus-daemon ]; then

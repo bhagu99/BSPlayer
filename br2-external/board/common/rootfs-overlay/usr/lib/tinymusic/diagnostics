@@ -190,6 +190,23 @@ hexdump_() { # FILE: hex bytes, 16 per line
 		echo "network interface ${n##*/}: $(basename "$(readlink "$n/device/driver" 2>/dev/null)" 2>/dev/null)"
 	done
 
+	# TV box: the settings files and wiring found in the box's Android (boxwifi)
+	if [ -d /data/tinymusic/boxwifi ]; then
+		echo; echo "### /data/tinymusic/boxwifi"
+		ls -la /data/tinymusic/boxwifi
+		echo "current: $(cat /data/tinymusic/boxwifi/current 2>/dev/null)  good: $(cat /data/tinymusic/boxwifi/good 2>/dev/null)"
+		echo "firmware path: $(cat /sys/module/firmware_class/parameters/path 2>/dev/null)"
+		ls -la /run/firmware/brcm 2>/dev/null
+		show /data/tinymusic/boxwifi/log /tmp/log/boxwifi.log /data/tinymusic/boxwifi/android-dt.txt
+		for f in /data/tinymusic/boxwifi/nvram-*.txt /lib/firmware/brcm/brcmfmac4334-sdio.txt; do
+			[ -f "$f" ] && { echo; echo "### $f"; grep -v '^[[:space:]]*$' "$f" | head -n 220; }
+		done
+		for f in /data/tinymusic/boxwifi/other-*.txt; do
+			[ -f "$f" ] && echo "$f: $(grep -m 3 -i -E '^#|boardtype|devid' "$f" | tr '\n' ' ' | cut -c1-160)"
+		done
+	fi
+	show /sys/kernel/debug/gpio
+
 	echo; echo "=================== player log ==================="
 	show /tmp/log/tinymusic.log.1 /tmp/log/tinymusic.log /tmp/log/music-partition.log \
 		/tmp/log/diagnostics.log /tmp/log/boxtool.log

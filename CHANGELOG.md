@@ -3,6 +3,33 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.14.2 - 2026-12-16
+
+**H96 Max+ / RK3328 TV box: the built-in Broadcom Wi-Fi now takes its radio
+settings from the box's own Android, which is what lets it join a network.
+The diagnostics report also shows how Android wires the Bluetooth chip.**
+
+- TV box, from a 1.14.1 report of a box with a BCM4334 chip: the chip still
+  found networks and still could not join one ("status 16"), with the clock
+  and key-exchange changes of 1.14.1 in place. The chip's address shows a
+  module of another maker than the one the image's settings file (NVRAM) is
+  for; with the wrong file the chip receives but its transmissions do not
+  reach the router. The right file is in the Android that is on the box:
+  - on the first start from a card the internal memory is read once, in the
+    background (2-3 minutes; nothing is written to it), and Android's
+    settings files for the chip are copied to the card's settings partition;
+  - the first of them is used at once. If the router still does not hear the
+    chip, the next one is tried after three failed tries, until a join gets
+    through; that file is then kept for every later start. **If joining
+    fails right after the first start, wait a few minutes and try again.**
+  - *Install BSPlayer to the internal memory* copies the files first, so
+    they survive Android being replaced.
+- TV box: the Bluetooth chip did not answer in 1.14.1 (no adapter in the
+  Bluetooth view). Nothing is changed for it in this version; the report
+  now holds the Bluetooth and Wi-Fi wiring from Android's device tree and
+  the state of the box's control lines, which is what the fix needs.
+- Not confirmed on a box yet.
+
 ## 1.14.1 - 2026-12-15
 
 **H96 Max+ / RK3328 TV box: fixes for the built-in Broadcom Wi-Fi, which

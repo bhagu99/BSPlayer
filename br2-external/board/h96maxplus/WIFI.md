@@ -44,3 +44,28 @@ SSV6051P / SSV6256P (`3030:3030`), Espressif ESP8089 (`6666:1111`), Realtek RTL8
     `/etc/modprobe.d/brcmfmac.conf` and on the kernel command line.
   - `CONFIG_CFG80211_DEFAULT_PS=n`.
   The diagnostics report shows the clock's rate and users and brcmfmac's parameters.
+- 1.14.1 on the same box: the clock was on (32768 Hz, 3 users) and `feature_disable` applied,
+  and the joins failed as before: `SET_SSID` event with status 1 about 140 ms after the join
+  was sent, the network in range at -55 dBm. The chip's MAC address has Samsung
+  Electro-Mechanics' prefix (38:aa:3c), so the module is not the AmPak one that Armbian's NVRAM
+  file describes: with the wrong radio front-end settings the chip receives (scans work) but
+  what it sends does not reach the router. An Armbian forum report of an H96 Max V12 with a
+  BCM4334 has the same symptom and was fixed by the NVRAM file of the box's own Android.
+  Since 1.14.2 `usr/lib/tinymusic/boxwifi` does that on the box:
+  - `boxwifi watch` (rcS, background) reads the first 8 GB of the eMMC once, without mounting
+    anything: every block that looks like a Broadcom NVRAM file (`manfid=0x2d0`, `boardtype=`)
+    is copied to `/data/tinymusic/boxwifi/`, those for the chip found on SDIO as
+    `nvram-4334-N.txt` (told by `devid=0x4380` or a comment naming the module). Device trees
+    in the first 512 MB are copied too; their Wi-Fi / Bluetooth nodes go to `android-dt.txt`.
+  - the candidate in use is copied to `/run/firmware/brcm/brcmfmac4334-sdio.txt`, with
+    `/run/firmware` set as `firmware_class.path`, and brcmfmac is loaded again.
+  - which of Android's files it used is not known, so after three `status_code=16` in
+    wpa_supplicant's log the next candidate is tried (the image's own file last). The first one
+    that gets a join as far as "Associated" is written to `good` and used at every start
+    (`boxwifi boot`, before the network starts).
+  - `boxtool install` runs the scan before it overwrites Android.
+  Not yet confirmed on a box. Not found when Android keeps the files in a compressed file system.
+- Bluetooth, 1.14.1 on the same box: `hci_uart_bcm` bound to UART0, but the chip answered
+  nothing (`command 0xfc18 tx timeout`, `BCM: Reset failed (-110)`). The enable and wake lines
+  are Armbian's for AP6334 boxes and may differ on this board; the report of 1.14.2 has
+  Android's device tree nodes and `/sys/kernel/debug/gpio` to settle it.
