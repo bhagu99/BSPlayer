@@ -396,6 +396,13 @@
  * Armbian's rk3318-box overlays). It shares the module's 32 kHz clock.
  */
 &uart0 {
+	/*
+	 * No DMA: the port then works byte by byte, as on the console port.
+	 * (1.14.3: the chip never answered; this takes the DMA controller out
+	 * of the question. The report shows the port's tx/rx counts.)
+	 */
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
 	pinctrl-names = "default";
 	pinctrl-0 = <&uart0_xfer &uart0_cts &uart0_rts>;
 	uart-has-rtscts;

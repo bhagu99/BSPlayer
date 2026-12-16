@@ -3,6 +3,42 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.14.3 - 2026-12-16
+
+**H96 Max+ / RK3328 TV box: the built-in Broadcom Wi-Fi starts with the
+settings file of the module maker the chip's address names, and the report
+now records why a join fails and whether the Bluetooth chip answers at all.**
+
+- TV box Wi-Fi, from a 1.14.2 report: the report was saved 3 minutes after
+  the start, while the search of the internal memory for Android's settings
+  file was still running, so no other file had been tried. What the report
+  does show: the image's settings file for the BCM4334 carries the transmit
+  calibration of a Murata module (line for line Samsung's
+  `nvram_net.txt_murata`), and the chip's own address (38:aa:3c:...) is one of
+  Samsung Electro-Mechanics, whose modules (SWB-B52, SWB-B53) have their own
+  files with other calibration values.
+  - Photos of the board (RK3328_8D4_V1.1) show the module is an HS2734C.
+    The settings file of that module's Android, as Volumio keeps it for these
+    boxes, has the values of Samsung's SWB-B53 file, not the Murata ones.
+  - The image now carries the HS2734C file and Samsung's two files for its
+    own modules (`/lib/firmware/brcm/alt/`). On a chip with such an address
+    the HS2734C file is used from the first start, before the network starts.
+  - The files are tried in turn as before (three "status 16" in a row move on
+    to the next); Android's own file, once the search finds it, goes first.
+  - The search runs in the background and no longer holds up the switching.
+    Its progress is in the report, and a failed join says that other chip
+    settings are being tried.
+- TV box Wi-Fi: the kernel log now has the chip firmware's own account of
+  each join (network found, authentication sent, answered or not). Until now
+  a failed join only showed as "failed"; with this a report tells a
+  transmission that is never acknowledged from a refusal by the router.
+- TV box Bluetooth, from the same report: the chip did not answer the first
+  command on its serial port. The port no longer uses the DMA controller, and
+  the report now shows how many bytes were sent and received on the port,
+  whether the chip holds its "ready" line, and which pins are in use. This
+  is a test with a read-out, not a confirmed fix: the pins of this board are
+  still not known.
+
 ## 1.14.2 - 2026-12-16
 
 **H96 Max+ / RK3328 TV box: the built-in Broadcom Wi-Fi now takes its radio

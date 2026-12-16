@@ -138,6 +138,60 @@ def main():
         check(open(fw, 'rb').read() == own2, 'boot installs the kept file')
         w = subprocess.run([sys.executable, TOOL, 'watch'], env=env, stdout=subprocess.PIPE, timeout=10)
         check(w.returncode == 0, 'watch ends at once when a file is known to work')
+
+        # the image's files for other makers' modules, without anything from Android
+        b52 = nvram('0x4380', 'pa0b0=0x4094')
+        b53 = nvram('0x4380', 'pa0b0=0x2AFD')
+        alt = os.path.join(tmp, 'stock', 'alt')
+        os.makedirs(alt)
+        open(os.path.join(alt, 'brcmfmac4334-sdio.semco-b52.txt'), 'wb').write(b52)
+        open(os.path.join(alt, 'brcmfmac4334-sdio.semco-b53.txt'), 'wb').write(b53)
+        open(os.path.join(alt, 'brcmfmac4330-sdio.semco-b23.txt'), 'wb').write(other)
+        hs = nvram('0x4380', 'pa0b0=0x2AFD\nccode=ALL')
+        open(os.path.join(alt, 'brcmfmac4334-sdio.hs2734c.txt'), 'wb').write(hs)
+        d2 = os.path.join(tmp, 'state2')
+        os.makedirs(d2)
+        open(os.path.join(d2, 'scan-done'), 'w').write('size=0\n')
+        st = os.path.join(tmp, 'status')
+        env2 = dict(env, BOXWIFI_DIR=d2, BOXWIFI_STATUS=st, BOXWIFI_MAC='00:90:4C:C5:12:38')
+        cur = os.path.join(d2, 'current')
+        os.remove(fw)
+        open(wlog, 'w').close()
+        run(env2, 'boot')
+        check(not os.path.exists(fw) and not os.path.exists(cur), 'another maker\'s module starts with the image\'s own file')
+        env2['BOXWIFI_MAC'] = '38:AA:3C:C3:55:AF'
+        print(run(env2, 'boot').strip())
+        check(open(fw, 'rb').read() == hs and open(cur).read().strip() == 'alt:hs2734c',
+              'a Samsung Electro-Mechanics chip starts with the HS2734C module\'s file')
+        w = subprocess.Popen([sys.executable, TOOL, 'watch'], env=env2, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT)
+        reject = 'wlan0: CTRL-EVENT-ASSOC-REJECT bssid=00:00:00:00:00:00 status_code=16\n' * 3
+        wait_for(lambda: os.path.exists(st) and 'alt:hs2734c in use, 0 of 4 tried' in open(st).read(),
+                 'the status line names the file in use')
+        with open(wlog, 'a') as f:
+            f.write(reject)
+        wait_for(lambda: open(cur).read().strip() == 'alt:semco-b52' and open(fw, 'rb').read() == b52,
+                 'three rejects: Samsung\'s own file')
+        with open(wlog, 'a') as f:
+            f.write(reject)
+        wait_for(lambda: open(cur).read().strip() == 'alt:semco-b53' and open(fw, 'rb').read() == b53,
+                 'three rejects: the maker\'s other file')
+        # Android's own file turns up (the scan in the background): it goes first
+        open(os.path.join(d2, 'nvram-4334-1.txt'), 'wb').write(own)
+        wait_for(lambda: open(cur).read().strip() == 'nvram-4334-1.txt' and open(fw, 'rb').read() == own,
+                 'Android\'s file is tried as soon as it is found')
+        with open(wlog, 'a') as f:
+            f.write(reject)
+        wait_for(lambda: open(cur).read().strip() == 'alt:semco-b53', 'then the file it interrupted')
+        with open(wlog, 'a') as f:
+            f.write(reject)
+        wait_for(lambda: open(cur).read().strip() == 'stock' and not os.path.exists(fw), 'then the image\'s own')
+        with open(wlog, 'a') as f:
+            f.write(reject)
+        w.wait(timeout=10)
+        print(w.stdout.read().decode().strip())
+        check(open(cur).read().strip() == 'nvram-4334-1.txt' and 'none of 5' in open(st).read()
+              and not os.path.exists(os.path.join(d2, 'good')), 'all five failed: back to the first, and it says so')
     print('boxwifi tests passed')
 
 

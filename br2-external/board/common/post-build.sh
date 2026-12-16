@@ -81,6 +81,11 @@ if [ -f "$FWLIST" ]; then
 			FWCOMMIT="$src"
 			continue
 		fi
+		if [ "$id" = base ]; then	# another repository for the lines that follow
+			FWBASE="$src"
+			FWCOMMIT=""
+			continue
+		fi
 		[ -n "$FWCOMMIT" ] && [ -n "$dst" ] || { echo "post-build: bad line in $FWLIST: $id $src $dst" >&2; exit 1; }
 		f="$FWCACHE/$id"
 		if [ ! -s "$f" ] || [ "$(blob_id "$f")" != "$id" ]; then

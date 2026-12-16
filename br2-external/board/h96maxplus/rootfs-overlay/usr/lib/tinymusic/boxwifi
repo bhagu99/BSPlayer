@@ -4,20 +4,28 @@
 A Broadcom chip needs a settings file (NVRAM) that describes the radio parts
 around it on the module. The boxes use modules of many makers, and with the
 wrong file the chip still finds networks but cannot transmit: every join ends
-with "status_code=16". The right file is the one in the box's own Android.
+with "status_code=16". The right file is the one in the box's own Android;
+the image also carries the files of other makers' modules with the same chip
+(/lib/firmware/brcm/alt/brcmfmac<chip>-sdio.<module>.txt).
 
   boxwifi scan    look through the internal memory (eMMC) for Android's
                   settings files and device trees and keep copies
   boxwifi boot    use the chosen settings file (rcS, before the network starts)
-  boxwifi watch   scan if not done yet, then watch the joins: after three
-                  "status_code=16" in a row the next settings file is tried,
-                  until a join gets through; that file is then kept
+  boxwifi watch   start the scan if not done yet and watch the joins: after
+                  three "status_code=16" in a row the next settings file is
+                  tried, until a join gets through; that file is then kept
+
+The files are tried in this order: Android's, then the image's. Of the
+image's, the files for Samsung Electro-Mechanics chips (HS2734C modules and
+Samsung's own) come first when the chip's own address (from its OTP memory)
+is one of that maker's.
 
 Kept in /data/tinymusic/boxwifi:
   nvram-<chip>-<n>.txt   the candidates, in the order they were found
   android-<n>.dtb        Android's device trees (how the chip is wired)
   android-dt.txt         their Wi-Fi / Bluetooth parts, readable (for the report)
-  current                the candidate in use ("stock" = the image's own file)
+  current                the candidate in use ("stock" = the image's own file,
+                         "alt:<module>" = one of the image's other files)
   good                   written once a join got through with "current"
   scan-done              the scan finished
   log                    what was done
@@ -45,6 +53,10 @@ CHUNK = 8 << 20
 OVERLAP = 1 << 16
 BLOCK = 4096
 REJECTS = 3
+STATUS = os.environ.get('BOXWIFI_STATUS', '/run/tinymusic/boxwifi-status')
+# address prefixes of Samsung Electro-Mechanics, whose modules (SWB-B52/B53)
+# need other settings than the AmPak / Murata ones of the image's own file
+SEMCO = ('38:aa:3c',)
 
 # SDIO device id -> (name in the firmware file names, how its settings look)
 CHIPS = {
@@ -118,6 +130,14 @@ def chip_test(name):
         if cname == name:
             return test
     return None
+
+
+def status(text):
+    """One line for the player and the report: what is going on."""
+    try:
+        write(STATUS, text + '\n')
+    except OSError:
+        pass
 
 
 def wait_chip(seconds):
@@ -208,6 +228,9 @@ def cmd_scan(force=False):
         log('looking for Android\'s Wi-Fi settings in the first %d MB of %s' % (limit >> 20, dev))
         pos = 0
         while pos < limit:
+            if pos and pos % (1 << 30) == 0:
+                log('searched %d of %d MB in %d s (%d settings files so far)' % (
+                    pos >> 20, limit >> 20, time.monotonic() - t0, len(nv)))
             data = os.pread(fd, min(CHUNK + OVERLAP, size - pos), pos)
             if not data:
                 break
@@ -347,15 +370,49 @@ def dt_text(blob):
 
 # ---------------------------------------------------------------- use
 
+def alt_path(cname, name):
+    return os.path.join(STOCK, 'alt', 'brcmfmac%s-sdio.%s.txt' % (cname, name[4:]))
+
+
+def chip_mac():
+    """The Wi-Fi chip's address, lower case ('' if there is no interface yet)."""
+    if 'BOXWIFI_MAC' in os.environ:
+        return os.environ['BOXWIFI_MAC'].lower()
+    for i in wifi_ifaces():
+        return read('/sys/class/net/%s/address' % i).lower()
+    return ''
+
+
 def candidates(cname):
     """Names in the order they are tried: Android's files that differ from
-    the image's own, then the image's own ('stock')."""
+    the image's own, then the image's: its own ('stock') and those for other
+    makers' modules ('alt:<module>'), the latter first on such a module."""
     stock = b''
     try:
         with open(os.path.join(STOCK, 'brcmfmac%s-sdio.txt' % cname), 'rb') as f:
             stock = b'\n'.join(l.rstrip() for l in f.read().replace(b'\r', b'').split(b'\n')).strip(b'\n') + b'\n'
     except OSError:
         pass
+    alts = []
+    test = chip_test(cname)
+    try:
+        for f in sorted(os.listdir(os.path.join(STOCK, 'alt'))):
+            m = re.fullmatch(r'brcmfmac%s-sdio\.([\w-]+)\.txt' % re.escape(cname), f)
+            if not m:
+                continue
+            with open(os.path.join(STOCK, 'alt', f), 'rb') as h:
+                if test.search(h.read()):
+                    alts.append('alt:' + m.group(1))
+    except OSError:
+        pass
+    # HS2734C modules carry such a chip too; their Android file has the
+    # calibration of Samsung's SWB-B53
+    semco = [a for a in alts if a.startswith(('alt:hs2734c', 'alt:semco'))]
+    rest = [a for a in alts if a not in semco]
+    if chip_mac().startswith(SEMCO):
+        image = semco + ['stock'] + rest
+    else:
+        image = ['stock'] + semco + rest
     found = []
     try:
         names = os.listdir(DIR)
@@ -373,7 +430,7 @@ def candidates(cname):
                     out.append(f)
         except OSError:
             pass
-    return out + ['stock']
+    return out + image
 
 
 def install(cname, name):
@@ -383,7 +440,7 @@ def install(cname, name):
     want = b''
     if name != 'stock':
         try:
-            with open(os.path.join(DIR, name), 'rb') as f:
+            with open(alt_path(cname, name) if name.startswith('alt:') else os.path.join(DIR, name), 'rb') as f:
                 want = f.read()
         except OSError:
             return False
@@ -454,10 +511,21 @@ def use(cname, name, wait_network):
 
 def cmd_boot():
     cname = chip()          # the SDIO bus is probed long before rcS gets here
-    cur = read(os.path.join(DIR, 'current'))
-    if not cname or not cur or cur == 'stock':
+    if not cname:
         return
-    if cur not in candidates(cname):
+    cur = read(os.path.join(DIR, 'current'))
+    if not cur:
+        # nothing chosen yet: the first of the list, which is not the image's
+        # own file on a module of another maker
+        end = time.monotonic() + 5
+        while not TEST and not wifi_ifaces() and time.monotonic() < end:
+            time.sleep(0.2)
+        cur = candidates(cname)[0]
+        if cur == 'stock':
+            return
+        log('the chip\'s address %s is a Samsung Electro-Mechanics one' % chip_mac()
+            if cur.startswith('alt:') else 'first choice: %s' % cur)
+    elif cur == 'stock' or cur not in candidates(cname):
         return
     if use(cname, cur, False):
         log('using %s for the BCM%s' % (cur, cname))
@@ -495,16 +563,23 @@ def wpa_events(offsets):
     return rejects, joined
 
 
+def scan_running(proc):
+    return proc is not None and proc.poll() is None
+
+
 def cmd_watch():
     cname = wait_chip(20)
     if not cname:
         return
-    cmd_scan()
-    cands = candidates(cname)
-    if len(cands) < 2:
-        log('Android has no other settings file for the BCM%s: the image\'s own is used' % cname)
-        return
+    proc = None
+    if not os.path.exists(os.path.join(DIR, 'scan-done')):
+        if TEST:
+            cmd_scan()
+        elif emmc():        # in the background: it takes minutes
+            proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), 'scan'],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     good = os.path.join(DIR, 'good')
+    cands = candidates(cname)
     cur = read(os.path.join(DIR, 'current'))
     switched = cur not in cands
     if switched:
@@ -516,34 +591,58 @@ def cmd_watch():
             pass
         use(cname, cur, True)
     if read(good) == cur:
+        status('Wi-Fi settings: %s (a join got through with it)' % cur)
         return
     offsets = {}
     _r, joined = wpa_events(offsets)    # rejects only count from now on
     if joined and not switched:
         write(good, cur + '\n')
         log('a join got through with %s: it is kept' % cur)
+        status('Wi-Fi settings: %s (a join got through with it)' % cur)
         return
-    tried = 1
+    tried = set()
     rejects = 0
+    idle = False        # every file failed; waiting for the scan to find more
     while True:
+        status('Wi-Fi settings: %s in use, %d of %d tried%s' % (
+            cur, len(tried), len(cands), ', still searching the internal memory' if scan_running(proc) else ''))
         time.sleep(float(os.environ.get('BOXWIFI_POLL', '4')))
         r, joined = wpa_events(offsets)
         if joined:
             write(good, cur + '\n')
             log('a join got through with %s: it is kept' % cur)
+            status('Wi-Fi settings: %s (a join got through with it)' % cur)
             return
         rejects += r
-        if rejects < REJECTS:
+        if rejects >= REJECTS:
+            tried.add(cur)
+        cands = candidates(cname)       # the scan may have added Android's
+        untried = [c for c in cands if c not in tried and c != cur]
+        nxt = None
+        if cur in tried:
+            if untried:
+                nxt = untried[0]
+                log('the router did not hear the chip: trying %s' % nxt)
+            else:
+                if not idle:
+                    idle = True
+                    log('no settings file let a join through (%s)' % ', '.join(cands))
+                    if cur != cands[0]:
+                        cur = cands[0]
+                        use(cname, cur, True)
+                if not scan_running(proc):
+                    status('Wi-Fi settings: none of %d let a join through' % len(cands))
+                    return
+        elif not cur.startswith('nvram-'):
+            found = [c for c in untried if c.startswith('nvram-')]
+            if found:               # the box's own file beats the image's
+                nxt = found[0]
+                log('Android\'s settings file was found: trying %s' % nxt)
+        if nxt is None:
             continue
-        if tried >= len(cands):
-            cur = cands[0]
-            use(cname, cur, True)
-            log('no settings file let a join through; back to %s' % cur)
-            return
-        cur = cands[(cands.index(cur) + 1) % len(cands)]
-        tried += 1
+        idle = False
+        cur = nxt
         rejects = 0
-        log('the router did not hear the chip: trying %s' % cur)
         use(cname, cur, True)
         time.sleep(0 if TEST else 6)
         offsets = {}

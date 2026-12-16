@@ -504,8 +504,19 @@ void net_fail_reason(char *out, size_t n)
     } else if (st) {
         const char *c = strstr(st, "status_code=");
         int code = c ? atoi(c + 12) : 0;
-        if (code == 16) /* the chip's own time-out: it never got through */
+        if (code == 16) { /* the chip's own time-out: it never got through */
             str_copy(out, n, "the Wi-Fi chip got no answer from the router");
+            /* TV box: boxwifi is working through the chip's settings files */
+            char st[160] = "";
+            FILE *b = fopen("/run/tinymusic/boxwifi-status", "r");
+            if (b) {
+                if (!fgets(st, sizeof st, b))
+                    st[0] = 0;
+                fclose(b);
+            }
+            if (strstr(st, " in use"))
+                str_copy(out, n, "no answer from the router; trying other chip settings, join again in a minute");
+        }
         else
             snprintf(out, n, "the router refused the connection (code %d)", code);
     } else if (strstr(buf, "CTRL-EVENT-AUTH-REJECT") || strstr(buf, "timed out")) {

@@ -69,3 +69,31 @@ SSV6051P / SSV6256P (`3030:3030`), Espressif ESP8089 (`6666:1111`), Realtek RTL8
   nothing (`command 0xfc18 tx timeout`, `BCM: Reset failed (-110)`). The enable and wake lines
   are Armbian's for AP6334 boxes and may differ on this board; the report of 1.14.2 has
   Android's device tree nodes and `/sys/kernel/debug/gpio` to settle it.
+- 1.14.2 on the same box: the report was saved 3 min 21 s after the start, with the eMMC scan
+  still running (it started at 7 s), so only the image's own file had been in use. The eMMC
+  showed four partitions in every report (BSPlayer's layout), so Android's boot area is
+  overwritten; its vendor partition further in may still hold the NVRAM file.
+  What the files themselves show: Armbian's `brcmfmac4334-sdio.rockchip,rk3318-box.txt` has
+  the 2.4 GHz power amplifier values of Samsung's `nvram_net.txt_murata` (`pa0b0=0x15a3`,
+  `pa0b1=0xfd30`, `pa0b2=0xff17`, `tssifloor2g=24`), while Samsung's files for its own
+  Electro-Mechanics modules have others (SWB-B52: `pa0b0=0x4094`, SWB-B53: `pa0b0=0x2AFD`,
+  `tssifloor2g=12`). Since 1.14.3:
+  - both Samsung files are in the image (`/lib/firmware/brcm/alt/brcmfmac4334-sdio.semco-b52.txt`
+    and `.semco-b53.txt`, fetched by `wifi-firmware.list`); `boxwifi` lists them as
+    `alt:semco-b52` / `alt:semco-b53`, before `stock` when the chip's MAC starts with
+    38:aa:3c, and `boxwifi boot` picks the first of the list when nothing was chosen yet.
+  - the scan is a background process; Android's file, once found, is tried next.
+  - kernel patch `0002`: the firmware's JOIN, AUTH, ASSOC, TXFAIL and PRUNE events are logged
+    as `brcmfmac: join step: event N status S ...` (status 2 timeout, 5 no acknowledgement).
+  Whether a Samsung file lets the box join is not confirmed.
+- Bluetooth, 1.14.2: same silence, with both control lines (GPIO1_C5, GPIO1_C7) high.
+  1.14.3 takes `dmas` off UART0 and adds `/proc/tty/driver/serial` (tx/rx byte counts, CTS),
+  the UART interrupts and the claimed pins to the report. Android's device tree is the missing
+  piece for the pins; the scan copies it if a copy survived on the eMMC.
+- The user's board (photos, 2026-12-16): marked `RK3328_8D4_V1.1 20180703`, Wi-Fi module
+  `HS2734C`, eMMC Toshiba THGBM5G8A4JBAIR, 4 x Micron D9PQL RAM, a 4-pad header next to the card
+  slot. Volumio's `platform-rkbox` keeps `alt-nvram/sp2734c.txt` ("original nvram found in
+  Android sources for HS2734C"): it equals Samsung's `nvram_net.txt_semcosh` except `ccode=ALL`
+  and `regrev=1`. 1.14.3 installs it as `alt/brcmfmac4334-sdio.hs2734c.txt`, tried first
+  (`alt:hs2734c`). Volumio's device tree for the H96 Max has no Bluetooth node, so the
+  Bluetooth pins are still unknown; photos of the top side do not show the traces.

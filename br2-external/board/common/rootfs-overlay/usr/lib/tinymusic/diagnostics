@@ -189,12 +189,31 @@ hexdump_() { # FILE: hex bytes, 16 per line
 	for n in /sys/class/net/*; do
 		echo "network interface ${n##*/}: $(basename "$(readlink "$n/device/driver" 2>/dev/null)" 2>/dev/null)"
 	done
+	# Was anything sent to the Bluetooth chip, did it answer (tx/rx byte
+	# counts), and does it hold its "ready" line (CTS)? Which pins the serial
+	# port and the chip's control lines really are on.
+	show /proc/tty/driver/serial
+	echo; echo "### /proc/interrupts (serial, Wi-Fi, Bluetooth)"
+	grep -i -E 'CPU0|serial|ttyS|uart|mmc|brcm|bt|wake' /proc/interrupts
+	for f in /sys/kernel/debug/pinctrl/*/pinmux-pins; do
+		[ -f "$f" ] && { echo; echo "### $f (pins in use)"; grep -v -E 'UNCLAIMED|^Pinmux|^Format' "$f"; }
+	done
+	for c in /sys/kernel/debug/clk/sclk_uart0 /sys/kernel/debug/clk/pclk_uart0; do
+		[ -d "$c" ] && echo "clock ${c##*/}: $(cat "$c/clk_rate") Hz, users $(cat "$c/clk_enable_count")"
+	done
+	# the firmware's own account of each join (kernel patch): event 1 JOIN,
+	# 3 AUTH, 7 ASSOC, 20 TXFAIL, 23 PRUNE; status 0 ok, 1 failed, 2 timeout,
+	# 3 no network, 5 no acknowledgement
+	echo; echo "### join steps reported by the Wi-Fi chip's firmware"
+	dmesg | grep 'join step' | tail -n 80
 
 	# TV box: the settings files and wiring found in the box's Android (boxwifi)
 	if [ -d /data/tinymusic/boxwifi ]; then
 		echo; echo "### /data/tinymusic/boxwifi"
 		ls -la /data/tinymusic/boxwifi
 		echo "current: $(cat /data/tinymusic/boxwifi/current 2>/dev/null)  good: $(cat /data/tinymusic/boxwifi/good 2>/dev/null)"
+		echo "status: $(cat /run/tinymusic/boxwifi-status 2>/dev/null)"
+		ls -la /lib/firmware/brcm/alt 2>/dev/null
 		echo "firmware path: $(cat /sys/module/firmware_class/parameters/path 2>/dev/null)"
 		ls -la /run/firmware/brcm 2>/dev/null
 		show /data/tinymusic/boxwifi/log /tmp/log/boxwifi.log /data/tinymusic/boxwifi/android-dt.txt

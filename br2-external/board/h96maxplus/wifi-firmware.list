@@ -29,3 +29,19 @@ d6dcfe86b2cb23adc554d66686aea85826d3d59f brcm/BCM4334B0.hcd                     
 8d7b0db379abb1936b6062083da9ee2ae9449df6 rtw88/rtw8703b_fw.bin                           rtw88/rtw8703b_fw.bin
 # Realtek RTL8723BS (staging driver)
 8d534053823e47ba4e49c8600463af47fbec7306 rtlwifi/rtl8723bs_nic.bin                       rtlwifi/rtl8723bs_nic.bin
+# Broadcom BCM4334 on a Samsung Electro-Mechanics module (SWB-B52, SWB-B53: the
+# boxes with a chip address 38:aa:3c:...). The file above carries the transmit
+# calibration of a Murata module (it is Samsung's nvram_net.txt_murata with a
+# few lines changed); these are Samsung's files for its own modules, from the
+# phones that use the same chip. boxwifi tries them first on such a module.
+# "base" names another repository for the lines after it.
+base https://raw.githubusercontent.com/TheMuppets/proprietary_vendor_samsung
+commit 332fcf062d447c4cee54ccd240553f310d793f1c
+9cb846763047ba8306d45ff44a38a66648e7ae61 smdk4412-common/proprietary/etc/wifi/nvram_net.txt          brcm/alt/brcmfmac4334-sdio.semco-b52.txt
+ba9e4a50d04599c561af2a36ad84d33314a211c9 smdk4412-common/proprietary/etc/wifi/nvram_net.txt_semcosh  brcm/alt/brcmfmac4334-sdio.semco-b53.txt
+# The HS2734C module (board RK3328_8D4_V1.1 and others): the settings file of
+# its Android, as Volumio keeps it for these boxes. Its values are those of
+# Samsung's SWB-B53 file above (only the country code differs).
+base https://raw.githubusercontent.com/volumio/platform-rkbox
+commit 69057c61e012b9f7171cbc4b548a28d21f05037e
+3c7af7f22e47277da65eac6d5c7c4f4db5e086dd alt-nvram/sp2734c.txt  brcm/alt/brcmfmac4334-sdio.hs2734c.txt
