@@ -45,6 +45,8 @@ TEST = 'BOXTOOL_DST' in os.environ          # image files instead of devices
 PART_LIMIT = int(os.environ.get('BOXTOOL_PART_MB', '2000')) << 20
 SECTOR = 512
 CHUNK = 4 << 20
+WIFI_TEST = os.environ.get('BOXTOOL_WIFI_TEST')      # tests: run the Wi-Fi settings step too
+WIFI_WAIT = int(os.environ.get('BOXTOOL_WIFI_WAIT', '900'))
 DIRNAME = 'BSPlayer-backup'
 BLKRRPART = 0x125F
 
@@ -360,17 +362,25 @@ def reread(f):
             time.sleep(0.5)
 
 
-def copy_range(src, out, start, count, what):
-    """Copies sectors [start, start+count) from the card to the same place."""
+def copy_range(src, out, start, count, what, show=None):
+    """Copies sectors [start, start+count) from the card to the same place.
+    show: a status text with one %d for the percentage done."""
     src.seek(start * SECTOR)
     out.seek(start * SECTOR)
     left = count * SECTOR
+    shown = -1
     while left:
+        pct = 100 - left * 100 // (count * SECTOR)
+        if show and pct // 5 != shown:
+            shown = pct // 5
+            status('run', show % pct)
         data = src.read(min(CHUNK, left))
         if not data:
             raise Fail('Reading the card failed (%s)' % what)
         out.write(data)
         left -= len(data)
+    if show:
+        status('run', show % 100)
 
 
 def cmd_install():
@@ -437,9 +447,8 @@ def cmd_install():
                 copy_range(src, out, UBOOT, FIRST_PART - UBOOT, 'U-Boot')
                 out.seek(s1 * SECTOR)
                 out.write(boot)
-                status('run', 'Installing BSPlayer to the internal memory: system. '
-                              'Do not unplug or switch off.')
-                copy_range(src, out, s2, n2, 'system')
+                copy_range(src, out, s2, n2, 'system',
+                           'Installing BSPlayer to the internal memory: system, %d%%. Do not unplug or switch off.')
                 # settings partition: empty (made on the first start if the
                 # copy below does not happen); the space after it too, so that
                 # no old file system shows up in the new MUSIC partition
@@ -470,13 +479,36 @@ def keep_wifi_settings():
     """Android is about to be overwritten: its Wi-Fi settings files are
     copied first (see boxwifi), unless that was done already."""
     tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'boxwifi')
-    if TEST or not os.path.exists(tool) or os.path.exists('/data/tinymusic/boxwifi/scan-done'):
+    state = os.environ.get('BOXWIFI_DIR', '/data/tinymusic/boxwifi')
+    if WIFI_TEST is None and TEST:
         return
-    status('run', 'Installing BSPlayer to the internal memory: keeping the box\'s Wi-Fi settings (2-3 minutes).')
+    if not os.path.exists(tool) or os.path.exists(os.path.join(state, 'scan-done')):
+        return
+    # Wi-Fi already joined a network with a settings file: Android's are not needed
+    if os.path.exists(os.path.join(state, 'good')):
+        print('Wi-Fi works with its settings file: the internal memory is not searched for Android\'s')
+        return
+    # the search reads the first 8 GB, at a few MB a second on these boxes
+    progress = os.environ.get('BOXWIFI_PROGRESS', '/run/tinymusic/boxwifi-scan')
     try:
-        subprocess.call([tool, 'scan'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900)
-    except (OSError, subprocess.SubprocessError):
-        pass
+        proc = subprocess.Popen([tool, 'scan'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return
+    t0 = time.monotonic()
+    while proc.poll() is None:
+        if time.monotonic() - t0 > WIFI_WAIT:
+            proc.kill()
+            print('the search for Android\'s Wi-Fi settings was not finished after %d s: going on without' % WIFI_WAIT)
+            break
+        done = '0%'
+        try:
+            pos, limit = (int(x) for x in open(progress).read().split())
+            done = '%d%% (%d of %d MB)' % (pos * 100 // max(limit, 1), pos >> 20, limit >> 20)
+        except (OSError, ValueError):
+            pass
+        status('run', 'Install: saving the box\'s Wi-Fi settings first, %s. At most %d minutes, then the install goes on.'
+                      % (done, WIFI_WAIT // 60))
+        time.sleep(0.2 if TEST else 2)
 
 
 def copy_settings(part):

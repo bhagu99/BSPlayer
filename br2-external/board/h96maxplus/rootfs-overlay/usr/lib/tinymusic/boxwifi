@@ -33,6 +33,7 @@ Kept in /data/tinymusic/boxwifi:
 The file in use is copied to /run/firmware/brcm/, which is put in front of
 /lib/firmware with the kernel's firmware_class.path.
 """
+import fcntl
 import hashlib
 import os
 import re
@@ -49,6 +50,8 @@ WPA_LOGS = os.environ.get('BOXWIFI_WPA_LOGS', '/tmp/log')
 NETRUN = '/run/tinymusic/net'
 SCAN_LIMIT = int(os.environ.get('BOXWIFI_SCAN_MB', '8192')) << 20
 DTB_LIMIT = 512 << 20
+# how far the scan is ("bytes done, bytes to do"), for the install tool
+PROGRESS = os.environ.get('BOXWIFI_PROGRESS', '/run/tinymusic/boxwifi-scan')
 CHUNK = 8 << 20
 OVERLAP = 1 << 16
 BLOCK = 4096
@@ -215,6 +218,18 @@ def cmd_scan(force=False):
     except OSError as e:
         log('no scan: %s: %s' % (dev, e.strerror))
         return False
+    # one scan at a time: a second one (the install tool's) waits for the
+    # first and then finds its result, instead of halving its speed
+    lock = None
+    try:
+        os.makedirs(DIR, exist_ok=True)
+        lock = open(os.path.join(DIR, 'scan.lock'), 'w')
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except OSError:
+        pass
+    if os.path.exists(done) and not force:
+        os.close(fd)
+        return True
     try:
         os.nice(10)
     except OSError:
@@ -231,6 +246,12 @@ def cmd_scan(force=False):
             if pos and pos % (1 << 30) == 0:
                 log('searched %d of %d MB in %d s (%d settings files so far)' % (
                     pos >> 20, limit >> 20, time.monotonic() - t0, len(nv)))
+            try:
+                with open(PROGRESS + '.tmp', 'w') as f:
+                    f.write('%d %d\n' % (pos, limit))
+                os.replace(PROGRESS + '.tmp', PROGRESS)
+            except OSError:
+                pass
             data = os.pread(fd, min(CHUNK + OVERLAP, size - pos), pos)
             if not data:
                 break
@@ -574,7 +595,12 @@ def cmd_watch():
     if not cname:
         return
     proc = None
-    if not os.path.exists(os.path.join(DIR, 'scan-done')):
+    # Android's files are only wanted while no file has let a join through:
+    # the search reads the internal memory for a long time (about 40 minutes
+    # for 8 GB on the HS2734C box) and that slows everything else down
+    known = read(os.path.join(DIR, 'good'))
+    settled = bool(known) and known == read(os.path.join(DIR, 'current'))
+    if not settled and not os.path.exists(os.path.join(DIR, 'scan-done')):
         if TEST:
             cmd_scan()
         elif emmc():        # in the background: it takes minutes

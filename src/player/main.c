@@ -5359,12 +5359,9 @@ int main(int argc, char **argv)
     while (G.running) {
         int timeout = periodic();
         if (G.vp.active) { /* show the next picture when the sound reaches it */
-            double wait = -1;
-            if (video_take(NULL, &wait))
+            if (video_take(NULL, NULL))
                 G.dirty |= DIRTY_VIDEO;
             audio_get_status(&G.as);
-            if (wait >= 0 && G.as.state == AS_PLAYING)
-                timeout = MIN(timeout, CLAMP((int)(wait * 1000), 2, 250));
         } else if (G.aa_full && video_take(NULL, NULL)) { /* live: the newest picture */
             G.dirty |= DIRTY_VIDEO;
         }
@@ -5392,6 +5389,13 @@ int main(int argc, char **argv)
             else
                 ui_render(G.dirty & DIRTY_FULL);
             G.dirty = 0;
+        }
+        if (G.vp.active && G.as.state == AS_PLAYING) {
+            /* asked after drawing: showing a picture waits for the display's
+             * refresh, and that time is gone from the wait for the next one */
+            double wait = video_next_wait();
+            if (wait >= 0)
+                timeout = MIN(timeout, CLAMP((int)(wait * 1000), 0, 250));
         }
         if (cursor_dirty && gfx_ready() && !G.dc_full) {
             gfx_set_cursor(G.mouse_x, G.mouse_y, G.cursor_vis);

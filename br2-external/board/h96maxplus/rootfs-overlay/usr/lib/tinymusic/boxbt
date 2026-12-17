@@ -12,7 +12,14 @@ device tree leaves those pins alone and this tool drives them:
                process runs, so it stays in the background.
 
 Only pins that the makers' device trees give for Bluetooth on these boards
-are driven: GPIO1_C5, GPIO1_C7 and (last, alone) GPIO1_D2.
+are driven: GPIO1_C5, GPIO1_C7 and GPIO1_D2.
+
+What a box with the HS2734C module (board RK3328_8D4_V1.1) showed with
+1.14.4, twice: no answer with any setting of C5 and C7 alone, nor with
+"C5=0 C7=0 D2=1"; the chip answered at once when C5 and C7 were then set
+to 1 (a pin that is let go keeps its level, so D2 was most likely still
+high). So all three high is tried first, and the old order, which ends
+with that same sequence, stays as it was behind it.
 
 Kept in /data/tinymusic/boxbt:
   pins   the setting that worked, e.g. "C5=1 C7=1"
@@ -37,12 +44,16 @@ PINS = {'C5': 21, 'C7': 23, 'D2': 26}
 
 # what is tried, in this order (pins not named are left as inputs)
 SETTINGS = [
+    'C5=1 C7=1 D2=1',   # the state in which the HS2734C answered (see above)
     'C5=1 C7=1',        # enable + wake, as Armbian has it for these boxes
     'C5=1 C7=0',
     'C5=0 C7=1',        # the two swapped
     'C5=0 C7=0',        # an enable line that is active low
     'C5=0 C7=0 D2=1',
 ]
+# after the list, with D2 left as the last setting drove it: the sequence
+# that worked on the HS2734C box
+LAST = 'C5=1 C7=1'
 
 GPIO_GET_CHIPINFO = 0x8044b401
 GPIO_V2_GET_LINE = 0xc250b407
@@ -213,7 +224,7 @@ def try_setting(box, setting):
     for name in PINS:
         if name in want or name in box.fds:
             box.drive(name, 0 if name in want else None)
-    box.sleep(0.3)
+    box.sleep(1.0)
     for name, val in want.items():
         box.drive(name, val)
     box.sleep(0.5)
@@ -230,16 +241,26 @@ def try_setting(box, setting):
 def search(box):
     saved = read(os.path.join(DIR, 'pins'))
     order = ([saved] if saved in SETTINGS else []) + [s for s in SETTINGS if s != saved]
+    d2_high = False     # D2 was driven high earlier in this search (it keeps that level when let go)
     for setting in order:
         if try_setting(box, setting):
+            if d2_high and 'D2' not in setting:
+                log('the chip answered with %s after D2 had been driven high earlier in this search; '
+                    'nothing kept, the search runs again at the next start' % setting)
+                return setting
             if setting != saved:
                 os.makedirs(DIR, exist_ok=True)
                 with open(os.path.join(DIR, 'pins'), 'w') as f:
                     f.write(setting + '\n')
                 log('kept: %s' % setting)
             return setting
-    # nothing worked: back to the first setting, which is what 1.14.x had
-    try_setting(box, SETTINGS[0])
+        d2_high = d2_high or 'D2=1' in setting
+    # the sequence that worked with 1.14.4: C5 and C7 high after D2 was driven
+    # (not kept: on its own, without what came before, it is the second setting)
+    if try_setting(box, LAST):
+        log('the chip answered with %s after D2 had been driven high earlier in this search; '
+            'nothing kept, the search runs again at the next start' % LAST)
+        return LAST
     log('the Bluetooth chip answered with none of %d pin settings' % len(SETTINGS))
     return None
 

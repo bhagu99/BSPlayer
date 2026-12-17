@@ -113,3 +113,14 @@ SSV6051P / SSV6256P (`3030:3030`), Espressif ESP8089 (`6666:1111`), Realtek RTL8
   `/data/tinymusic/boxbt` (`pins`, `log`). Note GPIO1_C5..D2 are also the I2S2 pins, where a
   module's Bluetooth audio (PCM) lines usually go. If no setting works and CTS stays low, the
   next test is the port without flow control.
+- Bluetooth, 1.14.4 report (board RK3328_8D4_V1.1, HS2734C), same on two starts: all five
+  settings "no answer" (tx +4 each, rx 0, no CTS); then at the fallback step `C5=1 C7=1`, which
+  followed `C5=0 C7=0 D2=1`, CTS came up within 0.5 s, 7 bytes came in (the answer to the reset
+  that had been waiting in the FIFO), `BCM: chip id 68`, `BCM4334B0`, patch `BCM4334B0.hcd`
+  loaded, adapter 43:34:B0:00:1F:AC (the chip's default address) powered in BlueZ. The tool
+  logged "none of 5" because it ignored the fallback's result. D2's line fd had been closed, and
+  a released line keeps its direction and level, so the working state was most likely C5, C7 and
+  D2 all high; not proven (D2 was not in /sys/kernel/debug/gpio, which lists requested lines
+  only). 1.14.5: `C5=1 C7=1 D2=1` first, old list unchanged behind it, an answer without D2 in
+  the setting after D2 was driven is used but not kept. Each failed attempt costs about 34 s
+  (unbind/bind of `hci_uart_bcm` plus the reset time-out).

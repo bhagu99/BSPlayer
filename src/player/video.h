@@ -38,6 +38,9 @@ typedef struct {
     int direct;     /* the decoder's pictures go to the video layer without a copy */
     int failed;     /* no decoder for this picture format */
     long shown, dropped;
+    /* dropped, by cause: the decoder was late, its data came late (network,
+     * drive), two pictures were due at once at the display */
+    long late, starved, skipped;
 } vinfo_t;
 
 int video_init(void);
@@ -66,6 +69,8 @@ double video_clock(void);
 /* Shows the next due picture: returns 1 and fills *out when there is a new one.
  * *wait = seconds until the next picture is due (-1: none queued). */
 int video_take(vframe_t *out, double *wait);
+double video_next_wait(void);     /* seconds until the next picture is due now (-1: none queued) */
+void video_note_show(double ms);  /* how long putting a picture on the display took */
 int video_current(vframe_t *out); /* the picture on screen now */
 /* Pictures for the video layer (YUV in display buffers) instead of pixels. */
 void video_set_planes(int on);

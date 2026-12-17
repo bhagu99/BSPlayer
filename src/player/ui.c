@@ -1194,7 +1194,7 @@ static void draw_stats(surface_t *s)
     if (!G.set.stats)
         return;
     stats_sample();
-    char l[12][200];
+    char l[14][200];
     int n = 0, nlog = 0; /* the last nlog lines of l are log lines */
     int verdict = -1;    /* line with the answer "is the hardware decoder in use", and its colour */
     uint32_t vcol = 0;
@@ -1224,6 +1224,9 @@ static void draw_stats(surface_t *s)
                                       : "copied to the display's video layer");
         snprintf(l[n++], sizeof l[0], "%.1f pictures/s shown (file: %.1f) \xC2\xB7 %ld shown, %ld dropped", ST.fps, vi.fps,
                  vi.shown, vi.dropped);
+        if (vi.dropped > 0)
+            snprintf(l[n++], sizeof l[0], "Dropped: %ld decoder late \xC2\xB7 %ld data came late \xC2\xB7 %ld at the display",
+                     vi.late, vi.starved, vi.skipped);
         /* the plain answer: pictures on the screen while the hardware decoder
          * is the one in use = it works (a refused video is back on the
          * software decoder before its first picture) */
@@ -3505,8 +3508,10 @@ static int render_video_planes(surface_t *s, const vframe_t *f, int dirty)
         }
     }
     int dx = (W - f->w) / 2, dy = (H - f->h) / 2;
+    int64_t t0 = now_ms();
     if (gfx_vlayer_show(f->vb, f->sx, f->sy, f->sw, f->sh, dx, dy, f->w, f->h, f->bt709, osd) < 0)
         return -1;
+    video_note_show((double)(now_ms() - t0));
     video_scanout(f->slot);
     if (redraw)
         gfx_present(0, 0, W, H); /* to the overlay plane */

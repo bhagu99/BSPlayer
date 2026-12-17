@@ -3,6 +3,60 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.14.5 - 2026-12-17
+
+**H96 Max+ / RK3328 TV box, from a 1.14.4 report: the Bluetooth chip answers,
+but only at the end of a three minute search; videos are decoded in hardware,
+and the player now says where a dropped picture was lost.**
+
+- TV box Bluetooth. The report shows the chip (BCM4334B0) answering, loading
+  its firmware and coming up as an adapter, on two starts, each time only at
+  the last step of the pin search, about three minutes after power-on. It
+  answered to none of the settings of GPIO1_C5 and GPIO1_C7 alone, nor to
+  "C5=0 C7=0 D2=1", and at once when C5 and C7 were then set high. A pin that
+  is let go keeps its level, so GPIO1_D2 was most likely still high: the
+  three pins high is the likely working setting, not a proven one.
+  - `boxbt` tries the three pins high first and keeps it if the chip answers,
+    so Bluetooth should be there within the first minute. The old order
+    follows it unchanged, so the sequence that worked stays as the fallback.
+  - 1.14.4 logged "answered with none of 5 pin settings" although the chip
+    had answered at that last step. The log now says what happened, and an
+    answer that may depend on an earlier step is used but not kept.
+- TV box video. The report confirms hardware decoding on the box: five
+  YouTube videos (720p and 1080p H.264) on the hardware decoder, pictures on
+  the display's video layer without a copy, no fallback. Pictures were still
+  dropped; the report could not show where, because it had no counts.
+  - Dropped pictures are now counted by cause: the decoder was late, the
+    data came late (network, drive), or two pictures were due at once at the
+    display. The statistics panel shows the three numbers, and the log gets a
+    line every 10 s while pictures are lost and one at the end of each video,
+    with the file's picture rate and how long decoding and the display update
+    take. These lines are in the report.
+  - After showing a picture the player now asks again how long to wait for
+    the next one. Before, the wait was worked out first, and the time the
+    display update took (up to one refresh) was not taken off it. Whether
+    this was the cause of the drops is not known; the counts will show.
+  - In the 1.14.4 report the videos played while "install to the internal
+    memory" was writing (started twice). That alone can cost pictures, so
+    judge playback when no install is running.
+- TV box, "Install to the internal memory" looked stuck at "keeping the box's
+  Wi-Fi settings (2-3 minutes)". From the report: before it writes anything,
+  the install searches the first 8 GB of the internal memory for Android's
+  Wi-Fi settings files. On this box that search covered 2 GB in about 9-10
+  minutes, so the whole of it would take about 40 minutes; the install gave
+  it 15 minutes and then went on. A second copy of the same search, started
+  at boot, was running at the same time.
+  - When Wi-Fi has already joined a network with one of the image's settings
+    files, the install no longer searches at all: Android's files are not
+    needed then. That is the case on this box.
+  - Otherwise the message shows how far the search is (percent and MB) and
+    that the install goes on after at most 15 minutes. Only one search runs
+    at a time; the install waits for the one started at boot.
+  - The system copy shows its percentage.
+  - The same search is no longer started at every boot from the card once
+    Wi-Fi works. In the report it was reading the internal memory in the
+    background the whole time the videos played.
+
 ## 1.14.4 - 2026-12-17
 
 **H96 Max+ / RK3328 TV box: videos are decoded by the processor's hardware

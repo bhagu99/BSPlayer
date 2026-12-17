@@ -25,6 +25,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,6 +113,13 @@ static struct {
     int hw, failed;
     int direct; /* the newest picture came from the decoder without a copy */
     long nshown, ndropped;
+    /* where pictures were lost, and how long the two steps take (ms) */
+    long nlate, nstarve, nskip; /* decoder late / data came late / two due at the display */
+    double dec_sum, dec_max, show_sum, show_max;
+    long dec_n, show_n;
+    int64_t rep_at;
+    long rep_dropped;
+    int rep_first;
 } V = {
     .lk = PTHREAD_MUTEX_INITIALIZER,
     .cv = PTHREAD_COND_INITIALIZER,
@@ -122,6 +130,29 @@ static struct {
     .scr_h = 720,
     .tb = { 1, 1000 },
 };
+
+static int64_t now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+/* locked: one line with the counts and the times since the last one */
+static void stats_line(char *buf, size_t n, const char *head)
+{
+    snprintf(buf, n,
+             "video: %s%ld shown, %ld dropped (decoder late %ld, data late %ld, display %ld), file %.1f/s, "
+             "decode %.1f ms max %.0f, display %.1f ms max %.0f",
+             head, V.nshown, V.ndropped, V.nlate, V.nstarve, V.nskip, V.fps,
+             V.dec_n ? V.dec_sum / (double)V.dec_n : 0.0, V.dec_max,
+             V.show_n ? V.show_sum / (double)V.show_n : 0.0, V.show_max);
+    V.dec_sum = V.dec_max = V.show_sum = V.show_max = 0;
+    V.dec_n = V.show_n = 0;
+    V.rep_at = now_ms();
+    V.rep_dropped = V.ndropped;
+    V.rep_first = 0;
+}
 
 static void notify(void) /* locked or not */
 {
@@ -164,7 +195,10 @@ static void ready_clear(void) /* locked: drops pictures waiting to be shown */
 static void begin(const AVCodecParameters *par, int tb_num, int tb_den, double t0, double fps, int rotation,
                   uint32_t gen, double drop_before, int want_hw, int live)
 {
+    char line[240] = "";
     pthread_mutex_lock(&V.lk);
+    if (V.active && !V.live && V.nshown > 0)
+        stats_line(line, sizeof line, "ended: ");
     queue_clear();
     ready_clear();
     avcodec_parameters_free(&V.par);
@@ -186,8 +220,16 @@ static void begin(const AVCodecParameters *par, int tb_num, int tb_den, double t
     V.hw = V.failed = V.direct = 0;
     V.codec[0] = 0;
     V.nshown = V.ndropped = 0;
+    V.nlate = V.nstarve = V.nskip = 0;
+    V.dec_sum = V.dec_max = V.show_sum = V.show_max = 0;
+    V.dec_n = V.show_n = 0;
+    V.rep_at = now_ms();
+    V.rep_dropped = 0;
+    V.rep_first = 1;
     pthread_cond_broadcast(&V.cv);
     pthread_mutex_unlock(&V.lk);
+    if (line[0])
+        LOG("%s", line);
 }
 
 void video_begin(const AVCodecParameters *par, int tb_num, int tb_den, double t0, double fps, int rotation,
@@ -198,7 +240,10 @@ void video_begin(const AVCodecParameters *par, int tb_num, int tb_den, double t0
 
 void video_close(void)
 {
+    char line[240] = "";
     pthread_mutex_lock(&V.lk);
+    if (V.active && !V.live && V.nshown > 0)
+        stats_line(line, sizeof line, "ended: ");
     if (V.active || V.par) {
         V.active = 0;
         queue_clear();
@@ -211,6 +256,8 @@ void video_close(void)
         pthread_cond_broadcast(&V.cv);
     }
     pthread_mutex_unlock(&V.lk);
+    if (line[0])
+        LOG("%s", line);
 }
 
 void video_flush(uint32_t gen, double drop_before)
@@ -804,6 +851,8 @@ typedef struct {
     AVFrame *swf;   /* a DRM picture copied to ordinary memory */
     int skip_level;  /* 0 normal, 1 no loop filter, 2 also skip non-reference pictures */
     int64_t last_conv; /* ms */
+    int64_t waited;       /* us this packet's pictures waited for a free slot */
+    int64_t starve_until; /* ms: the decoder had run out of data just before */
     double last_pts;
     long frames;
 } vdec_t;
@@ -930,6 +979,10 @@ static void handle_frame(vdec_t *d, AVFrame *f, uint32_t gen)
     if (!must && lag > LATE_DROP && now_ms() - d->last_conv < 500) {
         pthread_mutex_lock(&V.lk);
         V.ndropped++;
+        if (now_ms() < d->starve_until)
+            V.nstarve++; /* its data came after its time */
+        else
+            V.nlate++;
         pthread_mutex_unlock(&V.lk);
         return;
     }
@@ -946,7 +999,9 @@ static void handle_frame(vdec_t *d, AVFrame *f, uint32_t gen)
                 si = i;
         if (si >= 0)
             break;
+        int64_t w0 = now_us();
         pthread_cond_wait(&V.cv, &V.lk);
+        d->waited += now_us() - w0;
     }
     slot_t *s = &V.slot[si];
     s->state = SL_FILLING;
@@ -1106,9 +1161,13 @@ static void *video_main(void *arg)
                 pthread_mutex_lock(&V.lk);
                 continue;
             }
+            if (d.cc && V.active && !V.eof)
+                d.starve_until = -1; /* out of data: set when the next packet comes */
             pthread_cond_wait(&V.cv, &V.lk);
             continue;
         }
+        if (d.starve_until < 0)
+            d.starve_until = now_ms() + 500;
         V.head = n->next;
         if (!V.head)
             V.tail = NULL;
@@ -1132,6 +1191,8 @@ static void *video_main(void *arg)
         }
         long before = d.frames;
         int r = 0;
+        int64_t dec0 = now_us();
+        d.waited = 0;
         for (int pass = 0; d.cc; pass++) {
             for (int tries = 0;; tries++) {
                 r = avcodec_send_packet(d.cc, n->pkt);
@@ -1161,6 +1222,15 @@ static void *video_main(void *arg)
             pthread_mutex_unlock(&V.lk);
         }
         node_free(n);
+        if (d.frames > before) { /* time for this packet's pictures, without the waits for a free slot */
+            double ms = (double)(now_us() - dec0 - d.waited) / 1000.0 / (double)(d.frames - before);
+            pthread_mutex_lock(&V.lk);
+            V.dec_sum += ms;
+            V.dec_n++;
+            if (ms > V.dec_max)
+                V.dec_max = ms;
+            pthread_mutex_unlock(&V.lk);
+        }
         no_frames = d.frames > before ? 0 : no_frames + 1;
         if (d.hw && (no_frames > 90 || (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_INVALIDDATA))) {
             /* the hardware decoder does not cope with this stream */
@@ -1331,6 +1401,7 @@ int video_take(vframe_t *out, double *wait)
             V.rq_head = (V.rq_head + 1) % NSLOT;
             V.rq_n--;
             V.ndropped++;
+            V.nskip++;
             continue;
         }
         if (V.shown >= 0 && V.shown != V.scan) /* still on the video layer: freed by video_scanout() */
@@ -1351,8 +1422,34 @@ int video_take(vframe_t *out, double *wait)
     }
     if (wait)
         *wait = V.rq_n > 0 && !live ? V.slot[V.rq[V.rq_head]].pts - clk : -1;
+    /* every 10 s while pictures are being lost (and once near the start) */
+    char line[240] = "";
+    if (V.active && !live && V.nshown > 0 && now_ms() - V.rep_at >= 10000 &&
+        (V.rep_first || V.ndropped != V.rep_dropped))
+        stats_line(line, sizeof line, "");
     pthread_mutex_unlock(&V.lk);
+    if (line[0])
+        LOG("%s", line);
     return got;
+}
+
+double video_next_wait(void)
+{
+    pthread_mutex_lock(&V.lk);
+    int has = V.rq_n > 0 && !V.live;
+    double pts = has ? V.slot[V.rq[V.rq_head]].pts : 0;
+    pthread_mutex_unlock(&V.lk);
+    return has ? pts - video_clock() : -1;
+}
+
+void video_note_show(double ms)
+{
+    pthread_mutex_lock(&V.lk);
+    V.show_sum += ms;
+    V.show_n++;
+    if (ms > V.show_max)
+        V.show_max = ms;
+    pthread_mutex_unlock(&V.lk);
 }
 
 int video_current(vframe_t *out)
@@ -1382,6 +1479,9 @@ void video_get_info(vinfo_t *vi)
     vi->failed = V.failed;
     vi->shown = V.nshown;
     vi->dropped = V.ndropped;
+    vi->late = V.nlate;
+    vi->starved = V.nstarve;
+    vi->skipped = V.nskip;
     pthread_mutex_unlock(&V.lk);
 }
 

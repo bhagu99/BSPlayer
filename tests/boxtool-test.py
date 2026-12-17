@@ -165,6 +165,28 @@ def main():
         st = run('install', env, 1)
         check('does not look like a BSPlayer card' in st and open(emmc_path, 'rb').read() == before,
               'install from a foreign card is refused before anything is written')
+        # ---- the Wi-Fi settings step before an install
+        wd = os.path.join(t, 'boxwifi')
+        os.mkdir(wd)
+        open(card_path, 'wb').write(card)
+        wenv = dict(env, BOXTOOL_WIFI_TEST='1', BOXWIFI_DIR=wd, BOXWIFI_DEV=emmc_path,
+                    BOXWIFI_PROGRESS=os.path.join(t, 'scan-progress'), BOXWIFI_SCAN_MB='16')
+        open(emmc_path, 'wb').write(android)
+        r = subprocess.run([sys.executable, TOOL, 'install'], env=wenv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out = r.stdout.decode()
+        check(r.returncode == 0 and 'saving the box\'s Wi-Fi settings first' in out and 'BSPlayer is installed' in out,
+              'the internal memory is searched before the install, with the progress shown')
+        check(all(len(l) <= 125 + 5 for l in out.splitlines() if l.startswith('run: ')), 'its status lines fit on one line')
+        check(os.path.exists(os.path.join(wd, 'scan-done')), 'the search finished')
+        os.remove(os.path.join(wd, 'scan-done'))
+        open(os.path.join(wd, 'good'), 'w').write('alt:hs2734c\n')
+        open(emmc_path, 'wb').write(android)
+        r = subprocess.run([sys.executable, TOOL, 'install'], env=wenv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out = r.stdout.decode()
+        check(r.returncode == 0 and 'is not searched' in out and 'saving the box' not in out
+              and not os.path.exists(os.path.join(wd, 'scan-done')),
+              'no search when Wi-Fi already joined a network with its settings file')
+        check('system, 100%' in out or 'system, 9' in out, 'the system copy shows its progress')
     print('boxtool: all tests passed')
 
 
