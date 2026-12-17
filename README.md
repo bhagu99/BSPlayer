@@ -15,8 +15,30 @@ It opens on a **Home** dashboard with a tile for every menu.
 | Board | Image | Status |
 |---|---|---|
 | Raspberry Pi 3 Model B | `BSPlayer-<version>-RPi3B.img.gz` | tested on hardware by the user |
-| Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | **new in v1.3.0, not yet tested on hardware** |
-| H96 Max+ and other RK3328 TV boxes | `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` | **new in v1.12.0; starting from the card with Android installed confirmed on an H96 Max+ (v1.12.1 boot loader)** |
+| Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | since v1.3.0; in use by the user, no test report yet |
+| H96 Max+ and other RK3328 TV boxes | `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` | since v1.12.0; confirmed from the box's own reports: starts from the card, built-in Wi-Fi (5 GHz), YouTube, hardware video decoding. Bluetooth: the chip answers, pairing not yet confirmed |
+
+The current version is **1.14.5** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
+*Downloads* below for the files of a release).
+
+**New since 1.14.0, all on the RK3328 TV box:**
+
+* **Built-in Wi-Fi works** on boxes with a Broadcom BCM4334 module (AP6334, HS2734C): the image
+  carries the settings files of the common modules and tries them in turn until a join gets
+  through (1.14.1 - 1.14.3). Confirmed on an H96 Max+ with an HS2734C on a 5 GHz network.
+* **Hardware video decoding** (1.14.4): H.264, HEVC, VP9, VP8 and MPEG-2 are decoded by the
+  RK3328's own decoders, and the decoder's pictures go to the display without a copy.
+  Confirmed on the box with 720p and 1080p YouTube videos.
+* **The statistics panel says whether hardware decoding is in use** for the video that plays,
+  in one coloured line, with the player's live video log under it (1.14.4) and the dropped
+  pictures counted by cause: decoder late, data late, display (1.14.5).
+* **Built-in Bluetooth** of the same Broadcom modules (1.14.1 - 1.14.5): the pins that switch
+  the chip on differ between boards, so a tool tries them at start. On the HS2734C box the chip
+  answers and comes up as an adapter; pairing and sound are not yet confirmed.
+* **Game controller buttons** can be mapped in *Settings* (1.14.1), and *Settings* -> **About
+  BSPlayer** shows the release that is running (1.14.0).
+* **Install to the internal memory** shows its progress and no longer waits on a search of the
+  internal memory when Wi-Fi already works (1.14.5).
 
 Kernels: Raspberry Pi's 6.18 kernel (rpi-6.18.y) on the Pi, mainline Linux 7.3 on the Orange Pi
 and the TV boxes.
@@ -27,26 +49,60 @@ Orange Pi: U-Boot ─────► mainline Linux 7.3 (64-bit)      ─┘
    ─► ALSA ─► FFmpeg decoders (MP3/FLAC/OGG/Opus/WAV/AAC) ─► BSPlayer (C, DRM/KMS)
 ```
 
-![Library view (preview)](docs/preview-library.png)
+![Home](docs/screenshots/home.png)
 
-> The images in `docs/` are **layout previews** drawn with a Python mock-up of `ui.c`, using
-> Windows fonts. Real screenshots of the compiled player are made by CI (`--render-test`) and
-> published as the `ui-screenshots` build artifact.
+### Screenshots
+
+Made by the compiled player itself (`--render-test`, at 1280x720, with test tracks and stand-ins
+for the phone, the network and YouTube). CI makes the full set, every view and every theme at
+1080p and 720p, and publishes it as the `ui-screenshots` build artifact.
+
+| | |
+|---|---|
+| ![Now Playing](docs/screenshots/now-playing.png) Now Playing | ![Library](docs/screenshots/library.png) Library |
+| ![Videos](docs/screenshots/videos.png) Videos | ![Statistics over a video](docs/screenshots/video-statistics.png) Statistics panel over a video (made on a PC, which has no hardware decoder: on the TV box the coloured line is green) |
+| ![YouTube](docs/screenshots/youtube.png) YouTube | ![Android Auto](docs/screenshots/android-auto.png) Android Auto |
+| ![Retro Games](docs/screenshots/retro-games.png) Retro Games | ![Cab Rush](docs/screenshots/cab-rush.png) Cab Rush |
+| ![Network](docs/screenshots/network.png) Network | ![Bluetooth](docs/screenshots/bluetooth.png) Bluetooth |
+| ![Equalizer](docs/screenshots/equalizer.png) Equalizer | ![Themes](docs/screenshots/themes.png) Themes |
+| ![Settings](docs/screenshots/settings.png) Settings | ![TV box settings](docs/screenshots/box-settings.png) Settings on the TV box (backup, install, restore) |
+
+The older images directly in `docs/` and in `docs/themes/` are layout previews drawn with a
+Python mock-up of `ui.c`.
+
+### Downloads: the files of a release
+
+Every release on the [releases page](https://github.com/bhagu99/BSPlayer/releases) has the same
+files for each board (`<board>` is `RPi3B`, `OrangePi5Plus` or `H96MaxPlus-RK3328`):
+
+| File | What it is |
+|---|---|
+| `BSPlayer-<version>-<board>.img.gz` | The image to flash (Raspberry Pi Imager and balenaEtcher take it as it is) |
+| `BSPlayer-<version>-<board>.img` | The same image, not compressed |
+| `*.img.gz.sha256`, `*.img.sha256`, `SHA256SUMS-<version>-<board>` | Checksums |
+| `size-report-<version>-<board>.txt` | Measured sizes of the image, the system, the kernel and the player |
+| `BSPlayer-<version>-Source.zip` | The complete source tree of that release |
+
+Sizes in 1.14.4, compressed / written to the card: Raspberry Pi 3B 48 MB / 112 MB, Orange Pi 5
+Plus 60 MB / 152 MB, RK3328 TV box 50 MB / 140 MB. A 1 GB card is enough.
+
+Every build in GitHub Actions also keeps its files as build artifacts for a while: the image
+files above per board, and `ui-screenshots` (the screenshots of every view and theme).
 
 ---
 
 ## 1. Quick start (users)
 
-1. Download `BSPlayer-<version>-RPi3B.img.gz` (e.g. `BSPlayer-1.5.0-RPi3B.img.gz`) from the
+1. Download `BSPlayer-<version>-RPi3B.img.gz` (e.g. `BSPlayer-1.14.5-RPi3B.img.gz`) from the
    latest GitHub release (or the Actions artifact). Older releases are named `TinyMusicOS-...`.
-2. Check it: `sha256sum -c BSPlayer-1.5.0-RPi3B.img.gz.sha256`
+2. Check it: `sha256sum -c BSPlayer-1.14.5-RPi3B.img.gz.sha256`
 3. Flash it to a microSD card (≥ 1 GB):
    * **Raspberry Pi Imager**: *Choose OS → Use custom* → select the `.img.gz` → *Write*.
      Skip the "OS customisation" step; it does not apply.
    * **balenaEtcher**: *Flash from file* → `.img.gz` → select card → *Flash*.
    * **Linux / macOS**:
      ```sh
-     gunzip -c BSPlayer-1.5.0-RPi3B.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+     gunzip -c BSPlayer-1.14.5-RPi3B.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
      ```
 4. Put the card in the Pi. Connect the HDMI display, speakers (3.5 mm jack or HDMI), a USB
    keyboard and/or mouse, and a USB drive with music. Power on.
@@ -84,10 +140,14 @@ Android TV boxes with an RK3328 or RK3318 chip, for example ones whose board is 
 `RK3318_V1.x` or `RK3328_V2.x`. H96 Max+ boxes with other chips (RK3528, RK3566, Amlogic,
 Allwinner) need a different image. Android's *Settings → About* shows the chip.
 
-**Tested so far:** on an H96 Max+ RK3328 with Android installed, the card starts BSPlayer
-(1.12.1 boot loader). The other functions (sound outputs, network, video) are not yet
-confirmed on a box. The device tree comes from Armbian's community build for these boxes;
-the boot loader is the Multitool's (below).
+**Tested so far**, on an H96 Max+ RK3328 (board `RK3328_8D4_V1.1`, Wi-Fi/Bluetooth module
+HS2734C, 4 GB RAM) with Android installed, from the box's own diagnostics reports: the card
+starts BSPlayer (1.12.1 boot loader), HDMI picture at 1080p, the built-in Wi-Fi joins a 5 GHz
+network (1.14.3), YouTube plays, and videos are decoded in hardware (1.14.4). The Bluetooth
+chip answers (1.14.4); pairing is not confirmed. Not yet confirmed on a box: the AV jack and
+the optical output, Wi-Fi on 2.4 GHz, backup / install / restore of the internal memory. The
+device tree comes from Armbian's community build for these boxes; the boot loader is the
+Multitool's (below).
 
 1. Download `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` and flash it to a microSD card
    exactly as above.
@@ -113,19 +173,37 @@ Differences from the other boards:
 * **Network:** the box's Ethernet port (100 Mbit), a USB Wi-Fi stick (see *Network*), or the
   box's own Wi-Fi chip if it is one of: Broadcom BCM4334 (AP6334, HS2734C), BCM4330, BCM43342
   ("SP6330"), BCM43362, BCM43430, BCM43455, or Realtek RTL8703BS/8723BS/8723CS/8723DS/8821CS/
-  8822BS/8822CS (since 1.13.1, not yet confirmed on a box). Boxes have many different chips:
-  when there is no Wi-Fi, *Network* shows a line "Built-in Wi-Fi chip:" with the chip's name
-  and whether a driver took it. SSV6051P, ESP8089 and RTL8189ES/FS have no Linux kernel
-  driver: use a USB Wi-Fi stick or the cable with those. Bluetooth: the Broadcom
-  modules' own (BCM4334, BCM4330; since 1.14.1, not yet confirmed on a box), otherwise a USB
-  Bluetooth dongle as on the Orange Pi.
-* **Videos** are decoded by the CPU (four Cortex-A53 cores) and, since 1.13.0, shown and
-  scaled by the display chip's video layer (before, the CPU also drew every picture, which
-  stuttered from 720p up; not yet confirmed on a box). YouTube's *automatic* quality is 480p.
+  8822BS/8822CS (since 1.13.1). Confirmed on a box: the BCM4334 in an HS2734C module, on a
+  5 GHz network (1.14.3); the others are not confirmed. A Broadcom chip needs a settings file
+  that fits the module it sits in, and boxes differ: the image has the files of the common
+  BCM4334 modules, also looks for Android's own file in the internal memory, and tries them in
+  turn until a join gets through; the one that worked is kept (`boxwifi`; *Network* shows
+  which file is in use). Boxes have many different chips: when there is no Wi-Fi, *Network*
+  shows a line "Built-in Wi-Fi chip:" with the chip's name and whether a driver took it.
+  SSV6051P, ESP8089 and RTL8189ES/FS have no Linux kernel driver: use a USB Wi-Fi stick or the
+  cable with those.
+* **Bluetooth:** the Broadcom modules' own (BCM4334, BCM4330; since 1.14.1), otherwise a USB
+  Bluetooth dongle as on the Orange Pi. Which processor pins switch the module's Bluetooth
+  half on is not documented and differs between boards, so a tool (`boxbt`) tries the known
+  settings at start and keeps the one the chip answers with. On the HS2734C box the chip
+  answered and came up as an adapter (1.14.4, about three minutes after power-on; 1.14.5 tries
+  that setting first). Pairing and sound over it are not yet confirmed.
+* **Videos:** since 1.14.4 H.264, HEVC, VP9, VP8 and MPEG-2 are decoded by the RK3328's
+  hardware decoders (the kernel's `rkvdec` and `hantro` drivers, through FFmpeg's V4L2
+  "request" decoders from LibreELEC), and the decoder's pictures are shown by the display
+  chip's video layer without a copy. A video the hardware does not take is decoded by the
+  processor from its first picture on, as before. Confirmed on a box with 720p and 1080p
+  H.264 from YouTube; some pictures were still dropped there, and 1.14.5 counts them by cause
+  to find out why. *Settings* -> *Videos: hardware decoding* turns it off.
 * **Statistics:** *Settings* -> **Show system statistics** puts a small panel in the corner
   of every screen, also over a video: processor load in total and per core, its speed and
   temperature, memory, and for a video its size, decoder, whether the video layer or the
-  processor draws it, and pictures shown and dropped. (On all boards.)
+  processor draws it, and pictures shown and dropped. One coloured line answers "is hardware
+  decoding in use for this video": green *WORKING*, yellow while it is being tried or when it
+  is off in the settings, red *NOT in use* with the reason in the lines below. Under it are
+  the player's newest log lines about the video, as they happen, and the dropped pictures by
+  cause: the decoder was late, the data came late (network, drive), or two pictures were due
+  at once at the display. (The panel is on all boards.)
 * **Dreamcast** games are not available: the box's Mali-450 GPU cannot run Flycast. Game Boy,
   Game Boy Color and Cab Rush work.
 * **Boot settings** are in `extlinux/extlinux.conf` on the boot partition, as on the Orange Pi.
@@ -133,7 +211,9 @@ Differences from the other boards:
 
 #### Installing BSPlayer in the box (no card needed afterwards)
 On this box *Settings* has three more rows, near the bottom. They work while BSPlayer runs
-from the microSD card, and each asks before it starts. **Not yet tried on a box.**
+from the microSD card, and each asks before it starts. **Not yet confirmed on a box** (a first
+try with 1.14.4 was stopped while the install was still searching the internal memory, see
+step 2).
 
 1. **Back up the box's system (Android).** Plug in a USB drive first (FAT32, exFAT or NTFS).
    The whole internal memory is copied, compressed, to the folder `BSPlayer-backup/emmc-001`
@@ -143,7 +223,11 @@ from the microSD card, and each asks before it starts. **Not yet tried on a box.
    the only way back to Android.
 2. **Install BSPlayer to the internal memory.** This **erases Android** and everything else
    in the internal memory, then copies BSPlayer from the card (under a minute) together with
-   your settings. Shut down, take the card out and switch on: the box starts BSPlayer by
+   your settings. The message on the screen shows each step and the percentage of the system
+   copy. On a box whose Wi-Fi has not joined a network yet, the install first searches the
+   internal memory for Android's Wi-Fi settings files, because they are gone afterwards: it
+   shows how far the search is, and goes on after 15 minutes at most (on the tested box the
+   search reads about 4 MB a second). Shut down, take the card out and switch on: the box starts BSPlayer by
    itself. The rest of the internal memory becomes the MUSIC partition on the first start;
    music still comes from USB drives, as nothing can be copied onto that partition yet.
 3. **Restore the box's system from the backup.** Start the box from the BSPlayer card again
@@ -370,9 +454,10 @@ Open **Network** in the menu.
   Ethernet adapters (Realtek, ASIX) work too.
 * **Wi-Fi:** the list shows the networks around; Enter (or tap) on one and type its password.
   Saved networks reconnect after a reboot; Del or *Forget* removes one. The Raspberry Pi 3B has
-  Wi-Fi built in; on the Orange Pi 5 Plus and the TV boxes use a USB Wi-Fi adapter (Realtek RTL8188/8192/8811/8821/
-  8822, MediaTek MT7601U/MT7610U/MT7612U, Ralink RT5370 and similar). Orange Pi's M.2 Wi-Fi card is
-  not supported yet.
+  Wi-Fi built in, and so do the RK3328 TV boxes whose chip has a driver (see the TV box section).
+  On the Orange Pi 5 Plus, and on a TV box without a supported chip, use a USB Wi-Fi adapter
+  (Realtek RTL8188/8192/8811/8821/8822, MediaTek MT7601U/MT7610U/MT7612U, Ralink RT5370 and
+  similar). Orange Pi's M.2 Wi-Fi card is not supported yet.
 * The time is set from the internet (needed for secure connections). Nothing on the player is
   reachable from the network: no remote login, no web page.
 
@@ -410,8 +495,11 @@ about 15 seconds the screen says where `bsplayer-report.txt` was saved: on every
 drive, on the SD card's MUSIC partition and on its boot partition. Shut down from *Settings*
 before unplugging, then open the file on a PC. The USB drive is the easiest: Windows does not
 always give the SD card's partitions a drive letter. It contains the detected input and touch
-devices, the USB devices, the Bluetooth state and logs (`bluetoothd`, `bluealsa`), the player
-log and the kernel log; no serial cable needed.
+devices, the USB devices, the Bluetooth state and logs (`bluetoothd`, `bluealsa`), the network
+state, the display and its video layer, the video decoders, the player log (with a line per
+video: decoder, pictures shown and dropped by cause, decode and display times) and the kernel
+log; on the TV box also the Wi-Fi settings files tried, the Wi-Fi chip's join steps, the
+Bluetooth pin search and the serial port's counters. No serial cable needed.
 
 ### Touch screens
 Touch works everywhere: tap a song or folder to play/open it, drag a list to scroll, drag the
@@ -497,8 +585,8 @@ BOARD=opi5plus ./build.sh docker
 ./build.sh boards                # list the supported boards
 ```
 
-Outputs in `output/<board>/deploy/` (`<IMG>` = `BSPlayer-<version>-RPi3B` or `BSPlayer-<version>-OrangePi5Plus`,
-the version from `VERSION`):
+Outputs in `output/<board>/deploy/` (`<IMG>` = `BSPlayer-<version>-RPi3B`, `BSPlayer-<version>-OrangePi5Plus`
+or `BSPlayer-<version>-H96MaxPlus-RK3328`, the version from `VERSION`):
 
 | File | Content |
 |---|---|
@@ -526,7 +614,15 @@ The RK3328 TV box build is the same 64-bit toolchain and Linux 7.3 kernel
 The boot loader is the Multitool project's, in Rockchip's legacy layout so that Android's
 loader on the box can start it from the card: `idbloader.img` (Rockchip DDR init and
 miniloader, 32 KiB), `uboot.img` (U-Boot 2021.07, 8 MiB) and `trust.img` (Rockchip BL31,
-12 MiB); see `board/h96maxplus/u-boot/README.md`.
+12 MiB); see `board/h96maxplus/u-boot/README.md`. This board's FFmpeg (4.4, Buildroot's) is
+patched for the hardware decoders: `board/h96maxplus/br-patches/ffmpeg` has LibreELEC 11's
+V4L2 "request" patch and one of BSPlayer's own that finds the decoder without libudev (the
+image uses mdev). `board/h96maxplus/WIFI.md` is the working log of the box's Wi-Fi and
+Bluetooth: what each report showed and what was changed.
+
+`build.sh` fetches the Mesa source for the Orange Pi image itself, from three servers in turn
+with a checksum (1.14.4): the 1.14.3 Orange Pi image failed to build because the one server
+Buildroot asks did not answer.
 
 ### GitHub Actions
 `.github/workflows/build.yml`:
@@ -534,7 +630,7 @@ miniloader, 32 KiB), `uboot.img` (U-Boot 2021.07, 8 MiB) and `trust.img` (Rockch
 | Trigger | What runs |
 |---|---|
 | Push to `master`/`main`, pull request | **player** job only (about 5 min) |
-| Push a `v*` tag | **player** + **image** (both boards in parallel) + **release** with all files |
+| Push a `v*` tag | **player** + **android-auto** + **image** (the three boards in parallel, 1 - 1.5 hours) + **release** with all files |
 | *Actions → Build BSPlayer → Run workflow* | **player** + **image** (artifacts, no release) |
 
 1. **player**: compiles the player on Ubuntu, generates test tracks in every format, runs
@@ -565,13 +661,17 @@ br2-external/                    Buildroot external tree
                                  linux.fragment, config.txt, cmdline.txt, post-image.sh, inittab
   board/opi5plus/                Orange Pi 5 Plus: board.conf, buildroot.fragment,
                                  linux.fragment, extlinux.conf, post-image.sh, inittab
-  board/h96maxplus/              RK3328 TV boxes: the same files plus the device tree and
-                                 boxtool (backup / install / restore of the internal memory)
+  board/h96maxplus/              RK3328 TV boxes: the same files plus the device tree,
+                                 boxtool (backup / install / restore of the internal memory),
+                                 boxwifi (picks the Wi-Fi chip's settings file), boxbt (finds
+                                 the Bluetooth chip's pins), br-patches/ (FFmpeg hardware
+                                 decoders), patches/linux/, WIFI.md
   package/tinymusic/             Buildroot package for the player
   package/bsp-aa/                Buildroot package for the Android Auto helper (pins aasdk)
 src/player/                      the player (C)
 src/aa/                          bsp-aa, the Android Auto helper (C++, GPL-3.0, uses aasdk)
 tests/host-test.sh, qemu-smoke.sh, youtube-live.py
+tests/boxtool-test.py, boxwifi-test.py, boxbt-test.py   the TV box tools, on image files and a simulated box
 tests/aa-build.sh, fake-bsp-aa.py   Android Auto: helper build + smoke run, fake phone for the UI test
 ```
 
@@ -657,13 +757,17 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | Cab Rush in the player: full screen, touch controls, quit back to the list | **Simulated**: off-screen render | `--render-test` (`*-cab-rush*.png`) |
 | Dreamcast: a `.chd` is listed, Flycast is started with the display, keys and sound handed over, the player comes back | **Simulated** with a stand-in for Flycast (`tests/fake-flycast.sh`) | `--render-test`, `tests/host-test.sh` |
 | Dreamcast on the Orange Pi 5 Plus: GPU driver, Flycast speed, sound, back to the player | **Not yet tested on hardware** | Retro Games section |
-| OS image builds, size report | **CI** | `image` job, `size-report.txt` |
+| OS image builds for the three boards, size report | **CI**, on every release tag | `image` jobs, `size-report-<version>-<board>.txt` |
 | YouTube: search, play (picture + sound), seeking, through the helper's stream proxy | **Live, on a PC** before each YouTube change (not in CI: YouTube blocks data-centre addresses) | `tests/youtube-live.py --ytdlp yt-dlp --js node` (and `--js none`) |
 | Kernel boots squashfs root, init runs, player starts | **Emulated**: QEMU raspi2b, non-blocking | `tests/qemu-smoke.sh` (QEMU has no VC4/HDMI/audio/USB for this board) |
 | Pi 3B boot, HDMI output, USB storage, keyboard/mouse, audio jack/HDMI, volume | **Tested by the user on a Pi 3B (v1.0)** | checklist below |
-| Orange Pi 5 Plus: boot, HDMI 1/2, jack, HDMI audio, USB, Bluetooth dongle | **Not yet tested on hardware**; the image is built by CI | Orange Pi 5 Plus section |
-| RK3328 TV box (H96 Max+): boot from the card, HDMI picture and sound, AV jack, optical, Ethernet, USB | **Booting from the card with Android on the eMMC: confirmed** on an H96 Max+ (1.12.1 boot loader). The rest not yet confirmed on hardware; the device tree is compiled against Linux 7.3.7 locally | H96 Max+ section |
-| RK3328 TV box: back up Android, install BSPlayer to the internal memory, restore | **Not yet tested on hardware.** `tests/boxtool-test.py` runs the tool on image files (backup round trip, install layout, refusals) | H96 Max+ section |
+| Orange Pi 5 Plus: boot, HDMI 1/2, jack, HDMI audio, USB, Bluetooth dongle | **In use by the user; no diagnostics report yet**, so nothing here is confirmed in detail. The image is built by CI | Orange Pi 5 Plus section |
+| RK3328 TV box (H96 Max+): boot from the card, HDMI picture, USB keyboard | **Confirmed** on an H96 Max+ (`RK3328_8D4_V1.1`), from its diagnostics reports | H96 Max+ section |
+| RK3328 TV box: built-in Wi-Fi (BCM4334, HS2734C module) | **Confirmed on 5 GHz** (1.14.3 report: joined, address by DHCP, YouTube played). 2.4 GHz not confirmed. The choice of settings file is tested in `tests/boxwifi-test.py` | H96 Max+ section, `board/h96maxplus/WIFI.md` |
+| RK3328 TV box: hardware video decoding, pictures to the video layer without a copy | **Confirmed** for H.264 at 720p and 1080p (1.14.4 report: five YouTube videos, no fallback). Pictures were still dropped; the cause is not known yet (1.14.5 counts them by cause). HEVC, VP9, VP8, MPEG-2 not yet seen on a box. The patched FFmpeg 4.4 is also built and run on a PC, where the fallback to software is tested | H96 Max+ section |
+| RK3328 TV box: built-in Bluetooth (BCM4334) | **The chip answers** and BlueZ shows a powered adapter (1.14.4 report), only after about three minutes. 1.14.5 tries the likely pin setting first: not yet confirmed. Pairing and sound not confirmed. The search is tested in `tests/boxbt-test.py` | H96 Max+ section |
+| RK3328 TV box: AV jack, optical output, Ethernet | **Not yet confirmed on hardware** | H96 Max+ section |
+| RK3328 TV box: back up Android, install BSPlayer to the internal memory, restore | **Not yet confirmed on hardware.** `tests/boxtool-test.py` runs the tool on image files (backup round trip, install layout, the Wi-Fi settings step, refusals) | H96 Max+ section |
 | Bluetooth: phone → Pi streaming, Pi → speakers/headphones, pairing | **Works on hardware since v1.2.2** (user report; v1.2.0/v1.2.1 failed because bluetoothd blocked the start script) | Bluetooth menu, diagnostics report |
 | Touch: DSI 7", HDMI/USB touch, Waveshare DSI/HDMI, 3.5" SPI | **Waveshare 7" HDMI still fails in v1.2.2** (cause not found yet: v1.2.3 shows a live tap counter in *Settings* and logs the device details); others untested | Touch screens table, diagnostics report |
 | Idle RAM, CPU during playback, boot time | **Not yet measured** | checklist below |
