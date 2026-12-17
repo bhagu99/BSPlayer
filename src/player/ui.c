@@ -763,6 +763,7 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
     case SET_V_HW:
         row_text(s, x, y, w, h, "Videos: hardware decoding", NULL,
                  !G.set.v_hw                  ? "off"
+                 : video_hw_stateless()      ? "on"
                  : video_hw_h264_available() ? "on (H.264)"
                                              : "on (no hardware decoder found)",
                  0, sel, C_TEXT);
@@ -807,7 +808,7 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
         break;
     case SET_STATS:
         row_text(s, x, y, w, h, "Show system statistics", NULL,
-                 G.set.stats ? "on (processor, memory, video)" : "off", 0, sel, C_TEXT);
+                 G.set.stats ? "on (processor, memory, video, video log)" : "off", 0, sel, C_TEXT);
         break;
     case SET_DIAG:
         row_text(s, x, y, w, h, "Save diagnostics report", NULL, "bsplayer-report.txt on USB drive / SD card", 0, sel,
@@ -1193,8 +1194,10 @@ static void draw_stats(surface_t *s)
     if (!G.set.stats)
         return;
     stats_sample();
-    char l[5][200];
-    int n = 0;
+    char l[12][200];
+    int n = 0, nlog = 0; /* the last nlog lines of l are log lines */
+    int verdict = -1;    /* line with the answer "is the hardware decoder in use", and its colour */
+    uint32_t vcol = 0;
     char cores[80] = "";
     for (int i = 0; i < ST.ncpu; i++) {
         size_t k = strlen(cores);
@@ -1216,22 +1219,53 @@ static void draw_stats(surface_t *s)
     if (vi.active) {
         snprintf(l[n++], sizeof l[0], "Video %dx%d %s (%s) \xC2\xB7 %s", vi.width, vi.height, vi.codec,
                  vi.hw ? "hardware decoder" : "processor decodes",
-                 gfx_vlayer_active() ? "shown by the display's video layer" : "drawn by the processor");
+                 !gfx_vlayer_active() ? "drawn by the processor"
+                 : vi.direct          ? "decoder's pictures on the display's video layer, no copy"
+                                      : "copied to the display's video layer");
         snprintf(l[n++], sizeof l[0], "%.1f pictures/s shown (file: %.1f) \xC2\xB7 %ld shown, %ld dropped", ST.fps, vi.fps,
                  vi.shown, vi.dropped);
+        /* the plain answer: pictures on the screen while the hardware decoder
+         * is the one in use = it works (a refused video is back on the
+         * software decoder before its first picture) */
+        verdict = n;
+        if (vi.hw && vi.shown > 0) {
+            snprintf(l[n++], sizeof l[0], "Hardware decoding: WORKING for this video");
+            vcol = 0xFF50E090u;
+        } else if (vi.hw) {
+            snprintf(l[n++], sizeof l[0], "Hardware decoding: being tried, no picture yet");
+            vcol = 0xFFFFD060u;
+        } else if (!G.set.v_hw) {
+            snprintf(l[n++], sizeof l[0], "Hardware decoding: off in the settings");
+            vcol = 0xFFFFD060u;
+        } else {
+            snprintf(l[n++], sizeof l[0], "Hardware decoding: NOT in use for this video (the lines below say why)");
+            vcol = 0xFFFF7060u;
+        }
+        /* what the player wrote to its log about this video, as it happens */
+        char lg[6][200];
+        int age[6];
+        int k = tm_log_video(lg, age, 6);
+        for (int i = 0; i < k; i++) {
+            if (age[i] < 60)
+                snprintf(l[n++], sizeof l[0], "%2d s ago  %.180s", age[i], lg[i]);
+            else
+                snprintf(l[n++], sizeof l[0], "%2d min ago  %.180s", MIN(age[i] / 60, 99), lg[i]);
+        }
+        nlog = k;
     } else {
         snprintf(l[n++], sizeof l[0], "Display %dx%d (%s)", W, H, gfx_backend());
     }
     int pw = 0, lh = text_h(0, 13) + S(4);
     for (int i = 0; i < n; i++)
         pw = MAX(pw, text_w(0, 13, l[i]));
-    pw += S(24);
+    pw = MIN(pw + S(24), W - S(20));
     int ph = n * lh + S(14), px = W - pw - S(10), py = S(8);
     if (G.toast[0] && now_ms() <= G.toast_until)
         py = S(68); /* under the message at the top */
     draw_rrect(s, px, py, pw, ph, S(10), 0xD0000000u);
     for (int i = 0; i < n; i++)
-        text(s, 0, 13, px + S(12), py + S(7) + i * lh, i == 0 ? 0xFFFFFFFFu : 0xFFC8D0D8u, l[i], pw - S(24));
+        text(s, 0, 13, px + S(12), py + S(7) + i * lh,
+             i == verdict ? vcol : i == 0 ? 0xFFFFFFFFu : i >= n - nlog ? 0xFF9FB4C8u : 0xFFC8D0D8u, l[i], pw - S(24));
 }
 
 static void draw_info(surface_t *s, int x, int y, int w, int h)

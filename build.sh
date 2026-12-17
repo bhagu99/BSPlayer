@@ -127,10 +127,38 @@ patch_buildroot() {
 	fi
 }
 
+# Mesa's own server is sometimes unreachable from a build machine, and
+# Buildroot's mirror does not carry this newer release (the 1.14.3 Orange Pi
+# image failed on exactly that). So the archive is put into the download
+# directory beforehand: several tries, a second server, checked by checksum.
+# Buildroot then finds it there and downloads nothing.
+prefetch_mesa() {
+	grep -qs '^BR2_PACKAGE_MESA3D=y' $BOARD_FRAGMENTS "$FRAGMENT" || return 0
+	local f="$CACHE/dl/mesa3d/mesa-$MESA_VERSION.tar.xz" u n
+	mesa_ok() { [ -s "$f" ] && [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$MESA_SHA256" ]; }
+	mesa_ok && return 0
+	mkdir -p "$CACHE/dl/mesa3d"
+	for n in 1 2 3; do
+		for u in "https://archive.mesa3d.org/mesa-$MESA_VERSION.tar.xz" \
+			"https://distfiles.alpinelinux.org/distfiles/v3.21/mesa-$MESA_VERSION.tar.xz" \
+			"https://mesa.freedesktop.org/archive/mesa-$MESA_VERSION.tar.xz"; do
+			msg "Fetching Mesa $MESA_VERSION from ${u%/mesa-*} (try $n)"
+			rm -f "$f.part"
+			if wget -q -t 1 -T 40 -O "$f.part" "$u" && mv "$f.part" "$f" && mesa_ok; then
+				return 0
+			fi
+			rm -f "$f" "$f.part"
+		done
+		sleep 20
+	done
+	die "could not fetch Mesa $MESA_VERSION from any server"
+}
+
 configure() {
 	fetch_buildroot
 	patch_buildroot
 	mkdir -p "$OUT" "$CACHE/dl" "$CACHE/ccache"
+	prefetch_mesa
 	if [ -n "$BASE_DEFCONFIG" ]; then
 		msg "Configuring $BOARD_NAME: $BASE_DEFCONFIG + BSPlayer fragments"
 		brmake BR2_EXTERNAL="$EXT" "$BASE_DEFCONFIG"

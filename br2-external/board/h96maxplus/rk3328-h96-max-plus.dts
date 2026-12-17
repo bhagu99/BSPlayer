@@ -276,16 +276,6 @@
 		};
 	};
 
-	bluetooth {
-		bt_reg_on_h: bt-reg-on-h {
-			rockchip,pins = <1 RK_PC5 RK_FUNC_GPIO &pcfg_pull_down>;
-		};
-
-		bt_device_wake: bt-device-wake {
-			rockchip,pins = <1 RK_PC7 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-	};
-
 	sdio-pwrseq {
 		wifi_enable_h: wifi-enable-h {
 			rockchip,pins = <1 RK_PC2 RK_FUNC_GPIO &pcfg_pull_none_4ma>;
@@ -392,8 +382,10 @@
 /* serial console (pads on the board, 1500000 baud) */
 /*
  * Bluetooth of the Broadcom Wi-Fi/Bluetooth modules (BCM4334 = AP6334 /
- * HS2734C, BCM4330): on UART0, enable line GPIO1_C5, wake line GPIO1_C7 (as in
- * Armbian's rk3318-box overlays). It shares the module's 32 kHz clock.
+ * HS2734C, BCM4330): on UART0. It shares the module's 32 kHz clock.
+ * The enable and wake lines are not named here: which pins they are differs
+ * between boards, so usr/lib/tinymusic/boxbt drives them (GPIO1_C5, GPIO1_C7,
+ * GPIO1_D2) and starts this driver again until the chip answers.
  */
 &uart0 {
 	/*
@@ -412,11 +404,7 @@
 		compatible = "brcm,bcm4334-bt", "brcm,bcm4330-bt";
 		clocks = <&cru SCLK_RTC32K>;
 		clock-names = "lpo";
-		device-wakeup-gpios = <&gpio1 RK_PC7 GPIO_ACTIVE_HIGH>;
 		max-speed = <1500000>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&bt_reg_on_h &bt_device_wake>;
-		shutdown-gpios = <&gpio1 RK_PC5 GPIO_ACTIVE_HIGH>;
 		vbat-supply = <&vcc_io>;
 		vddio-supply = <&vcc_18>;
 	};

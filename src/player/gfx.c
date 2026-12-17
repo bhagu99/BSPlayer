@@ -794,9 +794,54 @@ void gfx_vbuf_destroy(vbuf_t *b)
         xioctl(X.fd, DRM_IOCTL_MODE_RMFB, &b->fb_id);
     if (b->map)
         munmap(b->map, b->size);
-    struct drm_mode_destroy_dumb dd = { .handle = b->handle };
-    xioctl(X.fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
+    if (b->imported) {
+        struct drm_gem_close gc = { .handle = b->handle };
+        xioctl(X.fd, DRM_IOCTL_GEM_CLOSE, &gc);
+    } else {
+        struct drm_mode_destroy_dumb dd = { .handle = b->handle };
+        xioctl(X.fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
+    }
     memset(b, 0, sizeof *b);
+}
+
+int gfx_vbuf_import(vbuf_t *b, int w, int h, uint32_t fourcc, int fd, const uint32_t *pitches,
+                    const uint32_t *offsets, int n)
+{
+    memset(b, 0, sizeof *b);
+    if (X.fd < 0 || X.backend != BK_DRM || !fourcc || fourcc != gfx_vlayer_format() || fd < 0 || n < 1 || n > 3 ||
+        w < 2 || h < 2)
+        return -1;
+    struct drm_prime_handle ph;
+    memset(&ph, 0, sizeof ph);
+    ph.fd = fd;
+    if (xioctl(X.fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &ph) < 0)
+        return -1;
+    struct drm_mode_fb_cmd2 f;
+    memset(&f, 0, sizeof f);
+    f.width = (uint32_t)w;
+    f.height = (uint32_t)h;
+    f.pixel_format = fourcc;
+    for (int i = 0; i < n; i++) {
+        f.handles[i] = ph.handle;
+        f.pitches[i] = pitches[i];
+        f.offsets[i] = offsets[i];
+    }
+    if (xioctl(X.fd, DRM_IOCTL_MODE_ADDFB2, &f) < 0) {
+        int e = errno;
+        struct drm_gem_close gc = { .handle = ph.handle };
+        xioctl(X.fd, DRM_IOCTL_GEM_CLOSE, &gc);
+        errno = e;
+        return -1;
+    }
+    b->handle = ph.handle;
+    b->imported = 1;
+    b->fb_id = f.fb_id;
+    b->fourcc = fourcc;
+    b->w = w;
+    b->h = h;
+    for (int i = 0; i < n; i++)
+        b->pitch[i] = (int)pitches[i];
+    return 0;
 }
 
 static int add_fb(vbuf_t *b, int w, int h, uint32_t fmt, const uint32_t *pitches, const uint32_t *offsets, int n)

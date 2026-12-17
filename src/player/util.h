@@ -16,6 +16,10 @@
 
 void tm_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #define LOG(...) tm_log(__VA_ARGS__)
+/* the newest log lines that begin with "video:" (without that word), oldest
+ * first, for the statistics panel; age[] = seconds since each was written.
+ * Returns how many (at most max, at most 6). Any thread. */
+int tm_log_video(char (*out)[200], int *age, int max);
 
 int64_t now_ms(void);
 

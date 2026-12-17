@@ -33,8 +33,9 @@ typedef struct {
     int active;
     int width, height, rotation;
     double fps;
-    char codec[40]; /* decoder in use, e.g. "h264" or "h264_v4l2m2m" */
-    int hw;         /* decoded by the GPU / video engine */
+    char codec[40]; /* decoder in use, e.g. "h264", "h264_v4l2m2m" or "h264_v4l2request" */
+    int hw;         /* decoded by the GPU / video engine (2 = a stateless decoder) */
+    int direct;     /* the decoder's pictures go to the video layer without a copy */
     int failed;     /* no decoder for this picture format */
     long shown, dropped;
 } vinfo_t;
@@ -74,6 +75,10 @@ void video_scanout(int slot);
 void video_get_info(vinfo_t *vi);
 /* H.264 hardware decoder (V4L2 memory-to-memory) present? */
 int video_hw_h264_available(void);
+/* the processor's "stateless" decoders can be used (RK3328 TV box: H.264,
+ * HEVC, VP9, VP8 and MPEG-2, 8-bit); which streams they really take shows
+ * when a video is played */
+int video_hw_stateless(void);
 
 /* ---- subtitles (cue store shared by .srt files and the file's own text
  *      subtitles; src tells them apart) */

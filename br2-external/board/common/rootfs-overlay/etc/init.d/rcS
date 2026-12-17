@@ -49,6 +49,8 @@ if [ -x /usr/bin/dbus-daemon ]; then
 	dbus-uuidgen --ensure 2>/dev/null
 	dbus-daemon --system
 	/usr/lib/tinymusic/bluetooth-start >/dev/null 2>&1 &
+	# TV box: find the pins that switch the module's Bluetooth half on
+	[ -x /usr/lib/tinymusic/boxbt ] && /usr/lib/tinymusic/boxbt >/tmp/log/boxbt.log 2>&1 &
 fi
 
 # --- hardware watchdog: reboots the Pi if the kernel ever hangs -------------

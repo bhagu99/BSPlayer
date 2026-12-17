@@ -1008,13 +1008,19 @@ static int video_too_heavy(const track_t *t, char *why, size_t n)
     char res[16];
     snprintf(res, sizeof res, "%dp", lo);
     /* four Cortex-A53 cores: the Raspberry Pi 3B (H.264 in hardware) and
-     * the RK3328 TV boxes (everything in software) */
+     * the RK3328 TV boxes (H.264, HEVC, VP9, VP8 and MPEG-2 in hardware where
+     * the kernel's decoders run, otherwise everything in software) */
     int box = !strcmp(board, "h96maxplus");
     if (!strcmp(board, "rpi3b") || box) {
         int hw = G.set.v_hw && video_hw_h264_available();
+        int st = G.set.v_hw && video_hw_stateless() &&
+                 (!strcmp(c, "h264") || !strcmp(c, "hevc") || !strcmp(c, "vp9") || !strcmp(c, "vp8") ||
+                  !strcmp(c, "mpeg2video"));
         int heavy;
         if (lo > 1088 || hi > 1920)
             heavy = 1;
+        else if (st)
+            heavy = 0;
         else if (!strcmp(c, "h264"))
             heavy = hw ? (lo > 720 && t->fps > 31) : lo > 720;
         else if (!strcmp(c, "hevc") || !strcmp(c, "av1"))
@@ -3150,6 +3156,8 @@ static void activate(void)
                 mark_settings();
                 if (!G.set.v_hw)
                     toast("Hardware video decoding off");
+                else if (video_hw_stateless())
+                    toast("Hardware video decoding on");
                 else if (video_hw_h264_available())
                     toast("Hardware video decoding on (H.264)");
                 else
@@ -5146,15 +5154,17 @@ static int run_render_test(const char *prefix)
             static const struct {
                 int sheet;
                 const char *name;
-            } vs[] = { { 0, "video" }, { 1, "video-options" } };
+            } vs[] = { { 0, "video" }, { 1, "video-options" }, { 2, "video-statistics" } };
             for (size_t i = 0; i < ARRAY_LEN(vs); i++) {
-                G.vp.sheet = vs[i].sheet;
+                G.vp.sheet = vs[i].sheet == 1;
+                G.set.stats = vs[i].sheet == 2; /* the panel with the live video log */
                 ui_render_video(DIRTY_FULL);
                 snprintf(path, sizeof path, "%s-%s.ppm", prefix, vs[i].name);
                 if (gfx_save_ppm(path) < 0)
                     rc = 1;
                 printf("wrote %s\n", path);
             }
+            G.set.stats = 0;
             video_exit();
         }
         str_copy(G.vp.pending, sizeof G.vp.pending, vp);

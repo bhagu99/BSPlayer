@@ -1,0 +1,208 @@
+From: BSPlayer
+Subject: [PATCH] v4l2_request: find the decoder devices without libudev
+
+BSPlayer's system has no udev (device nodes come from devtmpfs and mdev), so
+libudev cannot be linked. The media devices are tried by name (/dev/media0
+...), and the video device of an interface is looked up in sysfs
+(/sys/dev/char/MAJOR:MINOR/uevent, DEVNAME=). Nothing else changes.
+
+Applies on top of 0001 (LibreELEC 11's V4L2 request API patch for FFmpeg 4.4,
+packages/multimedia/ffmpeg/patches/v4l2-request/ffmpeg-001-v4l2-request.patch
+at LibreELEC.tv commit c5cf9182c840762ab5715a9c377c93755758fdfc).
+---
+--- a/configure
++++ b/configure
+@@ -2925,7 +2925,7 @@
+ dxva2_deps="dxva2api_h DXVA2_ConfigPictureDecode ole32 user32"
+ ffnvcodec_deps_any="libdl LoadLibrary"
+ nvdec_deps="ffnvcodec"
+-v4l2_request_deps="linux_videodev2_h linux_media_h v4l2_timeval_to_ns libdrm libudev"
++v4l2_request_deps="linux_videodev2_h linux_media_h v4l2_timeval_to_ns libdrm"
+ vaapi_x11_deps="xlib"
+ videotoolbox_hwaccel_deps="videotoolbox pthreads"
+ videotoolbox_hwaccel_extralibs="-framework QuartzCore"
+@@ -6563,9 +6563,7 @@
+                                  die "ERROR: rkmpp requires --enable-libdrm"; }
+                              }
+ enabled v4l2_request      && { enabled libdrm ||
+-                               die "ERROR: v4l2-request requires --enable-libdrm"; } &&
+-                             { enabled libudev ||
+-                               die "ERROR: v4l2-request requires --enable-libudev"; }
++                               die "ERROR: v4l2-request requires --enable-libdrm"; }
+ enabled vapoursynth       && require_pkg_config vapoursynth "vapoursynth-script >= 42" VSScript.h vsscript_init
+ 
+ 
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -22,9 +22,12 @@
+ #include <sys/types.h>
+ #include <sys/stat.h>
+ #include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++#include <sys/ioctl.h>
+ 
+ #include <sys/sysmacros.h>
+-#include <libudev.h>
+ 
+ #include "decode.h"
+ #include "internal.h"
+@@ -519,20 +522,13 @@
+     return -1;
+ }
+ 
+-static int v4l2_request_probe_video_device(struct udev_device *device, AVCodecContext *avctx, uint32_t pixelformat, uint32_t buffersize, struct v4l2_ext_control *control, int count)
++static int v4l2_request_probe_video_device(const char *path, AVCodecContext *avctx, uint32_t pixelformat, uint32_t buffersize, struct v4l2_ext_control *control, int count)
+ {
+     V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
+     int ret = AVERROR(EINVAL);
+     struct v4l2_capability capability = {0};
+     unsigned int capabilities = 0;
+ 
+-    const char *path = udev_device_get_devnode(device);
+-    if (!path) {
+-        av_log(avctx, AV_LOG_ERROR, "%s: get video device devnode failed\n", __func__);
+-        ret = AVERROR(EINVAL);
+-        goto fail;
+-    }
+-
+     ctx->video_fd = open(path, O_RDWR | O_NONBLOCK, 0);
+     if (ctx->video_fd < 0) {
+         av_log(avctx, AV_LOG_ERROR, "%s: opening %s failed, %s (%d)\n", __func__, path, strerror(errno), errno);
+@@ -660,23 +656,37 @@
+     return ret;
+ }
+ 
+-static int v4l2_request_probe_media_device(struct udev_device *device, AVCodecContext *avctx, uint32_t pixelformat, uint32_t buffersize, struct v4l2_ext_control *control, int count)
++/* /dev node of a character device, from the kernel's sysfs entry */
++static int v4l2_request_devnode(unsigned int major, unsigned int minor, char *path, size_t size)
++{
++    char name[96], line[128];
++    FILE *f;
++    int ret = -1;
++
++    snprintf(name, sizeof(name), "/sys/dev/char/%u:%u/uevent", major, minor);
++    f = fopen(name, "r");
++    if (!f)
++        return -1;
++    while (fgets(line, sizeof(line), f)) {
++        if (!strncmp(line, "DEVNAME=", 8)) {
++            line[strcspn(line, "\r\n")] = 0;
++            snprintf(path, size, "/dev/%s", line + 8);
++            ret = 0;
++            break;
++        }
++    }
++    fclose(f);
++    return ret;
++}
++
++static int v4l2_request_probe_media_device(const char *path, AVCodecContext *avctx, uint32_t pixelformat, uint32_t buffersize, struct v4l2_ext_control *control, int count)
+ {
+     V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
+     int ret;
+     struct media_device_info device_info = {0};
+     struct media_v2_topology topology = {0};
+     struct media_v2_interface *interfaces = NULL;
+-    struct udev *udev = udev_device_get_udev(device);
+-    struct udev_device *video_device;
+-    dev_t devnum;
+-
+-    const char *path = udev_device_get_devnode(device);
+-    if (!path) {
+-        av_log(avctx, AV_LOG_ERROR, "%s: get media device devnode failed\n", __func__);
+-        ret = AVERROR(EINVAL);
+-        goto fail;
+-    }
++    char video_path[160];
+ 
+     ctx->media_fd = open(path, O_RDWR, 0);
+     if (ctx->media_fd < 0) {
+@@ -727,15 +737,14 @@
+         if (interfaces[i].intf_type != MEDIA_INTF_T_V4L_VIDEO)
+             continue;
+ 
+-        devnum = makedev(interfaces[i].devnode.major, interfaces[i].devnode.minor);
+-        video_device = udev_device_new_from_devnum(udev, 'c', devnum);
+-        if (!video_device) {
+-            av_log(avctx, AV_LOG_ERROR, "%s: video_device=%p\n", __func__, video_device);
++        if (v4l2_request_devnode(interfaces[i].devnode.major, interfaces[i].devnode.minor,
++                                 video_path, sizeof(video_path)) < 0) {
++            av_log(avctx, AV_LOG_ERROR, "%s: no device node for %u:%u\n", __func__,
++                   interfaces[i].devnode.major, interfaces[i].devnode.minor);
+             continue;
+         }
+ 
+-        ret = v4l2_request_probe_video_device(video_device, avctx, pixelformat, buffersize, control, count);
+-        udev_device_unref(video_device);
++        ret = v4l2_request_probe_video_device(video_path, avctx, pixelformat, buffersize, control, count);
+ 
+         if (!ret)
+             break;
+@@ -757,11 +766,7 @@
+ {
+     V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
+     int ret = AVERROR(EINVAL);
+-    struct udev *udev;
+-    struct udev_enumerate *enumerate;
+-    struct udev_list_entry *devices;
+-    struct udev_list_entry *entry;
+-    struct udev_device *device;
++    char path[32];
+ 
+     av_log(avctx, AV_LOG_DEBUG, "%s: avctx=%p hw_device_ctx=%p hw_frames_ctx=%p\n", __func__, avctx, avctx->hw_device_ctx, avctx->hw_frames_ctx);
+ 
+@@ -769,47 +774,20 @@
+     ctx->video_fd = -1;
+     ctx->timestamp = 0;
+ 
+-    udev = udev_new();
+-    if (!udev) {
+-        av_log(avctx, AV_LOG_ERROR, "%s: allocating udev context failed\n", __func__);
+-        ret = AVERROR(ENOMEM);
+-        goto fail;
+-    }
+-
+-    enumerate = udev_enumerate_new(udev);
+-    if (!enumerate) {
+-        av_log(avctx, AV_LOG_ERROR, "%s: allocating udev enumerator failed\n", __func__);
+-        ret = AVERROR(ENOMEM);
+-        goto fail;
+-    }
+-
+-    udev_enumerate_add_match_subsystem(enumerate, "media");
+-    udev_enumerate_scan_devices(enumerate);
+-
+-    devices = udev_enumerate_get_list_entry(enumerate);
+-    udev_list_entry_foreach(entry, devices) {
+-        const char *path = udev_list_entry_get_name(entry);
+-        if (!path)
+-            continue;
+-
+-        device = udev_device_new_from_syspath(udev, path);
+-        if (!device)
++    /* the media devices by name: no libudev on this system */
++    for (int i = 0; i < 32; i++) {
++        snprintf(path, sizeof(path), "/dev/media%d", i);
++        if (access(path, F_OK) < 0)
+             continue;
+ 
+-        ret = v4l2_request_probe_media_device(device, avctx, pixelformat, buffersize, control, count);
+-        udev_device_unref(device);
+-
++        ret = v4l2_request_probe_media_device(path, avctx, pixelformat, buffersize, control, count);
+         if (!ret)
+             break;
+     }
+ 
+-    udev_enumerate_unref(enumerate);
+-
+     if (!ret)
+         ret = v4l2_request_init_context(avctx);
+ 
+-fail:
+-    udev_unref(udev);
+     return ret;
+ }
+ 

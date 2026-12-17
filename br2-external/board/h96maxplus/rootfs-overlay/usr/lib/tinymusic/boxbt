@@ -1,0 +1,269 @@
+#!/usr/bin/python3
+"""BSPlayer on an RK3328 TV box: the Bluetooth half of the Broadcom module.
+
+The chip is on UART0 (kernel driver hci_uart_bcm), but which processor pins
+switch it on differs between boards and is not documented for most. So the
+device tree leaves those pins alone and this tool drives them:
+
+  boxbt        (rcS, in the background) try the pin settings in turn; after
+               each one the Bluetooth driver is started again. The first
+               setting with which the chip answers is kept and used at once
+               on every later start. The pins are held for as long as this
+               process runs, so it stays in the background.
+
+Only pins that the makers' device trees give for Bluetooth on these boards
+are driven: GPIO1_C5, GPIO1_C7 and (last, alone) GPIO1_D2.
+
+Kept in /data/tinymusic/boxbt:
+  pins   the setting that worked, e.g. "C5=1 C7=1"
+  log    what was tried, with the serial port's counters and the chip's
+         "ready" line (CTS) after each setting
+"""
+import errno
+import fcntl
+import glob
+import os
+import re
+import struct
+import sys
+import time
+
+DIR = os.environ.get('BOXBT_DIR', '/data/tinymusic/boxbt')
+SERDEV = 'serial0-0'
+DRIVER = '/sys/bus/serial/drivers/hci_uart_bcm'
+UART = 'ff110000'
+CHIP_LABEL = 'gpio1'
+PINS = {'C5': 21, 'C7': 23, 'D2': 26}
+
+# what is tried, in this order (pins not named are left as inputs)
+SETTINGS = [
+    'C5=1 C7=1',        # enable + wake, as Armbian has it for these boxes
+    'C5=1 C7=0',
+    'C5=0 C7=1',        # the two swapped
+    'C5=0 C7=0',        # an enable line that is active low
+    'C5=0 C7=0 D2=1',
+]
+
+GPIO_GET_CHIPINFO = 0x8044b401
+GPIO_V2_GET_LINE = 0xc250b407
+GPIO_V2_SET_VALUES = 0xc010b40f
+FLAG_OUTPUT = 8
+
+
+def log(text):
+    line = '%s %s' % (time.strftime('%H:%M:%S'), text)
+    print(line, flush=True)
+    try:
+        os.makedirs(DIR, exist_ok=True)
+        path = os.path.join(DIR, 'log')
+        if os.path.exists(path) and os.path.getsize(path) > 48000:
+            os.replace(path, path + '.old')
+        with open(path, 'a') as f:
+            f.write(line + '\n')
+    except OSError:
+        pass
+    try:
+        with open('/dev/kmsg', 'w') as f:
+            f.write('<5>bsplayer: bluetooth pins: %s\n' % text)
+    except OSError:
+        pass
+
+
+def read(path, default=''):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def parse(setting):
+    """'C5=1 C7=0' -> {'C5': 1, 'C7': 0}"""
+    out = {}
+    for part in setting.split():
+        name, _, val = part.partition('=')
+        if name not in PINS or val not in ('0', '1'):
+            raise ValueError(setting)
+        out[name] = int(val)
+    return out
+
+
+# ---------------------------------------------------------------- the box
+
+class Box:
+    """The hardware, behind the few calls the search needs."""
+
+    def __init__(self):
+        self.chip = None
+        self.fds = {}           # pin name -> line fd
+        self.kmsg = None
+
+    def present(self):
+        return os.path.basename(os.path.realpath('/sys/bus/serial/devices/%s/driver' % SERDEV)) == 'hci_uart_bcm'
+
+    def own_pins(self):
+        """False when the device tree gives the driver the pins itself."""
+        node = '/sys/bus/serial/devices/%s/of_node' % SERDEV
+        return os.path.isdir(node) and not os.path.exists(node + '/shutdown-gpios')
+
+    def open_chip(self):
+        for path in sorted(glob.glob('/dev/gpiochip*')):
+            try:
+                fd = os.open(path, os.O_RDWR)
+            except OSError:
+                continue
+            buf = bytearray(68)
+            try:
+                fcntl.ioctl(fd, GPIO_GET_CHIPINFO, buf)
+            except OSError:
+                os.close(fd)
+                continue
+            label = bytes(buf[32:64]).split(b'\0')[0].decode('latin-1')
+            if label == CHIP_LABEL:
+                self.chip = fd
+                return True
+            os.close(fd)
+        return False
+
+    def drive(self, name, value):
+        """Makes pin 'name' an output with 'value' (None: lets go of it)."""
+        if value is None:
+            fd = self.fds.pop(name, None)
+            if fd is not None:
+                os.close(fd)
+            return
+        if name not in self.fds:
+            req = bytearray(592)
+            struct.pack_into('<I', req, 0, PINS[name])
+            req[256:256 + 11] = b'bsplayer-bt'
+            struct.pack_into('<Q', req, 288, FLAG_OUTPUT)
+            struct.pack_into('<I', req, 560, 1)
+            fcntl.ioctl(self.chip, GPIO_V2_GET_LINE, req)
+            self.fds[name] = struct.unpack_from('<i', req, 588)[0]
+        fcntl.ioctl(self.fds[name], GPIO_V2_SET_VALUES, struct.pack('<QQ', 1 if value else 0, 1))
+
+    def uart(self):
+        """The serial port's line in /proc/tty/driver/*: tx/rx counts and
+        the modem lines (CTS = the chip says it is ready)."""
+        for path in glob.glob('/proc/tty/driver/*'):
+            try:
+                with open(path) as f:
+                    for line in f:
+                        if UART in line.lower():
+                            return ' '.join(line.split()[1:])
+            except OSError:
+                continue
+        return 'no entry for the port in /proc/tty/driver'
+
+    def mark(self):
+        """Remembers where the kernel log ends now."""
+        if self.kmsg is None:
+            self.kmsg = os.open('/dev/kmsg', os.O_RDONLY | os.O_NONBLOCK)
+        os.lseek(self.kmsg, 0, os.SEEK_END)
+
+    def kernel_lines(self):
+        out = []
+        while True:
+            try:
+                rec = os.read(self.kmsg, 8192)
+            except OSError as e:
+                if e.errno == errno.EPIPE:      # records were overwritten: go on
+                    continue
+                break
+            if not rec:
+                break
+            out.append(rec.decode('utf-8', 'replace').split(';', 1)[-1].split('\n')[0])
+        return out
+
+    def rebind(self):
+        for what in ('unbind', 'bind'):
+            try:
+                with open('%s/%s' % (DRIVER, what), 'w') as f:
+                    f.write(SERDEV)
+            except OSError as e:
+                if what == 'bind':
+                    log('could not start the Bluetooth driver again: %s' % (e.strerror or e))
+            time.sleep(0.3)
+
+    def sleep(self, seconds):
+        time.sleep(seconds)
+
+
+def answered(box, seconds):
+    """Waits for the driver's verdict after a rebind: True (the chip
+    answered), False (it did not), with the kernel lines that say so."""
+    end = time.monotonic() + seconds
+    seen = []
+    while time.monotonic() < end:
+        for line in box.kernel_lines():
+            if 'Bluetooth: hci' not in line:
+                continue
+            seen.append(line.strip())
+            if re.search(r'BCM: chip id|BCM\d{4,5}\w* ', line):
+                return True, seen
+            if re.search(r'Reset failed|BCM: Read verbose config info failed', line):
+                return False, seen
+        box.sleep(0.25)
+    return False, seen
+
+
+def try_setting(box, setting):
+    want = parse(setting)
+    # everything off first, so that a chip left half started begins again
+    for name in PINS:
+        if name in want or name in box.fds:
+            box.drive(name, 0 if name in want else None)
+    box.sleep(0.3)
+    for name, val in want.items():
+        box.drive(name, val)
+    box.sleep(0.5)
+    before = box.uart()
+    box.mark()
+    box.rebind()
+    ok, seen = answered(box, 8)
+    log('%s: %s | port before: %s | after: %s%s' % (
+        setting, 'the chip ANSWERED' if ok else 'no answer', before, box.uart(),
+        '' if ok or not seen else ' | ' + seen[-1][-70:]))
+    return ok
+
+
+def search(box):
+    saved = read(os.path.join(DIR, 'pins'))
+    order = ([saved] if saved in SETTINGS else []) + [s for s in SETTINGS if s != saved]
+    for setting in order:
+        if try_setting(box, setting):
+            if setting != saved:
+                os.makedirs(DIR, exist_ok=True)
+                with open(os.path.join(DIR, 'pins'), 'w') as f:
+                    f.write(setting + '\n')
+                log('kept: %s' % setting)
+            return setting
+    # nothing worked: back to the first setting, which is what 1.14.x had
+    try_setting(box, SETTINGS[0])
+    log('the Bluetooth chip answered with none of %d pin settings' % len(SETTINGS))
+    return None
+
+
+def main():
+    box = Box()
+    end = time.monotonic() + 15
+    while not box.present() and time.monotonic() < end:
+        time.sleep(0.5)
+    if not box.present():
+        return              # no Broadcom Bluetooth on this box
+    if not box.own_pins():
+        return
+    if not box.open_chip():
+        log('no GPIO controller "%s"' % CHIP_LABEL)
+        return
+    try:
+        search(box)
+    except OSError as e:
+        log('stopped: %s' % (e.strerror or e))
+    # the pins are only held while their file descriptors are open
+    while True:
+        time.sleep(3600)
+
+
+if __name__ == '__main__':
+    main()

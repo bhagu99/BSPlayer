@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,16 +14,50 @@
 #include <time.h>
 #include <unistd.h>
 
+#define VLOG_N 6
+static struct {
+    pthread_mutex_t lk;
+    char line[VLOG_N][200];
+    long sec[VLOG_N];
+    int head, n;
+} VL = { .lk = PTHREAD_MUTEX_INITIALIZER };
+
 void tm_log(const char *fmt, ...)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    fprintf(stderr, "[%6ld.%03ld] ", (long)ts.tv_sec, ts.tv_nsec / 1000000L);
+    char b[600];
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    vsnprintf(b, sizeof b, fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    fprintf(stderr, "[%6ld.%03ld] %s\n", (long)ts.tv_sec, ts.tv_nsec / 1000000L, b);
+    if (!strncmp(b, "video: ", 7)) { /* kept for the statistics panel */
+        pthread_mutex_lock(&VL.lk);
+        int i = (VL.head + VL.n) % VLOG_N;
+        if (VL.n == VLOG_N)
+            VL.head = (VL.head + 1) % VLOG_N;
+        else
+            VL.n++;
+        str_copy(VL.line[i], sizeof VL.line[i], b + 7);
+        VL.sec[i] = (long)ts.tv_sec;
+        pthread_mutex_unlock(&VL.lk);
+    }
+}
+
+int tm_log_video(char (*out)[200], int *age, int max)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    pthread_mutex_lock(&VL.lk);
+    int n = MIN(VL.n, max), skip = VL.n - n;
+    for (int k = 0; k < n; k++) {
+        int i = (VL.head + skip + k) % VLOG_N;
+        str_copy(out[k], sizeof out[k], VL.line[i]);
+        age[k] = (int)((long)ts.tv_sec - VL.sec[i]);
+    }
+    pthread_mutex_unlock(&VL.lk);
+    return n;
 }
 
 int64_t now_ms(void)

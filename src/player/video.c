@@ -24,6 +24,7 @@
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +35,8 @@
 
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/hwcontext_drm.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
@@ -58,6 +61,12 @@ typedef struct {
     vbuf_t vb;
     int cx, cy, cw, ch; /* part of vb to show */
     int bt709;
+    /* a hardware decoder's own picture on the video layer, not copied: hb
+     * is the display's view of the decoder's buffer, and hwf keeps the
+     * decoder from writing the next picture into it. Video thread only. */
+    int hwpic;
+    vbuf_t hb;
+    AVFrame *hwf;
 } slot_t;
 
 typedef struct pnode {
@@ -101,6 +110,7 @@ static struct {
 
     char codec[40];
     int hw, failed;
+    int direct; /* the newest picture came from the decoder without a copy */
     long nshown, ndropped;
 } V = {
     .lk = PTHREAD_MUTEX_INITIALIZER,
@@ -173,7 +183,7 @@ static void begin(const AVCodecParameters *par, int tb_num, int tb_den, double t
     V.eof = 0;
     V.active = 1;
     V.par_serial++;
-    V.hw = V.failed = 0;
+    V.hw = V.failed = V.direct = 0;
     V.codec[0] = 0;
     V.nshown = V.ndropped = 0;
     pthread_cond_broadcast(&V.cv);
@@ -335,15 +345,133 @@ fail:
     return NULL;
 }
 
+/* ---- "stateless" hardware decoders (V4L2 request API; the RK3328's rkvdec
+ * and Hantro). FFmpeg's own decoder reads the stream and hands the kernel
+ * one picture at a time; the pictures come back as DRM buffers
+ * (AV_PIX_FMT_DRM_PRIME). Only an FFmpeg built with these decoders lists
+ * them (the TV box image), and whether the kernel's decoder takes a given
+ * stream is known only when the first picture is decoded: FFmpeg then asks
+ * pick_drm() again without the DRM format, which sets *refused, and the
+ * caller reopens the software decoder and gives it the same packet. */
+
+/* Why a stateless decoder was not used is said by FFmpeg only (which device
+ * it tried, which request the kernel refused). Those error lines go to the
+ * player's log, and so into the diagnostics report: at most hwlog_left per
+ * opened decoder. Everything else is left to FFmpeg's own printing. */
+static int hwlog_left;
+
+static void ff_log(void *avcl, int level, const char *fmt, va_list vl)
+{
+    if (level <= AV_LOG_ERROR && hwlog_left > 0) {
+        char b[320];
+        va_list c;
+        va_copy(c, vl);
+        vsnprintf(b, sizeof b, fmt, c);
+        va_end(c);
+        if (strstr(b, "v4l2_request") || strstr(b, "hwaccel")) {
+            b[strcspn(b, "\r\n")] = 0;
+            hwlog_left--;
+            LOG("video: ffmpeg: %s", b);
+            return;
+        }
+    }
+    av_log_default_callback(avcl, level, fmt, vl);
+}
+
+static int drm_hwaccel(const AVCodec *c)
+{
+    for (int i = 0; c; i++) {
+        const AVCodecHWConfig *h = avcodec_get_hw_config(c, i);
+        if (!h)
+            break;
+        if (h->device_type == AV_HWDEVICE_TYPE_DRM && h->pix_fmt == AV_PIX_FMT_DRM_PRIME &&
+            (h->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))
+            return 1;
+    }
+    return 0;
+}
+
+static int stateless_codec(enum AVCodecID id)
+{
+    return id == AV_CODEC_ID_H264 || id == AV_CODEC_ID_HEVC || id == AV_CODEC_ID_VP9 || id == AV_CODEC_ID_VP8 ||
+           id == AV_CODEC_ID_MPEG2VIDEO;
+}
+
+/* the kernel's first media device: there when a decoder driver is loaded
+ * (TM_MEDIA_NODE: another file, for tests on a machine without decoders) */
+static int media_node(void)
+{
+    const char *e = getenv("TM_MEDIA_NODE");
+    return access(e && *e ? e : "/dev/media0", F_OK) == 0;
+}
+
+int video_hw_stateless(void)
+{
+    return media_node() && drm_hwaccel(avcodec_find_decoder(AV_CODEC_ID_H264));
+}
+
+static enum AVPixelFormat pick_drm(AVCodecContext *cc, const enum AVPixelFormat *fmts)
+{
+    for (const enum AVPixelFormat *p = fmts; *p != AV_PIX_FMT_NONE; p++)
+        if (*p == AV_PIX_FMT_DRM_PRIME)
+            return *p;
+    if (cc->opaque)
+        *(int *)cc->opaque = 1;
+    return AV_PIX_FMT_NONE;
+}
+
+static AVCodecContext *try_open_drm(const AVCodec *c, const AVCodecParameters *par, AVRational tb, int *refused)
+{
+    static AVBufferRef *dev; /* video thread only; lives as long as the program */
+    /* no device name: the decoders are found through /dev/media*, not through a display */
+    if (!dev && av_hwdevice_ctx_create(&dev, AV_HWDEVICE_TYPE_DRM, NULL, NULL, 0) < 0) {
+        dev = NULL;
+        return NULL;
+    }
+    AVCodecContext *cc = avcodec_alloc_context3(c);
+    if (!cc)
+        return NULL;
+    if (avcodec_parameters_to_context(cc, par) < 0 || !(cc->hw_device_ctx = av_buffer_ref(dev)))
+        goto fail;
+    cc->pkt_timebase = tb;
+    cc->get_format = pick_drm;
+    cc->opaque = refused;
+    cc->extra_hw_frames = NSLOT + 2; /* pictures stay in the slots while they are shown */
+    cc->thread_count = 1;
+    *refused = 0;
+    hwlog_left = 40;
+    if (avcodec_open2(cc, c, NULL) < 0)
+        goto fail;
+    return cc;
+fail:
+    avcodec_free_context(&cc);
+    return NULL;
+}
+
 int video_hw_h264_available(void)
 {
+    if (video_hw_stateless())
+        return 1;
     return avcodec_find_decoder_by_name("h264_v4l2m2m") != NULL && access("/dev/video10", F_OK) == 0;
 }
 
+/* refused: where a stateless decoder reports that it does not take the
+ * stream (NULL = such decoders are not tried) */
 static AVCodecContext *open_decoder(const AVCodecParameters *par, AVRational tb, int want_hw, int live, int *hw, char *name,
-                                    size_t nn)
+                                    size_t nn, int *refused)
 {
     *hw = 0;
+    /* 8-bit 4:2:0 only: that is the picture format the video layer takes */
+    if (want_hw && refused && !live && stateless_codec(par->codec_id) &&
+        (par->format == AV_PIX_FMT_YUV420P || par->format == AV_PIX_FMT_YUVJ420P) && media_node()) {
+        const AVCodec *c = avcodec_find_decoder(par->codec_id);
+        AVCodecContext *cc = drm_hwaccel(c) ? try_open_drm(c, par, tb, refused) : NULL;
+        if (cc) {
+            *hw = 2;
+            snprintf(name, nn, "%s_v4l2request", c->name);
+            return cc;
+        }
+    }
     if (want_hw && par->codec_id == AV_CODEC_ID_H264 && par->width <= 1920 && par->height <= 1088) {
         const AVCodec *c = avcodec_find_decoder_by_name("h264_v4l2m2m");
         AVCodecContext *cc = c ? try_open(c, par, tb, 1, live) : NULL;
@@ -669,7 +797,11 @@ typedef struct {
     AVCodecContext *cc;
     conv_t cv;
     int yuv_failed; /* the video layer buffers could not be made: pixels */
-    int hw;
+    int hw;         /* 1 = V4L2 M2M decoder, 2 = stateless decoder (DRM pictures) */
+    int hw_refused; /* the stateless decoder does not take this stream */
+    int no_import;  /* its pictures cannot go to the video layer as they are: copied */
+    int told;       /* the log has the way the pictures take */
+    AVFrame *swf;   /* a DRM picture copied to ordinary memory */
     int skip_level;  /* 0 normal, 1 no loop filter, 2 also skip non-reference pictures */
     int64_t last_conv; /* ms */
     double last_pts;
@@ -693,6 +825,85 @@ static void adapt_skip(vdec_t *d, double lag)
         d->cc->skip_loop_filter = lvl >= 1 ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
         d->cc->skip_frame = lvl >= 2 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
     }
+}
+
+/* the slot's hardware picture, if it holds one: the display's view first,
+ * then the decoder gets its buffer back. Video thread, slot not on screen. */
+static void slot_drop_hw(slot_t *s)
+{
+    gfx_vbuf_destroy(&s->hb);
+    av_frame_free(&s->hwf);
+    s->hwpic = 0;
+}
+
+/* before a decoder is closed: its pictures go back to it. A slot that is
+ * still on the screen keeps the display's view of the buffer (the memory
+ * stays valid through it, and nothing writes to it any more) until the slot
+ * is used again. Video thread, not locked. */
+static void slots_drop_hw(void)
+{
+    pthread_mutex_lock(&V.lk);
+    for (int i = 0; i < NSLOT; i++) {
+        slot_t *s = &V.slot[i];
+        if (s->state == SL_FREE)
+            slot_drop_hw(s);
+        else
+            av_frame_free(&s->hwf);
+    }
+    pthread_mutex_unlock(&V.lk);
+}
+
+/* a decoder's DRM picture -> video layer picture in slot s, without a copy */
+static int import_drm(const AVFrame *f, slot_t *s, int sw, int sh, int fit)
+{
+    const AVDRMFrameDescriptor *dd = (const AVDRMFrameDescriptor *)f->data[0];
+    if (!dd || dd->nb_objects != 1 || dd->nb_layers != 1)
+        return -1;
+    uint64_t mod = dd->objects[0].format_modifier;
+    if (mod != 0 && mod != 0x00ffffffffffffffULL) /* linear, or not stated */
+        return -1;
+    const AVDRMLayerDescriptor *l = &dd->layers[0];
+    int n = l->nb_planes;
+    if (n < 1 || n > 3)
+        return -1;
+    uint32_t pitches[3] = { 0 }, offsets[3] = { 0 };
+    for (int i = 0; i < n; i++) {
+        if (l->planes[i].object_index != 0 || l->planes[i].pitch <= 0 || l->planes[i].offset < 0)
+            return -1;
+        pitches[i] = (uint32_t)l->planes[i].pitch;
+        offsets[i] = (uint32_t)l->planes[i].offset;
+    }
+    /* hardware pictures are cropped at the right and bottom by their size,
+     * at the left and top by these two */
+    int cl = (int)f->crop_left, ct = (int)f->crop_top;
+    int w = f->width & ~1, h = f->height & ~1;
+    if (w < 2 || h < 2 || cl < 0 || ct < 0)
+        return -1;
+    if (gfx_vbuf_import(&s->hb, cl + w, ct + h, l->format, dd->objects[0].fd, pitches, offsets, n) < 0)
+        return -1;
+    s->hwf = av_frame_clone(f);
+    if (!s->hwf) {
+        gfx_vbuf_destroy(&s->hb);
+        return -1;
+    }
+    geometry(w, h, f->sample_aspect_ratio, 0, sw, sh, fit, &s->cx, &s->cy, &s->cw, &s->ch, &s->w, &s->h);
+    s->cx += cl;
+    s->cy += ct;
+    s->bt709 = f->colorspace == AVCOL_SPC_BT709 || (f->colorspace == AVCOL_SPC_UNSPECIFIED && h > 576);
+    s->hwpic = 1;
+    return 0;
+}
+
+/* a DRM picture copied to ordinary memory, for the ways that read pixels */
+static const AVFrame *drm_to_cpu(vdec_t *d, const AVFrame *f)
+{
+    if (!d->swf && !(d->swf = av_frame_alloc()))
+        return NULL;
+    av_frame_unref(d->swf);
+    if (av_hwframe_transfer_data(d->swf, f, 0) < 0)
+        return NULL;
+    av_frame_copy_props(d->swf, f);
+    return d->swf;
 }
 
 static void handle_frame(vdec_t *d, AVFrame *f, uint32_t gen)
@@ -744,30 +955,63 @@ static void handle_frame(vdec_t *d, AVFrame *f, uint32_t gen)
     int planes = V.planes && !rot && !d->yuv_failed;
     int want = V.planes;
     pthread_mutex_unlock(&V.lk);
-    if (d->frames == 0) /* once per video: which way its pictures go */
-        LOG("video: pictures %s%s", planes ? "go to the display's video layer" : "are drawn by the processor",
-            planes ? "" : !want ? " (no video layer)" : rot ? " (rotated video)" : " (no video layer buffer)");
+    slot_drop_hw(s); /* the picture this slot held before */
 
     int w = 0, h = 0, ok = 0;
-    if (planes) {
-        ok = render_yuv(&d->cv, f, s, sw, sh, fit) == 0;
+    int drm = f->format == AV_PIX_FMT_DRM_PRIME, direct = 0;
+    const AVFrame *df = f; /* the picture in ordinary memory */
+    if (drm) {
+        if (planes && !d->no_import) {
+            errno = 0;
+            direct = ok = import_drm(f, s, sw, sh, fit) == 0;
+            if (ok) {
+                w = s->w;
+                h = s->h;
+            } else {
+                LOG("video: the display does not take the decoder's pictures as they are (%s), copying them",
+                    errno ? strerror(errno) : "another picture layout");
+                d->no_import = 1;
+            }
+        }
+        if (!ok && !(df = drm_to_cpu(d, f))) {
+            LOG("video: the hardware decoder's picture cannot be read");
+            d->hw_refused = 1; /* the software decoder takes over */
+            pthread_mutex_lock(&V.lk);
+            s->state = SL_FREE;
+            pthread_cond_broadcast(&V.cv);
+            pthread_mutex_unlock(&V.lk);
+            return;
+        }
+    }
+    if (!d->told) { /* once per video: which way its pictures go */
+        d->told = 1;
+        LOG("video: pictures %s%s", direct   ? "go from the decoder to the display's video layer without a copy"
+                                     : planes ? "go to the display's video layer"
+                                              : "are drawn by the processor",
+            planes ? "" : !want ? " (no video layer)" : rot ? " (rotated video)" : " (no video layer buffer)");
+    }
+    f = NULL; /* from here on: df */
+
+    if (planes && !ok) {
+        ok = render_yuv(&d->cv, df, s, sw, sh, fit) == 0;
         if (ok) {
             w = s->w;
             h = s->h;
         } else {
-            LOG("video: no video layer picture for %dx%d %s, drawing pictures instead", f->width, f->height,
-                av_get_pix_fmt_name((enum AVPixelFormat)f->format) ? av_get_pix_fmt_name((enum AVPixelFormat)f->format)
-                                                                   : "?");
+            LOG("video: no video layer picture for %dx%d %s, drawing pictures instead", df->width, df->height,
+                av_get_pix_fmt_name((enum AVPixelFormat)df->format) ? av_get_pix_fmt_name((enum AVPixelFormat)df->format)
+                                                                    : "?");
             d->yuv_failed = 1;
         }
     }
     s->yuv = ok;
     if (!ok)
-        ok = render_frame(&d->cv, f, rot, sw, sh, fit, &s->px, &s->cap, &w, &h) == 0;
+        ok = render_frame(&d->cv, df, rot, sw, sh, fit, &s->px, &s->cap, &w, &h) == 0;
     d->last_conv = now_ms();
 
     pthread_mutex_lock(&V.lk);
     if (ok && gen == V.gen && V.active && V.rq_n < NSLOT) {
+        V.direct = direct;
         s->state = SL_READY;
         s->w = w;
         s->h = h;
@@ -787,7 +1031,8 @@ static void receive_all(vdec_t *d, AVFrame *f, uint32_t gen)
     while (avcodec_receive_frame(d->cc, f) == 0) {
         d->frames++;
         const AVPixFmtDescriptor *pd = av_pix_fmt_desc_get((enum AVPixelFormat)f->format);
-        if (f->width > 0 && f->height > 0 && pd && !(pd->flags & AV_PIX_FMT_FLAG_HWACCEL))
+        if (f->width > 0 && f->height > 0 && pd &&
+            (f->format == AV_PIX_FMT_DRM_PRIME || !(pd->flags & AV_PIX_FMT_FLAG_HWACCEL)))
             handle_frame(d, f, gen);
         av_frame_unref(f);
     }
@@ -815,14 +1060,16 @@ static void *video_main(void *arg)
             int want_hw = V.want_hw;
             live = V.live;
             pthread_mutex_unlock(&V.lk);
+            slots_drop_hw();
             avcodec_free_context(&d.cc);
             conv_free(&d.cv);
             char name[40] = "";
+            d.hw = d.hw_refused = d.no_import = d.told = 0;
             if (par) {
-                d.cc = open_decoder(par, tb, want_hw, live, &d.hw, name, sizeof name);
+                d.cc = open_decoder(par, tb, want_hw, live, &d.hw, name, sizeof name, &d.hw_refused);
                 if (d.cc)
                     LOG("video: %s %dx%d, decoder %s%s", avcodec_get_name(par->codec_id), par->width, par->height,
-                        name, d.hw ? " (hardware)" : "");
+                        name, d.hw == 2 ? " (hardware, tried with the first picture)" : d.hw ? " (hardware)" : "");
                 else
                     LOG("video: no decoder for %s", name);
             }
@@ -884,24 +1131,44 @@ static void *video_main(void *arg)
             d.last_conv = 0;
         }
         long before = d.frames;
-        int r;
-        for (int tries = 0;; tries++) {
-            r = avcodec_send_packet(d.cc, n->pkt);
-            if (r != AVERROR(EAGAIN) || tries > 200)
-                break;
+        int r = 0;
+        for (int pass = 0; d.cc; pass++) {
+            for (int tries = 0;; tries++) {
+                r = avcodec_send_packet(d.cc, n->pkt);
+                if (r != AVERROR(EAGAIN) || tries > 200)
+                    break;
+                receive_all(&d, f, g);
+                if (tries > 2)
+                    usleep(2000);
+            }
             receive_all(&d, f, g);
-            if (tries > 2)
-                usleep(2000);
+            if (!d.hw_refused || pass)
+                break;
+            /* the stateless decoder does not take this stream (known at its
+             * first picture): the software decoder gets the same packet */
+            LOG("video: the hardware decoder does not take this video, decoding in software");
+            slots_drop_hw();
+            avcodec_free_context(&d.cc);
+            char name[40] = "";
+            d.cc = open_decoder(par, tb, 0, live, &d.hw, name, sizeof name, NULL);
+            d.hw_refused = 0;
+            r = 0;
+            pthread_mutex_lock(&V.lk);
+            V.hw = 0;
+            V.failed = d.cc == NULL;
+            str_copy(V.codec, sizeof V.codec, name);
+            notify();
+            pthread_mutex_unlock(&V.lk);
         }
-        receive_all(&d, f, g);
         node_free(n);
         no_frames = d.frames > before ? 0 : no_frames + 1;
         if (d.hw && (no_frames > 90 || (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_INVALIDDATA))) {
             /* the hardware decoder does not cope with this stream */
             LOG("video: hardware decoder failed (%d), switching to software", r);
+            slots_drop_hw();
             avcodec_free_context(&d.cc);
             char name[40] = "";
-            d.cc = open_decoder(par, tb, 0, live, &d.hw, name, sizeof name);
+            d.cc = open_decoder(par, tb, 0, live, &d.hw, name, sizeof name, NULL);
             no_frames = 0;
             pthread_mutex_lock(&V.lk);
             V.hw = 0;
@@ -913,15 +1180,18 @@ static void *video_main(void *arg)
         pthread_mutex_lock(&V.lk);
     }
     pthread_mutex_unlock(&V.lk);
+    slots_drop_hw();
     avcodec_free_context(&d.cc);
     avcodec_parameters_free(&par);
     conv_free(&d.cv);
+    av_frame_free(&d.swf);
     av_frame_free(&f);
     return NULL;
 }
 
 int video_init(void)
 {
+    av_log_set_callback(ff_log);
     V.evfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     V.quit = 0;
     if (pthread_create(&V.thr, NULL, video_main, NULL) != 0)
@@ -945,6 +1215,8 @@ void video_shutdown(void)
     for (int i = 0; i < NSLOT; i++) {
         free(V.slot[i].px);
         gfx_vbuf_destroy(&V.slot[i].vb);
+        gfx_vbuf_destroy(&V.slot[i].hb);
+        av_frame_free(&V.slot[i].hwf);
         memset(&V.slot[i], 0, sizeof V.slot[i]);
     }
     V.shown = -1;
@@ -1004,7 +1276,7 @@ static void fill_out(vframe_t *out, int s) /* locked */
     out->pts = p->pts;
     out->slot = s;
     if (p->yuv) {
-        out->vb = &p->vb;
+        out->vb = p->hwpic ? &p->hb : &p->vb;
         out->sx = p->cx;
         out->sy = p->cy;
         out->sw = p->cw;
@@ -1106,6 +1378,7 @@ void video_get_info(vinfo_t *vi)
     vi->fps = V.fps;
     str_copy(vi->codec, sizeof vi->codec, V.codec);
     vi->hw = V.hw;
+    vi->direct = V.hw && V.direct;
     vi->failed = V.failed;
     vi->shown = V.nshown;
     vi->dropped = V.ndropped;
@@ -1450,7 +1723,7 @@ int video_decode_test(const char *path)
     }
     AVStream *st = fmt->streams[vi];
     char name[40] = "";
-    d.cc = open_decoder(st->codecpar, st->time_base, 0, 0, &d.hw, name, sizeof name);
+    d.cc = open_decoder(st->codecpar, st->time_base, 0, 0, &d.hw, name, sizeof name, NULL);
     if (!d.cc) {
         printf("FAIL %s: no decoder (%s)\n", path, name);
         goto out;

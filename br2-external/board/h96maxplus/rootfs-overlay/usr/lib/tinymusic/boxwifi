@@ -560,6 +560,8 @@ def wpa_events(offsets):
         rejects += data.count(b'status_code=16')
         if b'CTRL-EVENT-CONNECTED' in data or b'Associated with' in data:
             joined = True
+    if not TEST and not joined:         # joined before this was watching
+        joined = any(read('/sys/class/net/%s/operstate' % i) == 'up' for i in wifi_ifaces())
     return rejects, joined
 
 
@@ -643,10 +645,9 @@ def cmd_watch():
         idle = False
         cur = nxt
         rejects = 0
+        wpa_events(offsets)             # what came before the switch does not count
         use(cname, cur, True)
         time.sleep(0 if TEST else 6)
-        offsets = {}
-        wpa_events(offsets)
 
 
 def main():

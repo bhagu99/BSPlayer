@@ -34,6 +34,19 @@ BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/h96maxplus/patche
 BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
 BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y
 
+# ---------------------------------------------------------------- video decoders
+# The RK3328's decoders (rkvdec: H.264, HEVC, VP9; Hantro: MPEG-2, VP8) are
+# "stateless": the program parses the stream and hands the kernel one picture
+# at a time through the V4L2 request API. FFmpeg 4.4 has no such decoders, so
+# it is patched (br-patches/ffmpeg: LibreELEC 11's patch, and a small one of
+# ours because this system has no udev). Decoded pictures are DRM buffers,
+# which needs libdrm in FFmpeg. The line below replaces the common
+# BR2_PACKAGE_FFMPEG_EXTRACONF (configs/tinymusicos.fragment) and adds the
+# request API and its five decoders.
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/h96maxplus/br-patches"
+BR2_PACKAGE_LIBDRM=y
+BR2_PACKAGE_FFMPEG_EXTRACONF="--disable-avdevice --disable-avfilter --disable-doc --disable-debug --enable-swresample --disable-hwaccels --enable-v4l2-m2m --enable-v4l2-request --enable-hwaccel=h264_v4l2request,hevc_v4l2request,vp8_v4l2request,vp9_v4l2request,mpeg2_v4l2request"
+
 # ---------------------------------------------------------------- boot loader
 # Not built here: post-image.sh writes Armbian's prebuilt files
 # (board/h96maxplus/u-boot), as for the Orange Pi 5 Plus.

@@ -3,6 +3,78 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.14.4 - 2026-12-17
+
+**H96 Max+ / RK3328 TV box: videos are decoded by the processor's hardware
+decoders, and the box searches for the pins that switch its Bluetooth chip
+on. Neither has run on a box yet: the next report shows what they do.**
+
+- TV box Wi-Fi, from a 1.14.3 report: the box joined its network (on the
+  router's 5 GHz band) with the HS2734C module's settings file. The new
+  kernel messages show what failed before: with the old file, on 2.4 GHz, the
+  chip sent its authentication and got no acknowledgement ("AUTH status 5").
+  Whether 2.4 GHz works with the new file is not known yet.
+  - The file that got through is now recorded as the good one. In 1.14.3 a
+    join in the first seconds after a switch was missed, so the search went
+    on although Wi-Fi worked.
+- TV box Bluetooth, from the same report: with DMA off the serial port still
+  got no answer, and it saw a single interrupt, which is what a port looks
+  like whose other side never raises its "ready" line. So the chip is most
+  likely not switched on by the pins the image assumed.
+  - The device tree no longer names those pins. A new tool (`boxbt`) drives
+    them: it tries five settings of GPIO1_C5, GPIO1_C7 and GPIO1_D2 in turn,
+    starts the Bluetooth driver again after each, and keeps the first one
+    the chip answers with. That setting is used at once on later starts.
+  - Each attempt is logged with the port's byte counts and "ready" line; the
+    report includes the log. Not confirmed on a box: no setting may work.
+- TV box video: hardware decoding. A 1.14.3 report showed every video
+  decoded by the four processor cores ("h264_v4l2m2m: Could not find a valid
+  device"): the RK3328's decoders had no driver in the kernel, and they are
+  of a kind FFmpeg 4.4 cannot drive.
+  - Kernel: the decoder drivers are built (rkvdec for H.264, HEVC and VP9;
+    Hantro VPU for MPEG-2 and VP8).
+  - FFmpeg: these decoders take one picture at a time through the kernel's
+    V4L2 request interface. FFmpeg gets LibreELEC 11's patch for it
+    (`board/h96maxplus/br-patches/ffmpeg`) and a small patch of ours, because
+    that code looks for the devices with udev, which BSPlayer does not have.
+    Only the TV box image is built this way.
+  - Player: 8-bit H.264, HEVC, VP9, VP8 and MPEG-2 videos are tried on the
+    hardware decoder first. Its pictures go to the display's video layer as
+    they are, without being copied. Where the video layer is not in use
+    (rotated videos, a display that refuses it) they are copied and shown
+    the old way.
+  - If the decoder does not take a video, the software decoder starts with
+    the same data, so nothing is lost at the start. The reason FFmpeg gives
+    goes to the log ("video: ffmpeg: ..."), together with the line that says
+    which way the pictures take. 10-bit videos and Android Auto stay with
+    the software decoder.
+  - "Videos: hardware decoding" in the settings shows "on" on the box, and
+    the "may stutter" warning no longer appears for videos up to 1080p in
+    these formats.
+  - Tested without a box: the patched FFmpeg 4.4.4 builds with the image's
+    options, the player passes all host tests against it, and with the
+    hardware decoder forced on a machine without one the switch to software
+    works. Decoding on the box itself is untested.
+- Statistics panel ("Statistics" in the settings): while a video plays it
+  now says in one coloured line whether hardware decoding is working for
+  this video ("WORKING", "being tried", "NOT in use", "off in the
+  settings"), and shows the video part of the log live, the newest six lines with their
+  age: which decoder was opened, what FFmpeg said if the hardware decoder
+  refused the video, the switch to software, and which way the pictures
+  take. The "Video" line names that way too: "decoder's pictures on the
+  display's video layer, no copy", "copied to the display's video layer" or
+  "drawn by the processor".
+- The log line "video: pictures go to the display's video layer / are drawn
+  by the processor" was never written (a counter was checked too late). It
+  is now written once per video.
+- Diagnostics report: the serial port statistics were missing in 1.14.3 and
+  the pin list left out the serial port's pins; both are fixed.
+- Orange Pi 5 Plus: the 1.14.3 image was not built. The build could not
+  download Mesa 24.2.8: its server timed out three times and Buildroot's
+  mirror does not carry that release. The build now fetches the archive
+  itself before Buildroot starts: three rounds over three servers, each copy
+  checked against the known checksum.
+
 ## 1.14.3 - 2026-12-16
 
 **H96 Max+ / RK3328 TV box: the built-in Broadcom Wi-Fi starts with the

@@ -40,6 +40,7 @@ typedef struct {
     uint8_t *plane[3]; /* Y, U (or interleaved UV), V */
     int pitch[3];
     int w, h;
+    int imported; /* gfx_vbuf_import(): another device's memory, no map */
 } vbuf_t;
 
 /* DRM fourcc of the pictures the video plane takes (YUV420 or NV12), 0 when
@@ -48,6 +49,15 @@ uint32_t gfx_vlayer_format(void);
 /* Picture buffers: any thread. */
 int gfx_vbuf_create(vbuf_t *b, int w, int h);
 void gfx_vbuf_destroy(vbuf_t *b);
+/* A picture that already lies in another device's memory (a hardware video
+ * decoder's buffer, given as its dma-buf file) becomes a video layer picture
+ * without being copied: n planes of the DRM format fourcc at offsets[] with
+ * pitches[] in that one buffer. The file may be closed afterwards; the
+ * picture keeps the memory until gfx_vbuf_destroy(). -1 = not possible (no
+ * video layer, another picture format than gfx_vlayer_format(), refused by
+ * the display driver). Any thread. */
+int gfx_vbuf_import(vbuf_t *b, int w, int h, uint32_t fourcc, int fd, const uint32_t *pitches,
+                    const uint32_t *offsets, int n);
 /* Shows (s* = crop of b) at (d*) on the screen, b NULL = no picture, and the
  * shadow surface above it when osd is set. The first call switches the
  * display to the video layer. Blocks until the screen shows it; -1 = the

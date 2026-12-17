@@ -97,3 +97,19 @@ SSV6051P / SSV6256P (`3030:3030`), Espressif ESP8089 (`6666:1111`), Realtek RTL8
   and `regrev=1`. 1.14.3 installs it as `alt/brcmfmac4334-sdio.hs2734c.txt`, tried first
   (`alt:hs2734c`). Volumio's device tree for the H96 Max has no Bluetooth node, so the
   Bluetooth pins are still unknown; photos of the top side do not show the traces.
+- 1.14.3 report (2026-12-16): joined "Mahadev" on 5765 MHz with `alt:hs2734c`. Join steps in
+  the kernel log: with `stock` on 2437 MHz three times `event 20 (TXFAIL) status 2` and
+  `event 3 (AUTH) status 5 (no acknowledgement)`; with `alt:hs2734c` on 5 GHz AUTH, ASSOC and
+  JOIN status 0. 2.4 GHz with the HS2734C file: not seen in that start. `good` was not written
+  (the join came inside the 6 s pause after the switch; fixed in 1.14.4, which also takes an
+  interface whose `operstate` is `up` as joined). The eMMC scan ran at 3.7 MB/s while a video
+  played and found no device tree in the first 512 MB.
+- Bluetooth, 1.14.3: no DMA, same time-outs, `ttyS0` had 1 interrupt in 7 minutes: the bytes
+  sit in the FIFO because CTS is never asserted (serdev opens the port with CRTSCTS). 1.14.4:
+  the `bluetooth` node has no `shutdown-gpios` / `device-wakeup-gpios`; `boxbt` (rcS,
+  background, stays running to hold the lines) requests GPIO1_C5 / C7 / D2 through the GPIO
+  character device, tries `C5=1 C7=1`, `C5=1 C7=0`, `C5=0 C7=1`, `C5=0 C7=0`, `C5=0 C7=0 D2=1`,
+  rebinds `hci_uart_bcm` after each and looks for `BCM: chip id` in the kernel log. State in
+  `/data/tinymusic/boxbt` (`pins`, `log`). Note GPIO1_C5..D2 are also the I2S2 pins, where a
+  module's Bluetooth audio (PCM) lines usually go. If no setting works and CTS stays low, the
+  next test is the port without flow control.
