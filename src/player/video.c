@@ -46,6 +46,9 @@
 #define MAX_PKTS      3000
 #define MAX_PKT_BYTES (64u * 1024 * 1024)
 #define DUE_SLACK     0.004 /* a picture this close to its time is shown now */
+#define SKIP_LATE     0.10  /* a due picture is only passed over when it is later than this */
+#define LATE_LOG      0.025 /* a picture taken later than this gets its own log line */
+#define LATE_LINES    6     /* at most this many such lines in 10 s */
 #define LATE_DROP     0.12  /* later than this: not converted (unless nothing showed for 0.5 s) */
 
 enum { SL_FREE, SL_FILLING, SL_READY, SL_SHOWN };
@@ -117,6 +120,18 @@ static struct {
     long nlate, nstarve, nskip; /* decoder late / data came late / two due at the display */
     double dec_sum, dec_max, show_sum, show_max;
     long dec_n, show_n;
+    double due_sum, due_max; /* how long after its time a picture was taken (ms) */
+    long due_n;
+    double step_max; /* the UI thread's longest step since the last line, and its name */
+    char step[20];
+    long seq; /* counts the pictures taken */
+    /* what the UI thread did since the last picture was taken (for the line
+     * about a late picture), how late pictures were (counts by range), and
+     * how many lines about single pictures were written in this interval */
+    char trace[240];
+    long hist[5]; /* taken up to 8, 17, 33, 50 ms after its time, later */
+    int lines;
+    int64_t took_us; /* when the last picture was taken */
     int64_t rep_at;
     long rep_dropped;
     int rep_first;
@@ -143,12 +158,20 @@ static void stats_line(char *buf, size_t n, const char *head)
 {
     snprintf(buf, n,
              "video: %s%ld shown, %ld dropped (decoder late %ld, data late %ld, display %ld), file %.1f/s, "
-             "decode %.1f ms max %.0f, display %.1f ms max %.0f",
+             "decode %.1f ms max %.0f, display %.1f ms max %.0f, taken %.0f ms after its time max %.0f "
+             "(up to 8 ms: %ld, 17: %ld, 33: %ld, 50: %ld, later: %ld), longest step %s %.0f ms",
              head, V.nshown, V.ndropped, V.nlate, V.nstarve, V.nskip, V.fps,
              V.dec_n ? V.dec_sum / (double)V.dec_n : 0.0, V.dec_max,
-             V.show_n ? V.show_sum / (double)V.show_n : 0.0, V.show_max);
+             V.show_n ? V.show_sum / (double)V.show_n : 0.0, V.show_max,
+             V.due_n ? V.due_sum / (double)V.due_n : 0.0, V.due_max, V.hist[0], V.hist[1], V.hist[2], V.hist[3],
+             V.hist[4], V.step[0] ? V.step : "none", V.step_max);
+    memset(V.hist, 0, sizeof V.hist);
+    V.lines = 0;
     V.dec_sum = V.dec_max = V.show_sum = V.show_max = 0;
     V.dec_n = V.show_n = 0;
+    V.due_sum = V.due_max = V.step_max = 0;
+    V.due_n = 0;
+    V.step[0] = 0;
     V.rep_at = now_ms();
     V.rep_dropped = V.ndropped;
     V.rep_first = 0;
@@ -223,6 +246,13 @@ static void begin(const AVCodecParameters *par, int tb_num, int tb_den, double t
     V.nlate = V.nstarve = V.nskip = 0;
     V.dec_sum = V.dec_max = V.show_sum = V.show_max = 0;
     V.dec_n = V.show_n = 0;
+    V.due_sum = V.due_max = V.step_max = 0;
+    V.due_n = 0;
+    V.step[0] = 0;
+    memset(V.hist, 0, sizeof V.hist);
+    V.lines = 0;
+    V.trace[0] = 0;
+    V.took_us = 0;
     V.rep_at = now_ms();
     V.rep_dropped = 0;
     V.rep_first = 1;
@@ -853,6 +883,7 @@ typedef struct {
     int64_t last_conv; /* ms */
     int64_t waited;       /* us this packet's pictures waited for a free slot */
     int64_t starve_until; /* ms: the decoder had run out of data just before */
+    int64_t out_us;       /* when the decoder gave its last picture */
     double last_pts;
     long frames;
 } vdec_t;
@@ -974,16 +1005,31 @@ static void handle_frame(vdec_t *d, AVFrame *f, uint32_t gen)
     pthread_mutex_unlock(&V.lk);
 
     double lag = must ? 0 : audio_clock() - delay - t;
+    int64_t out_us = now_us();
+    double since = d->out_us ? (double)(out_us - d->out_us) / 1000.0 : 0; /* ms since the picture before */
+    d->out_us = out_us;
     if (!must)
         adapt_skip(d, lag);
     if (!must && lag > LATE_DROP && now_ms() - d->last_conv < 500) {
         pthread_mutex_lock(&V.lk);
         V.ndropped++;
-        if (now_ms() < d->starve_until)
+        int starved = now_ms() < d->starve_until;
+        if (starved)
             V.nstarve++; /* its data came after its time */
         else
             V.nlate++;
+        int say = V.lines < LATE_LINES, ready = V.rq_n, npkt = V.npkt;
+        if (say)
+            V.lines++;
         pthread_mutex_unlock(&V.lk);
+        /* a long time since the picture before: the decoder (or its data)
+         * stood still. A short time: the clock moved on without it. */
+        if (say)
+            LOG("video: dropped at the decoder: picture %.3f s came %.0f ms after its time (%s), %.0f ms after the "
+                "picture before it, %.0f ms of that waiting for a free place; %d pictures ready, %d packets waiting, "
+                "sound clock measured %.0f ms ago",
+                t, lag * 1000.0, starved ? "its data came late" : "data was there", since, (double)d->waited / 1000.0,
+                ready, npkt, audio_clock_age());
         return;
     }
 
@@ -1345,6 +1391,7 @@ static void fill_out(vframe_t *out, int s) /* locked */
     out->h = p->h;
     out->pts = p->pts;
     out->slot = s;
+    out->seq = V.seq;
     if (p->yuv) {
         out->vb = p->hwpic ? &p->hb : &p->vb;
         out->sx = p->cx;
@@ -1383,6 +1430,7 @@ int video_take(vframe_t *out, double *wait)
     pthread_mutex_unlock(&V.lk);
     double clk = live ? 0 : video_clock();
     int got = 0;
+    char late[520] = "";
     pthread_mutex_lock(&V.lk);
     while (live && V.rq_n > 1) { /* live: only the newest picture matters */
         V.slot[V.rq[V.rq_head]].state = SL_FREE;
@@ -1396,8 +1444,20 @@ int video_take(vframe_t *out, double *wait)
         int s = V.rq[V.rq_head];
         if (!V.need_first && V.slot[s].pts > clk + DUE_SLACK)
             break;
-        if (!V.need_first && V.rq_n > 1 && V.slot[V.rq[(V.rq_head + 1) % NSLOT]].pts <= clk + DUE_SLACK) {
-            V.slot[s].state = SL_FREE; /* the next one is due too: skip this one */
+        /* The next one is due too. A little late (the UI thread was busy for
+         * a moment): both are shown, one refresh after the other, and nothing
+         * is lost. Far behind: this one is passed over. */
+        if (!V.need_first && V.rq_n > 1 && V.slot[s].pts < clk - SKIP_LATE &&
+            V.slot[V.rq[(V.rq_head + 1) % NSLOT]].pts <= clk + DUE_SLACK) {
+            if (V.lines < LATE_LINES) {
+                V.lines++;
+                snprintf(late, sizeof late,
+                         "video: dropped at the display: picture %.3f s was %.0f ms after its time and the next one "
+                         "was due too; %.0f ms since the last picture was taken:%s",
+                         V.slot[s].pts, (clk - V.slot[s].pts) * 1000.0,
+                         V.took_us ? (double)(now_us() - V.took_us) / 1000.0 : 0.0, V.trace[0] ? V.trace : " nothing timed");
+            }
+            V.slot[s].state = SL_FREE;
             V.rq_head = (V.rq_head + 1) % NSLOT;
             V.rq_n--;
             V.ndropped++;
@@ -1406,7 +1466,27 @@ int video_take(vframe_t *out, double *wait)
         }
         if (V.shown >= 0 && V.shown != V.scan) /* still on the video layer: freed by video_scanout() */
             V.slot[V.shown].state = SL_FREE;
+        if (!V.need_first && !live) {
+            double ms = (clk - V.slot[s].pts) * 1000.0;
+            V.due_sum += ms;
+            V.due_n++;
+            if (ms > V.due_max)
+                V.due_max = ms;
+            V.hist[ms <= 8 ? 0 : ms <= 17 ? 1 : ms <= 33 ? 2 : ms <= 50 ? 3 : 4]++;
+            /* one line for a late picture: what this thread did meanwhile */
+            if (ms > LATE_LOG * 1000.0 && V.lines < LATE_LINES && !late[0]) {
+                V.lines++;
+                snprintf(late, sizeof late,
+                         "video: late: picture %.3f s taken %.0f ms after its time, %d more ready; %.0f ms since the "
+                         "last picture was taken:%s; sound clock measured %.0f ms ago",
+                         V.slot[s].pts, ms, V.rq_n - 1, V.took_us ? (double)(now_us() - V.took_us) / 1000.0 : 0.0,
+                         V.trace[0] ? V.trace : " nothing timed", audio_clock_age());
+            }
+        }
+        V.trace[0] = 0;
+        V.took_us = now_us();
         V.shown = s;
+        V.seq++;
         V.slot[s].state = SL_SHOWN;
         V.rq_head = (V.rq_head + 1) % NSLOT;
         V.rq_n--;
@@ -1424,10 +1504,17 @@ int video_take(vframe_t *out, double *wait)
         *wait = V.rq_n > 0 && !live ? V.slot[V.rq[V.rq_head]].pts - clk : -1;
     /* every 10 s while pictures are being lost (and once near the start) */
     char line[240] = "";
-    if (V.active && !live && V.nshown > 0 && now_ms() - V.rep_at >= 10000 &&
-        (V.rep_first || V.ndropped != V.rep_dropped))
-        stats_line(line, sizeof line, "");
+    if (V.active && !live && V.nshown > 0 && now_ms() - V.rep_at >= 10000) {
+        if (V.rep_first || V.ndropped != V.rep_dropped || V.hist[3] + V.hist[4] > 0 || V.lines > 0) {
+            stats_line(line, sizeof line, "");
+        } else { /* a quiet 10 s: no line, the counts start again */
+            char quiet[400];
+            stats_line(quiet, sizeof quiet, "");
+        }
+    }
     pthread_mutex_unlock(&V.lk);
+    if (late[0])
+        LOG("%s", late);
     if (line[0])
         LOG("%s", line);
     return got;
@@ -1442,13 +1529,50 @@ double video_next_wait(void)
     return has ? pts - video_clock() : -1;
 }
 
+/* locked: one more entry in the list of what happened since the last picture */
+static void trace_add(const char *what, double ms)
+{
+    size_t k = strlen(V.trace);
+    if (k + 40 < sizeof V.trace)
+        snprintf(V.trace + k, sizeof V.trace - k, " %s %.0f,", what, ms);
+}
+
+void video_note_wait(int asked_ms, int slept_ms)
+{
+    pthread_mutex_lock(&V.lk);
+    if (V.active && !V.live && slept_ms >= 3) {
+        char w[40];
+        snprintf(w, sizeof w, "sleep (asked %d)", asked_ms);
+        trace_add(w, slept_ms);
+        if (slept_ms - asked_ms > V.step_max) { /* woken later than asked for */
+            V.step_max = slept_ms - asked_ms;
+            str_copy(V.step, sizeof V.step, "overslept");
+        }
+    }
+    pthread_mutex_unlock(&V.lk);
+}
+
 void video_note_show(double ms)
 {
     pthread_mutex_lock(&V.lk);
+    if (ms >= 3)
+        trace_add("display", ms);
     V.show_sum += ms;
     V.show_n++;
     if (ms > V.show_max)
         V.show_max = ms;
+    pthread_mutex_unlock(&V.lk);
+}
+
+void video_note_step(const char *name, double ms)
+{
+    pthread_mutex_lock(&V.lk);
+    if (V.active && !V.live && ms >= 3)
+        trace_add(name, ms);
+    if (V.active && !V.live && ms > V.step_max) {
+        V.step_max = ms;
+        str_copy(V.step, sizeof V.step, name);
+    }
     pthread_mutex_unlock(&V.lk);
 }
 

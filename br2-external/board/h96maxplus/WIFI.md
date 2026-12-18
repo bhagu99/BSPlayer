@@ -124,3 +124,11 @@ SSV6051P / SSV6256P (`3030:3030`), Espressif ESP8089 (`6666:1111`), Realtek RTL8
   only). 1.14.5: `C5=1 C7=1 D2=1` first, old list unchanged behind it, an answer without D2 in
   the setting after D2 was driven is used but not kept. Each failed attempt costs about 34 s
   (unbind/bind of `hci_uart_bcm` plus the reset time-out).
+- Bluetooth, 1.14.5 report: `C5=1 C7=1 D2=1` answered at the first step (8 s), kept. An iPhone
+  paired and streamed (A2DP SBC, 44100 Hz), but bluealsa logged "Missing RTP packets" 1315
+  times, about 3 of 4 packets. `ttyS0`: rx 1037908 bytes in about 100 s of music = 10 kB/s,
+  no `oe:`/`fe:` counters. Cause: `hci_bcm` prints "No reset resource, using default baud rate"
+  and sets `oper_speed = init_speed` (115200) when the node has no `shutdown-gpios`. 1.14.6:
+  kernel patch 0003 keeps `max-speed` (1500000) and sets it in setup() after the patch file is
+  loaded (`no_early_set_baudrate`), safe here because `boxbt` holds the pins low for 1 s before
+  every bind. The firmware loaded is "BCM4334B1 37.4 MHz ExtLNA Murata VM" (build 1852).

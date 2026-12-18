@@ -329,6 +329,10 @@ void ui_render_video(int dirty); /* fullscreen video screen */
 void ui_render_aa(int dirty);    /* fullscreen Android Auto */
 void ui_render_game(int dirty);  /* fullscreen retro game */
 void ui_render_touchtest(void); /* Settings > Touch screen test */
+/* The animated logo while the player starts, shuts down or restarts.
+ * t = seconds since it began, out = 0..1 fading away at its end. */
+enum { SPLASH_START, SPLASH_OFF, SPLASH_RESTART, SPLASH_BYE };
+void ui_render_splash(int mode, double t, double out);
 int ui_bar_top(void);
 int ui_row_h(void); /* list row height in pixels */
 int osk_visible(void); /* main.c: the on-screen keyboard is up */

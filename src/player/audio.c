@@ -146,6 +146,7 @@ static int codec_channels(const AVCodecContext *cc)
 #define LOW_WATER    8192    /* decoder waits until this much room is free */
 #define PCM_LATENCY  200000  /* ALSA buffer in microseconds */
 #define PCM_LATENCY_GAME 80000 /* games: the sound must follow the buttons */
+#define CLOCK_RUN_MAX 0.10 /* s: the clock runs on this long without a new measurement */
 
 #define DEC_EOF (-1)
 #define DEC_ERR (-2)
@@ -1658,16 +1659,30 @@ double audio_clock(void)
         long played = (long)A.frames_out - A.delay;
         if (played > 0) {
             p += (double)played / A.rate;
-            /* time since the last measurement, at most one output chunk */
+            /* Time since the last measurement. The output thread measures
+             * after each chunk it has written, but it waits up to a quarter
+             * of the sound buffer (50 ms) for room: a limit of one chunk
+             * (23 ms) made the clock stand still for the rest of that wait
+             * and then jump, and video pictures were shown late. The sound
+             * buffer holds much more than this limit, so the sound really
+             * goes on for that long. */
             if (A.st.state == AS_PLAYING && !A.paused && A.upd_us) {
                 double dt = (now_us() - A.upd_us) / 1e6;
                 if (dt > 0)
-                    p += MIN(dt, (double)CHUNK_FRAMES / A.rate);
+                    p += MIN(dt, CLOCK_RUN_MAX);
             }
         }
     }
     pthread_mutex_unlock(&A.lk);
     return p;
+}
+
+double audio_clock_age(void)
+{
+    pthread_mutex_lock(&A.lk);
+    double ms = A.upd_us ? (double)(now_us() - A.upd_us) / 1000.0 : -1;
+    pthread_mutex_unlock(&A.lk);
+    return ms;
 }
 
 int audio_event_fd(void)

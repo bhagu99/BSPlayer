@@ -3482,6 +3482,7 @@ static void draw_video_osd(surface_t *s)
  * is redrawn only when that changes */
 static struct {
     int valid, was_on;
+    long seq; /* the picture the video layer shows */
     char sub[1024];
 } VL;
 
@@ -3501,22 +3502,34 @@ static int render_video_planes(surface_t *s, const vframe_t *f, int dirty)
         hits_clear(HIT_DIALOG);
         hit_add(0, 0, W, H, A_V_PICTURE, 0, HIT_CONTENT);
         if (osd || VL.was_on || !VL.valid) {
+            int64_t t1 = now_ms();
             draw_clear(s, 0, 0, W, H);
             draw_video_osd(s);
+            video_note_step("controls", (double)(now_ms() - t1));
         } else {
             redraw = 0; /* nothing over the picture before or now */
         }
     }
+    /* The same picture and nothing new over it: the display shows this
+     * already. Sending it once more waits for the next refresh (up to 17 ms at
+     * 60 Hz), and the next picture may be due in that time. This is asked for
+     * once a second (the position moved on) even with nothing to draw. */
+    if (!redraw && VL.valid && gfx_vlayer_active() && f->seq == VL.seq && osd == VL.was_on)
+        return 0;
     int dx = (W - f->w) / 2, dy = (H - f->h) / 2;
     int64_t t0 = now_ms();
     if (gfx_vlayer_show(f->vb, f->sx, f->sy, f->sw, f->sh, dx, dy, f->w, f->h, f->bt709, osd) < 0)
         return -1;
     video_note_show((double)(now_ms() - t0));
     video_scanout(f->slot);
-    if (redraw)
+    if (redraw) {
+        int64_t t1 = now_ms();
         gfx_present(0, 0, W, H); /* to the overlay plane */
+        video_note_step("screen copy", (double)(now_ms() - t1));
+    }
     VL.valid = 1;
     VL.was_on = osd;
+    VL.seq = f->seq;
     str_copy(VL.sub, sizeof VL.sub, sub);
     return 0;
 }
@@ -3619,6 +3632,100 @@ void ui_render(int full)
         int y0 = H - S(BAR_H);
         gfx_present(0, y0, W, H - y0);
     }
+}
+
+/* ---------------- start-up and shut-down animation ---------------- */
+
+/* 0..1, fast at first and settling */
+static float ease_out(float x)
+{
+    x = CLAMP(x, 0.0f, 1.0f);
+    float u = 1.0f - x;
+    return 1.0f - u * u * u;
+}
+
+/* 0..1 with a small overshoot: the tile pops in */
+static float ease_pop(float x)
+{
+    x = CLAMP(x, 0.0f, 1.0f);
+    float u = x - 1.0f;
+    return 1.0f + 2.70158f * u * u * u + 1.70158f * u * u;
+}
+
+/* The brand tile pops in, the name rises under it, and five equalizer bars
+ * move while the player gets ready. On the way out everything fades: into
+ * the first screen at start-up, to black before the power goes off. Only the
+ * middle of the screen is drawn again for each step. */
+void ui_render_splash(int mode, double t, double out)
+{
+    static int last_mode = -1;
+    static double last_t;
+    static uint32_t last_bg;
+    surface_t *s = gfx_surface();
+    if (!s)
+        return;
+    frame_begin(s);
+    gfx_unclip(s);
+    int leaving = mode != SPLASH_START;
+    int o = (int)(CLAMP(out, 0.0, 1.0) * 256);
+    uint32_t end = leaving ? 0xFF000000u : C_BG; /* what the screen fades to */
+    uint32_t bg = OPAQUE(mix_rgb(C_BG, end, o));
+#define SPLASH_C(c, a) OPAQUE(mix_rgb(mix_rgb(C_BG, (c), (int)((a) * 256)), end, o))
+    int bw = MIN(W, S(620)), bh = MIN(H, S(430));
+    int bx = (W - bw) / 2, by = (H - bh) / 2;
+    int full = mode != last_mode || t < last_t || bg != last_bg;
+    last_mode = mode;
+    last_t = t;
+    last_bg = bg;
+    if (full)
+        draw_rect(s, 0, 0, W, H, bg);
+    else
+        draw_rect(s, bx, by, bw, bh, bg);
+
+    float tt = (float)t;
+    float in = leaving ? 1.0f : ease_pop(tt / 0.55f); /* the tile's size */
+    float seen = leaving ? 1.0f : ease_out(tt / 0.3f);
+    float cx = W / 2.0f, cy = H / 2.0f - S(46);
+    float beat = 0.5f + 0.5f * sinf(tt * 3.6f);
+    /* a soft halo behind the tile, breathing */
+    float hs = S(132) * in * (1.12f + 0.10f * beat);
+    draw_rrect(s, (int)(cx - hs / 2), (int)(cy - hs / 2), (int)hs, (int)hs, (int)(hs * 0.30f),
+               SPLASH_C(C_ACCENT, seen * (0.10f + 0.10f * beat)));
+    float ts = S(112) * in;
+    if (ts >= 2) {
+        draw_rrect(s, (int)(cx - ts / 2), (int)(cy - ts / 2), (int)ts, (int)ts, (int)(ts * 0.28f),
+                   SPLASH_C(C_ACCENT, seen));
+        icon_play(s, cx + ts * 0.03f, cy, ts * 0.46f, SPLASH_C(C_DARK, seen));
+    }
+    /* the name rises into place */
+    float na = leaving ? 1.0f : ease_out((tt - 0.30f) / 0.45f);
+    int ny = (int)(cy + S(84) + (1.0f - na) * S(14));
+    if (na > 0)
+        text_center(s, 1, 40, W / 2, ny, SPLASH_C(C_TEXT, na), TM_PLAYER_NAME, bw - S(40));
+    /* equalizer bars: busy at start-up, coming to rest on the way out */
+    float ba = leaving ? 1.0f : ease_out((tt - 0.55f) / 0.4f);
+    float amp = leaving ? CLAMP(1.0f - tt / 1.1f, 0.0f, 1.0f) : 1.0f;
+    int nb = 5, barw = S(7), gap = S(7), maxh = S(30);
+    int x0 = W / 2 - (nb * barw + (nb - 1) * gap) / 2, base = ny + text_h(1, 40) + S(22) + maxh;
+    for (int i = 0; ba > 0 && i < nb; i++) {
+        float v = 0.5f + 0.5f * sinf(tt * (5.2f + 0.9f * (float)i) + 1.7f * (float)i);
+        int hgt = S(5) + (int)((float)(maxh - S(5)) * v * amp);
+        draw_rrect(s, x0 + i * (barw + gap), base - hgt, barw, hgt, barw / 2, SPLASH_C(C_ACCENT, ba));
+    }
+    const char *msg = mode == SPLASH_START     ? "Starting\xE2\x80\xA6"
+                      : mode == SPLASH_OFF     ? "Shutting down\xE2\x80\xA6"
+                      : mode == SPLASH_RESTART ? "Restarting\xE2\x80\xA6"
+                                               : "";
+    if (msg[0] && ba > 0)
+        text_center(s, 0, 17, W / 2, base + S(18), SPLASH_C(C_DIM, ba), msg, bw - S(40));
+    if (mode == SPLASH_OFF)
+        text_center(s, 0, 14, W / 2, base + S(18) + text_h(0, 17) + S(6), SPLASH_C(C_FAINT, 1.0f),
+                    "Unplug when the screen goes dark", bw - S(40));
+#undef SPLASH_C
+    if (full)
+        gfx_present(0, 0, W, H);
+    else
+        gfx_present(bx, by, bw, bh);
 }
 
 /* Android Auto full screen: only the phone's picture (touch goes to the phone) */

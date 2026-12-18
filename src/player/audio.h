@@ -61,6 +61,7 @@ void audio_play_video(const char *path, double start, int paused, const video_op
 void audio_get_tracks(media_tracks_t *t);
 /* Playback position with sub-millisecond resolution (picture timing). */
 double audio_clock(void);
+double audio_clock_age(void); /* ms since the sound output last measured it (-1: never) */
 /* Plays a live ALSA capture stream (e.g. "bluealsa:DEV=..,PROFILE=a2dp") through
  * the normal output path (EQ, volume, output selection). label = shown title,
  * codec = shown format, kind = LIVE_BT or LIVE_AA. */

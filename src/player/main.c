@@ -20,6 +20,7 @@
 #include <linux/input.h>
 #include <linux/kd.h>
 #include <math.h>
+#include <pthread.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -2085,6 +2086,71 @@ static void handle_bt(void)
     G.dirty |= DIRTY_FULL;
 }
 
+/* ---------------- start-up and shut-down animation ---------------- */
+
+#define SPLASH_MIN_MS 1400 /* the start-up animation is shown at least this long */
+#define SPLASH_FADE_MS 300
+static pthread_t splash_th;
+static int splash_on;
+static volatile int splash_stop;
+static int powering; /* the power goes off or the box restarts: nothing is drawn any more */
+
+/* While the player gets ready (sound, library, input devices, Bluetooth:
+ * about 2 s on a TV box) its own thread moves the logo. Nothing else draws
+ * until splash_end(). */
+static void *splash_main(void *arg)
+{
+    (void)arg;
+    int64_t t0 = now_ms(), out0 = 0;
+    for (;;) {
+        int64_t now = now_ms();
+        if (splash_stop && !out0 && now - t0 >= SPLASH_MIN_MS)
+            out0 = now;
+        double out = out0 ? (double)(now - out0) / SPLASH_FADE_MS : 0;
+        ui_render_splash(SPLASH_START, (double)(now - t0) / 1000.0, MIN(out, 1.0));
+        if (out >= 1)
+            break;
+        usleep(25000);
+    }
+    return NULL;
+}
+
+static void splash_begin(void)
+{
+    if (!G.appliance || !gfx_ready() || getenv("TINYMUSIC_NO_SPLASH"))
+        return;
+    splash_stop = 0;
+    splash_on = pthread_create(&splash_th, NULL, splash_main, NULL) == 0;
+}
+
+static void splash_end(void)
+{
+    if (!splash_on)
+        return;
+    splash_stop = 1;
+    pthread_join(splash_th, NULL);
+    splash_on = 0;
+}
+
+/* shutting down or restarting: the logo comes to rest and fades to black */
+static void splash_leave(int mode, int ms)
+{
+    if (!gfx_ready() || G.dc_full)
+        return;
+    if (gfx_vlayer_active())
+        ui_render(1); /* back from the video layer */
+    gfx_set_cursor(0, 0, 0);
+    int64_t t0 = now_ms();
+    for (;;) {
+        int64_t el = now_ms() - t0;
+        double out = el > ms - 450 ? (double)(el - (ms - 450)) / 450.0 : 0;
+        ui_render_splash(mode, (double)el / 1000.0, MIN(out, 1.0));
+        if (el >= ms)
+            break;
+        usleep(25000);
+    }
+}
+
 /* ---------------- power ---------------- */
 
 static void power_action(int reboot)
@@ -2095,8 +2161,8 @@ static void power_action(int reboot)
         return;
     }
     audio_stop();
-    toast(reboot ? "Restarting\xE2\x80\xA6" : "Shutting down\xE2\x80\xA6 unplug when the screen goes dark");
-    ui_render(1);
+    powering = 1;
+    splash_leave(reboot ? SPLASH_RESTART : SPLASH_OFF, 2000);
     sync();
     /* BusyBox init: SIGTERM = reboot, SIGUSR2 = power off */
     kill(1, reboot ? SIGTERM : SIGUSR2);
@@ -4583,30 +4649,39 @@ static void console_graphics(int on)
 
 /* ---------------- periodic work ---------------- */
 
+/* While a video plays, the pictures are shown by this thread: a step that
+ * takes long makes them late. Each step is timed and the longest one is
+ * named in the video log line (video.c). */
+#define STEP(name, code)                                         \
+    do {                                                         \
+        int64_t step0_ = now_ms();                               \
+        code;                                                    \
+        if (G.vp.active && G.as.state == AS_PLAYING)             \
+            video_note_step(name, (double)(now_ms() - step0_)); \
+    } while (0)
+
 static int periodic(void)
 {
     int64_t now = now_ms();
     int busy = lib_busy();
     static int64_t last_bt_tick;
-    input_tick();
-    diag_check();
-    box_check();
+    STEP("input", input_tick());
+    STEP("box", diag_check(); box_check());
     padmap_tick(now_ms());
     tt_periodic(now);
     static int64_t last_touchdrv;
     if (!G.tt_pending && now - last_touchdrv >= 3000) { /* kept drivers, also after a replug */
         last_touchdrv = now;
-        touchdrv_tick();
+        STEP("touch", touchdrv_tick());
     }
     static int64_t last_aa_tick;
     if (now - last_aa_tick >= 1000) {
         last_aa_tick = now;
-        aa_tick();
+        STEP("android-auto", aa_tick());
     }
     if (G.bt_ok && now - last_bt_tick >= 1000) {
         last_bt_tick = now;
-        bt_tick();
-        handle_bt();
+        STEP("bluetooth", bt_tick(); handle_bt());
         if (live_now()) /* AVRCP position moves every second */
             G.dirty |= DIRTY_BAR;
     }
@@ -4629,7 +4704,7 @@ static int periodic(void)
     if (now >= G.net_next) {
         G.net_next = now + (NET.connecting[0] || NET.scanning ? 1000 : 2000);
         int was_online = NET.online;
-        net_tick();
+        STEP("network", net_tick());
         if (NET.connecting[0] && now - NET.connect_since > 40000) {
             char why[96];
             net_fail_reason(why, sizeof why);
@@ -4660,9 +4735,12 @@ static int periodic(void)
     if (G.vpos_seen != vpos_serial() && !G.vp.active && G.vchip == G.nchips + 1)
         vfilter_rebuild(); /* Continue watching changed */
     if (G.vpos_due && now >= G.vpos_due) {
+        int64_t s0 = now_ms();
         if (G.data_ok && vpos_save() < 0)
             LOG("main: cannot save video positions: %s", strerror(errno));
         G.vpos_due = 0;
+        if (G.vp.active)
+            video_note_step("save", (double)(now_ms() - s0));
     }
 
     audio_get_status(&G.as);
@@ -4702,7 +4780,7 @@ static int periodic(void)
     if (G.as.state == AS_PLAYING && now - G.last_pos_save > 60000)
         G.settings_due = now;
     if ((G.settings_due && now >= G.settings_due) || (G.queue_due && now >= G.queue_due))
-        save_state_now();
+        STEP("save", save_state_now());
     /* display hotplug: retry when no screen was connected at boot */
     if (!gfx_ready() && !no_display && now >= display_retry_at) {
         display_retry_at = now + 5000;
@@ -4718,7 +4796,7 @@ static int periodic(void)
 
     int timeout = G.as.state == AS_PLAYING || G.as.state == AS_LOADING ? 250 : busy ? 500 : 1000;
     if (G.vp.active)
-        timeout = MIN(timeout, video_tick(now));
+        STEP("video", timeout = MIN(timeout, video_tick(now)));
     if (toast_visible)
         timeout = (int)MIN((int64_t)timeout, MAX(G.toast_until - now, 10));
     if (G.cursor_vis)
@@ -4776,6 +4854,21 @@ static int run_render_test(const char *prefix)
         if (gfx_save_ppm(path) < 0)
             rc = 1;
         printf("wrote %s\n", path);
+    }
+    /* the start-up and shut-down animation, each at one moment */
+    {
+        static const struct {
+            int mode;
+            double t;
+            const char *name;
+        } sp[] = { { SPLASH_START, 1.3, "startup" }, { SPLASH_OFF, 0.5, "shutdown" }, { SPLASH_RESTART, 0.5, "restart" } };
+        for (size_t i = 0; i < ARRAY_LEN(sp); i++) {
+            ui_render_splash(sp[i].mode, sp[i].t, 0);
+            snprintf(path, sizeof path, "%s-%s.ppm", prefix, sp[i].name);
+            if (gfx_save_ppm(path) < 0)
+                rc = 1;
+            printf("wrote %s\n", path);
+        }
     }
     /* Home, Library and Now Playing in every theme */
     for (int t = 0; t < nthemes; t++) {
@@ -5311,6 +5404,7 @@ int main(int argc, char **argv)
             LOG("main: no display yet, running headless (retrying)");
             display_retry_at = now_ms() + 5000;
         }
+        splash_begin(); /* the logo moves while the rest starts */
     }
 
     video_init();
@@ -5351,6 +5445,7 @@ int main(int argc, char **argv)
         aa_get_status(&G.aa);
     }
     int sfd = signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC);
+    splash_end();
     G.running = 1;
     G.dirty = DIRTY_FULL;
     fprintf(stderr, "tinymusic: started\n");
@@ -5377,7 +5472,7 @@ int main(int argc, char **argv)
             if (dc_poll())
                 dc_finish();
         }
-        if (G.dirty && gfx_ready() && !G.dc_full) {
+        if (G.dirty && gfx_ready() && !G.dc_full && !powering) {
             if (G.tt_full)
                 ui_render_touchtest();
             else if (G.game_full)
@@ -5397,7 +5492,7 @@ int main(int argc, char **argv)
             if (wait >= 0)
                 timeout = MIN(timeout, CLAMP((int)(wait * 1000), 0, 250));
         }
-        if (cursor_dirty && gfx_ready() && !G.dc_full) {
+        if (cursor_dirty && gfx_ready() && !G.dc_full && !powering) {
             gfx_set_cursor(G.mouse_x, G.mouse_y, G.cursor_vis);
             cursor_dirty = 0;
         }
@@ -5414,9 +5509,12 @@ int main(int argc, char **argv)
         int in0 = n;
         n += input_pollfds(pfd + n, (int)ARRAY_LEN(pfd) - n);
 
+        int64_t poll0 = now_ms();
         int r = poll(pfd, (nfds_t)n, timeout);
         if (r < 0 && errno != EINTR)
             break;
+        if (G.vp.active && G.as.state == AS_PLAYING)
+            video_note_wait(timeout, (int)(now_ms() - poll0));
         if (r <= 0)
             continue;
         if (pfd[0].revents) {
@@ -5427,24 +5525,22 @@ int main(int argc, char **argv)
             }
         }
         if (pfd[1].revents)
-            handle_audio();
+            STEP("sound", handle_audio());
         if (pfd[2].revents & (POLLPRI | POLLERR))
-            handle_mounts(0);
-        if (pfd[3].revents) {
-            bt_dispatch();
-            handle_bt();
-        }
+            STEP("storage", handle_mounts(0));
+        if (pfd[3].revents)
+            STEP("bluetooth", bt_dispatch(); handle_bt());
         if (pfd[4].revents)
             video_take_events(); /* a new picture: taken at the top of the loop */
         if (pfd[5].revents)
             yt_take_events(); /* results: picked up by periodic() */
         if (pfd[6].revents)
-            handle_aa();
+            STEP("android-auto", handle_aa());
         if (pfd[7].revents)
             handle_games();
         if (pfd[8].revents && G.dc_full && dc_poll())
             dc_finish();
-        input_dispatch(pfd + in0, n - in0, on_input, NULL);
+        STEP("input", input_dispatch(pfd + in0, n - in0, on_input, NULL));
     }
 
     if (G.vp.active)
@@ -5454,6 +5550,10 @@ int main(int argc, char **argv)
     dc_shutdown();
     games_shutdown(); /* keeps the game's progress */
     save_state_now();
+    /* shut down from outside (power key, a terminal): a short goodbye. The
+     * shutdown script waits 3 s for the player. */
+    if (G.appliance && !no_display && !powering && !getenv("TINYMUSIC_NO_SPLASH"))
+        splash_leave(SPLASH_BYE, 900);
     aa_shutdown();
     audio_stop();
     audio_shutdown();

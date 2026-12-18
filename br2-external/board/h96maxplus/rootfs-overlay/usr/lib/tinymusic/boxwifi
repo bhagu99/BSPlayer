@@ -243,6 +243,12 @@ def cmd_scan(force=False):
         log('looking for Android\'s Wi-Fi settings in the first %d MB of %s' % (limit >> 20, dev))
         pos = 0
         while pos < limit:
+            # Wi-Fi joined a network with a settings file meanwhile: Android's
+            # are not needed, and the search slows everything else down
+            known = read(os.path.join(DIR, 'good'))
+            if known and known == read(os.path.join(DIR, 'current')):
+                log('Wi-Fi works with %s: the search is stopped at %d of %d MB' % (known, pos >> 20, limit >> 20))
+                return False
             if pos and pos % (1 << 30) == 0:
                 log('searched %d of %d MB in %d s (%d settings files so far)' % (
                     pos >> 20, limit >> 20, time.monotonic() - t0, len(nv)))

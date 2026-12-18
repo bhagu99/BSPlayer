@@ -3,7 +3,7 @@
  * audio.c opens video files: it plays their sound, which is the clock, and
  * hands the picture packets to this module. A decoder thread turns them into
  * pictures already scaled for the screen; the UI thread shows each picture
- * when the sound clock reaches it (late pictures are skipped). */
+ * when the sound clock reaches it (a picture that is far behind is skipped). */
 #ifndef TM_VIDEO_H
 #define TM_VIDEO_H
 
@@ -27,6 +27,7 @@ typedef struct {
     int sx, sy, sw, sh;
     int bt709;
     int slot;
+    long seq; /* changes with every picture taken */
 } vframe_t;
 
 typedef struct {
@@ -39,7 +40,7 @@ typedef struct {
     int failed;     /* no decoder for this picture format */
     long shown, dropped;
     /* dropped, by cause: the decoder was late, its data came late (network,
-     * drive), two pictures were due at once at the display */
+     * drive), the display was more than 0.1 s behind */
     long late, starved, skipped;
 } vinfo_t;
 
@@ -71,6 +72,10 @@ double video_clock(void);
 int video_take(vframe_t *out, double *wait);
 double video_next_wait(void);     /* seconds until the next picture is due now (-1: none queued) */
 void video_note_show(double ms);  /* how long putting a picture on the display took */
+/* how long one step of the UI thread took while a video plays: the longest
+ * one is named in the video log line */
+void video_note_step(const char *name, double ms);
+void video_note_wait(int asked_ms, int slept_ms); /* the wait for the next event: asked for and real */
 int video_current(vframe_t *out); /* the picture on screen now */
 /* Pictures for the video layer (YUV in display buffers) instead of pixels. */
 void video_set_planes(int on);

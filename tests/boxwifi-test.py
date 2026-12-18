@@ -95,6 +95,16 @@ def main():
                    BOXWIFI_FWDIR=os.path.join(tmp, 'fw'), BOXWIFI_WPA_LOGS=os.path.join(tmp, 'log'),
                    BOXWIFI_CHIP='4334', BOXWIFI_POLL='0.1')
 
+        # Wi-Fi already works with a settings file: the search stops at once
+        d0 = os.path.join(tmp, 'state0')
+        os.makedirs(d0)
+        for name in ('good', 'current'):
+            open(os.path.join(d0, name), 'w').write('alt:hs2734c\n')
+        run(dict(env, BOXWIFI_DIR=d0), 'scan')
+        check(not os.path.exists(os.path.join(d0, 'scan-done')) and
+              'the search is stopped' in open(os.path.join(d0, 'log')).read(),
+              'no search of the internal memory once Wi-Fi works with a settings file')
+
         print(run(env, 'scan').strip())
         names = sorted(os.listdir(d))
         check([n for n in names if n.startswith('nvram-')] ==

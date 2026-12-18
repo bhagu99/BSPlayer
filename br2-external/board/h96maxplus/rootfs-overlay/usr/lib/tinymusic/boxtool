@@ -496,6 +496,10 @@ def keep_wifi_settings():
         return
     t0 = time.monotonic()
     while proc.poll() is None:
+        if os.path.exists(os.path.join(state, 'good')):
+            proc.kill()
+            print('Wi-Fi works with its settings file meanwhile: the search for Android\'s is not waited for')
+            break
         if time.monotonic() - t0 > WIFI_WAIT:
             proc.kill()
             print('the search for Android\'s Wi-Fi settings was not finished after %d s: going on without' % WIFI_WAIT)

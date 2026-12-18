@@ -1,0 +1,65 @@
+From: BSPlayer
+Subject: [PATCH] Bluetooth: hci_bcm: keep max-speed without a shutdown GPIO
+
+Without a shutdown GPIO in the device tree the driver stays at the default
+115200 baud, because it cannot reset a chip that may still be at the higher
+speed. That is about 11 kB/s; A2DP music (SBC) needs about 41 kB/s. On the
+H96 Max+ box the phone then dropped three of four sound packets (bluealsa:
+"Missing RTP packets"), while the port counted 1.0 MB received in about 100 s
+of music: the port was the limit.
+
+On this box the chip is reset from user space (boxbt holds its pins low before
+every bind), so it always starts at the default speed. The speed from max-speed
+is set in setup(), after the chip has answered and the patch file is loaded,
+and the result is written to the kernel log.
+---
+--- a/drivers/bluetooth/hci_bcm.c
++++ b/drivers/bluetooth/hci_bcm.c
+@@ -623,6 +623,9 @@
+ 		err = bcm_set_baudrate(hu, speed);
+ 		if (!err)
+ 			host_set_baudrate(hu, speed);
++		/* BSPlayer: the speed in use, for the diagnostics report */
++		bt_dev_info(hu->hdev, "BCM: UART speed %u baud: %s", speed,
++			    err ? "refused, the default stays" : "set");
+ 	}
+ 
+ 	/* PCM parameters if provided */
+@@ -1534,11 +1537,17 @@
+ 	if (err)
+ 		return err;
+ 
+-	if (!bcmdev->shutdown) {
+-		dev_warn(&serdev->dev,
+-			 "No reset resource, using default baud rate\n");
+-		bcmdev->oper_speed = bcmdev->init_speed;
+-	}
++	/*
++	 * BSPlayer: without a shutdown GPIO the driver stayed at the default
++	 * 115200 baud, about 11 kB/s. A2DP music needs about 41 kB/s, so three
++	 * of four sound packets were lost. On this box a tool in user space
++	 * (boxbt) resets the chip with its pins before every bind, so the chip
++	 * always starts at the default speed and can be moved to max-speed.
++	 */
++	if (!bcmdev->shutdown)
++		dev_info(&serdev->dev,
++			 "No reset resource: %u baud once the chip has answered\n",
++			 bcmdev->oper_speed);
+ 
+ 	err = bcm_gpio_set_power(bcmdev, false);
+ 	if (err)
+@@ -1554,6 +1563,14 @@
+ 			bcmdev->oper_speed = data->max_speed;
+ 	}
+ 
++	/*
++	 * BSPlayer: the speed is changed in setup(), after the chip answered at
++	 * the default speed, not before: a chip that is still switched off then
++	 * costs one short time-out as before, not a second, longer one.
++	 */
++	if (!bcmdev->shutdown)
++		bcmdev->no_early_set_baudrate = true;
++
+ 	return hci_uart_register_device(&bcmdev->serdev_hu, &bcm_proto);
+ }
+ 

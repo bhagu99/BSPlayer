@@ -3,6 +3,80 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.14.6 - 2026-12-18
+
+**H96 Max+ / RK3328 TV box, from a 1.14.5 report: Bluetooth is there 8 s after
+power-on and a phone paired, but its music came out as clicks; videos lose
+about one picture a second.**
+
+- TV box Bluetooth sound. Cause found in the report: the Bluetooth chip's
+  serial port ran at 115200 baud, about 11 kB/s, and music (A2DP) needs about
+  41 kB/s. The port counted 1.0 MB received in about 100 s of music, which is
+  that limit, and the sound service logged missing packets 1315 times: about
+  three of four were lost. The port had no overruns or bad bytes. The kernel's
+  driver (`hci_bcm`) stays at 115200 when the device tree names no power pin
+  for the chip, whatever `max-speed` says, and this box's pins are driven by
+  `boxbt` instead.
+  - A kernel patch keeps the device tree's 1,500,000 baud: the driver changes
+    the speed after the chip has answered and its firmware is loaded. `boxbt`
+    resets the chip with its pins before every start of the driver, so the
+    chip always begins at 115200, which is what the driver's caution was about.
+  - The kernel log (and the report) now has a line `BCM: UART speed 1500000
+    baud: set`, or `refused, the default stays`.
+  - Not tested on the box. If the port loses bytes at the higher speed, the
+    report's serial port line shows it as `oe:`.
+- TV box Bluetooth pins: confirmed. With 1.14.5 the chip answered to
+  `C5=1 C7=1 D2=1` at the first step, 8 s after power-on, and the setting was
+  kept.
+- Videos, from the new counts. Ten playbacks (360p to 1080p, 24, 25 and 30
+  pictures a second): about 4 % of the pictures were lost, four of five of
+  them at the display ("two due at once"), at about the same rate for 640x360
+  as for 1920x1080. Decoding took 2 to 13 ms a picture and the display update
+  8 to 11 ms, so neither is too slow. A picture was thrown away whenever the
+  player came to it more than one picture time (33 to 42 ms) late. Three
+  things in the player that make it late were found in the code; which share
+  each had on the box is not measured:
+  - A picture that is a little late is now shown, and the next one at the
+    next refresh, instead of being thrown away. Only a picture more than
+    0.1 s behind is passed over.
+  - The sound clock, which times the pictures, stood still for up to 27 ms
+    and then jumped, about 20 times a second: it ran on for at most 23 ms
+    after each measurement, but the sound output measures only every 50 ms
+    when it waits for room in its buffer. It now runs on for up to 100 ms.
+  - Once a second the unchanged picture was sent to the display again
+    (because the position had moved on), which waits for the next refresh,
+    up to 17 ms. It is no longer sent when nothing changed.
+  - The video log line now also says how long after its time a picture was
+    taken (average and longest) and names the longest step of the player's
+    main loop (network, Bluetooth, input, drawing the controls, ...), so the
+    next report shows what is left.
+  - To find what is left: a picture taken more than 25 ms after its time,
+    and every dropped one, gets its own log line (at most six in 10 s) with
+    how late it was and what the player did since the picture before it:
+    each step of its main loop that took 3 ms or more, how long it slept and
+    how long it had asked to sleep, the display update, and how old the
+    sound clock's last measurement was. A picture dropped at the decoder
+    says how long after the picture before it came, which tells a decoder
+    that stood still from a clock that ran ahead. The 10 s line counts the
+    pictures by how late they were taken (up to 8, 17, 33, 50 ms, later).
+  - In this report an internal memory search ran in the background during
+    all the videos (see below); it used processor time, too.
+- Start-up and shut-down animation, on all boards. While the player gets
+  ready (about 2 s on the TV box, where the screen was black until now) the
+  BSPlayer tile pops in, the name rises under it and five equalizer bars
+  move, then it fades into the first screen. *Shut down* and *Restart* show
+  the same logo with the bars coming to rest and fade to black, in place of
+  the small message; a shutdown from outside the player gets a short one.
+  It uses the colours of the chosen theme. The first seconds after power-on
+  (boot loader and kernel, about 4 s on the TV box) are still black: the
+  player is not running yet. Seen on a PC only, not yet on a box.
+- TV box, the search for Android's Wi-Fi settings. On a fresh card it starts
+  at power-on, and the install waits for it. In the report Wi-Fi had joined
+  the network after one minute, and the install still waited the full
+  15 minutes; the search went on through all the video tests. The search now
+  stops as soon as Wi-Fi works with a settings file, and the install goes on
+  at once.
+
 ## 1.14.5 - 2026-12-17
 
 **H96 Max+ / RK3328 TV box, from a 1.14.4 report: the Bluetooth chip answers,

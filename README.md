@@ -18,7 +18,7 @@ It opens on a **Home** dashboard with a tile for every menu.
 | Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | since v1.3.0; in use by the user, no test report yet |
 | H96 Max+ and other RK3328 TV boxes | `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` | since v1.12.0; confirmed from the box's own reports: starts from the card, built-in Wi-Fi (5 GHz), YouTube, hardware video decoding. Bluetooth: the chip answers, pairing not yet confirmed |
 
-The current version is **1.14.5** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
+The current version is **1.14.6** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
 *Downloads* below for the files of a release).
 
 **New since 1.14.0, all on the RK3328 TV box:**
@@ -32,9 +32,14 @@ The current version is **1.14.5** (see [CHANGELOG.md](CHANGELOG.md) for every re
 * **The statistics panel says whether hardware decoding is in use** for the video that plays,
   in one coloured line, with the player's live video log under it (1.14.4) and the dropped
   pictures counted by cause: decoder late, data late, display (1.14.5).
-* **Built-in Bluetooth** of the same Broadcom modules (1.14.1 - 1.14.5): the pins that switch
+* **Start-up and shut-down animation** (1.14.6): the BSPlayer logo moves while the player
+  starts, and before the box powers off or restarts.
+* **Fewer dropped pictures** (1.14.6): a picture that is a little late is shown instead of
+  thrown away, and the sound clock that times the pictures no longer stands still and jumps.
+* **Built-in Bluetooth** of the same Broadcom modules (1.14.1 - 1.14.6): the pins that switch
   the chip on differ between boards, so a tool tries them at start. On the HS2734C box the chip
-  answers and comes up as an adapter; pairing and sound are not yet confirmed.
+  comes up 8 s after power-on and a phone pairs (1.14.5); its music was broken because the
+  chip's serial port was too slow, which 1.14.6 changes (not yet confirmed on the box).
 * **Game controller buttons** can be mapped in *Settings* (1.14.1), and *Settings* -> **About
   BSPlayer** shows the release that is running (1.14.0).
 * **Install to the internal memory** shows its progress and no longer waits on a search of the
@@ -186,15 +191,17 @@ Differences from the other boards:
   Bluetooth dongle as on the Orange Pi. Which processor pins switch the module's Bluetooth
   half on is not documented and differs between boards, so a tool (`boxbt`) tries the known
   settings at start and keeps the one the chip answers with. On the HS2734C box the chip
-  answered and came up as an adapter (1.14.4, about three minutes after power-on; 1.14.5 tries
-  that setting first). Pairing and sound over it are not yet confirmed.
+  comes up as an adapter 8 s after power-on and a phone pairs (1.14.5). Music from the phone
+  came out as clicks: the chip's serial port ran at 115200 baud, too slow for music. 1.14.6
+  runs it at 1,500,000 baud; clear sound is not yet confirmed.
 * **Videos:** since 1.14.4 H.264, HEVC, VP9, VP8 and MPEG-2 are decoded by the RK3328's
   hardware decoders (the kernel's `rkvdec` and `hantro` drivers, through FFmpeg's V4L2
   "request" decoders from LibreELEC), and the decoder's pictures are shown by the display
   chip's video layer without a copy. A video the hardware does not take is decoded by the
   processor from its first picture on, as before. Confirmed on a box with 720p and 1080p
-  H.264 from YouTube; some pictures were still dropped there, and 1.14.5 counts them by cause
-  to find out why. *Settings* -> *Videos: hardware decoding* turns it off.
+  H.264 from YouTube; about 4 % of the pictures were dropped there, most of them at the
+  display (1.14.5 counts them by cause). 1.14.6 removes three causes in the player; the
+  result on the box is not yet confirmed. *Settings* -> *Videos: hardware decoding* turns it off.
 * **Statistics:** *Settings* -> **Show system statistics** puts a small panel in the corner
   of every screen, also over a video: processor load in total and per core, its speed and
   temperature, memory, and for a video its size, decoder, whether the video layer or the
