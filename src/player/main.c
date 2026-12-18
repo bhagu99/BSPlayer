@@ -2307,6 +2307,47 @@ static void box_check(void)
     G.dirty |= DIRTY_FULL;
 }
 
+/* ---------------- RK3328 TV box: "Connect to a computer" ----------------
+ * /usr/lib/tinymusic/usbpc makes the USB 2 socket a USB device (network +
+ * serial port for a PC) and back; its status line is shown in the row. */
+#define USBPC_STATUS "/run/tinymusic/usbpc-status"
+
+static void usbpc_check(void)
+{
+    static int64_t last;
+    int64_t now = now_ms();
+    if (!G.box || now - last < 1000)
+        return;
+    last = now;
+    char line[160] = "";
+    if (read_small_file(USBPC_STATUS, line, sizeof line) <= 0)
+        return;
+    line[strcspn(line, "\r\n")] = 0;
+    if (strcmp(line, G.usbpc)) {
+        str_copy(G.usbpc, sizeof G.usbpc, line);
+        if (G.view == V_SETTINGS)
+            G.dirty |= DIRTY_FULL;
+    }
+}
+
+static void usbpc_toggle(void)
+{
+    if (!G.appliance) {
+        toast("Connect to a computer: only on the appliance");
+        return;
+    }
+    int on = G.usbpc[0] && strncmp(G.usbpc, "off", 3) && strncmp(G.usbpc, "failed", 6);
+    if (system(on ? "/usr/lib/tinymusic/usbpc off >>/tmp/log/usbpc.log 2>&1 &" : "/usr/lib/tinymusic/usbpc on >>/tmp/log/usbpc.log 2>&1 &") != 0) {
+        toast("Could not start the tool");
+        return;
+    }
+    if (on)
+        toast("The USB 2 socket is for sticks and controllers again");
+    else
+        toast("The USB 2 socket now waits for a computer (A-to-A cable). Sticks work in the other socket.");
+    G.toast_until = now_ms() + 6000;
+}
+
 static void open_dialog(int d, const char *arg)
 {
     G.dialog = d;
@@ -3280,6 +3321,7 @@ static void activate(void)
             case SET_BOX_BACKUP: box_ask(DLG_BOX_BACKUP); break;
             case SET_BOX_INSTALL: box_ask(DLG_BOX_INSTALL); break;
             case SET_BOX_RESTORE: box_ask(DLG_BOX_RESTORE); break;
+            case SET_BOX_USBPC: usbpc_toggle(); break;
             case SET_REBOOT: open_dialog(DLG_REBOOT, NULL); break;
             case SET_SHUTDOWN: open_dialog(DLG_SHUTDOWN, NULL); break;
             }
@@ -4666,7 +4708,7 @@ static int periodic(void)
     int busy = lib_busy();
     static int64_t last_bt_tick;
     STEP("input", input_tick());
-    STEP("box", diag_check(); box_check());
+    STEP("box", diag_check(); box_check(); usbpc_check());
     padmap_tick(now_ms());
     tt_periodic(now);
     static int64_t last_touchdrv;

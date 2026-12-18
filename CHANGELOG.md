@@ -3,6 +3,42 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.14.7 - 2026-12-18
+
+**H96 Max+ / RK3328 TV box: the box can be connected to a computer with a USB
+cable, so its logs can be read without carrying the SD card.**
+
+- New Settings row on the TV box: **Connect to a computer (USB 2 socket)**.
+  Switched on, the USB 2 socket stops being a socket for sticks and
+  controllers and the box becomes a USB device. A PC on an A-to-A cable sees:
+  - a network adapter (RNDIS; Windows 10 and later, Linux and macOS have the
+    driver). The box is `192.168.77.1` and gives the PC `192.168.77.2`, with no
+    route, so the PC's internet connection is not touched.
+    `http://192.168.77.1` lists the box's logs; `/report` writes a new
+    diagnostics report and returns it, `/dmesg` is the kernel log. The pages
+    are read-only.
+  - a serial port (115200) with the same login as the board's serial console.
+  The row shows the state: waiting for a computer, connected, or why it
+  failed. The setting is remembered over a restart; the other USB socket is
+  not changed. Switching off gives the socket back to sticks.
+- How: the box's USB 2 socket is on the chip's dual-role controller (dwc2),
+  which the device tree fixes as a host. A kernel patch adds a parameter
+  (`dwc2.peripheral`) that is read when the driver takes the controller;
+  `usr/lib/tinymusic/usbpc` sets it, unbinds and binds the driver, and
+  describes the USB device (configfs). With the setting off, the controller
+  is the same host as before. The kernel now has USB device support built in
+  (network, serial).
+- If the box restarts while switching on, the setting is dropped at the next
+  start-up instead of being tried again.
+- The diagnostics report has a new part "connect to a computer": the state,
+  the controller's state and speed, the tool's log.
+- **Not tested on a box.** Not known from here: whether the USB 2 socket is
+  the one on this controller (if the PC sees nothing, try the cable in the
+  other socket, and send the report), and whether Windows installs its
+  network driver without help.
+- Tests: `tests/usbpc-test.py` (the switch with folders in place of the
+  kernel's files, the log pages on a local port).
+
 ## 1.14.6 - 2026-12-18
 
 **H96 Max+ / RK3328 TV box, from a 1.14.5 report: Bluetooth is there 8 s after

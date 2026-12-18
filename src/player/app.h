@@ -89,9 +89,9 @@ enum { DIRTY_BAR = 1, DIRTY_FULL = 2, DIRTY_VIDEO = 4 /* a new picture */ };
  * internal memory of an RK3328 TV box) exist only when G.box is set: use
  * set_kind() and set_count() instead of the raw row number. */
 enum { SET_ARROWS, SET_TOUCH, SET_TOUCH_TEST, SET_V_RESUME, SET_V_NEXT, SET_V_SUBS, SET_V_FIT, SET_V_HW, SET_V_DELAY, SET_YT_QUALITY,
-       SET_YT_AUDIO, SET_YT_UPDATE, SET_RESCAN, SET_STATS, SET_PADMAP, SET_DIAG, SET_ABOUT, SET_BOX_BACKUP, SET_BOX_INSTALL, SET_BOX_RESTORE, SET_REBOOT,
+       SET_YT_AUDIO, SET_YT_UPDATE, SET_RESCAN, SET_STATS, SET_PADMAP, SET_DIAG, SET_ABOUT, SET_BOX_BACKUP, SET_BOX_INSTALL, SET_BOX_RESTORE, SET_BOX_USBPC, SET_REBOOT,
        SET_SHUTDOWN, SET_FIXED_COUNT };
-#define SET_BOX_ROWS 3
+#define SET_BOX_ROWS 4
 enum { BOX_IDLE, BOX_RUNNING, BOX_OK, BOX_FAILED };
 
 #define SUBCH_MAX 12
@@ -233,6 +233,7 @@ typedef struct {
     int box_state; /* BOX_ */
     int box_op;    /* the SET_BOX_ row that is running or ran last */
     char box_status[400]; /* the tool's last line */
+    char usbpc[160];      /* "Connect to a computer": the status line of usr/lib/tinymusic/usbpc */
     /* game pad buttons (Settings): the user presses each button in turn */
     int padmap_on;            /* the pads' buttons arrive unmapped */
     int padmap_step;          /* 0..PAD_ROLES-1: the button asked for */

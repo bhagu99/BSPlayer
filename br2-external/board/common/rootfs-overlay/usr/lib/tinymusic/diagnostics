@@ -239,6 +239,19 @@ hexdump_() { # FILE: hex bytes, 16 per line
 	fi
 	show /sys/kernel/debug/gpio
 
+	# TV box: "Connect to a computer" (usbpc): the USB 2 socket as a USB device
+	if [ -x /usr/lib/tinymusic/usbpc ]; then
+		echo; echo "### connect to a computer (usbpc)"
+		echo "status: $(cat /run/tinymusic/usbpc-status 2>/dev/null)  remembered: $(cat /data/tinymusic/usbpc 2>/dev/null)"
+		echo "dwc2.peripheral: $(cat /sys/module/dwc2/parameters/peripheral 2>&1)"
+		for u in /sys/class/udc/*; do
+			[ -e "$u" ] && echo "controller ${u##*/}: state $(cat "$u/state" 2>/dev/null), speed $(cat "$u/current_speed" 2>/dev/null)"
+		done
+		ifconfig usb0 2>&1 | head -n 4
+		show /tmp/log/usbpc.log /tmp/log/usbweb.log
+		dmesg | grep -i -E 'dwc2|ff580000|gadget|rndis|usb0|configfs' | tail -n 40
+	fi
+
 	echo; echo "=================== player log ==================="
 	show /tmp/log/tinymusic.log.1 /tmp/log/tinymusic.log /tmp/log/music-partition.log \
 		/tmp/log/diagnostics.log /tmp/log/boxtool.log

@@ -1,0 +1,80 @@
+From: BSPlayer
+Subject: [PATCH] usb: dwc2: a parameter for USB device mode on a host-only board
+
+The RK3328 TV boxes have a type A USB 2 socket on the dwc2 controller and
+their device tree says dr_mode = "host". Android on these boxes has a
+"Connect to PC" switch for the same socket. dwc2.peripheral=1, followed by
+unbinding and binding the controller, gives the same: the controller is a
+USB device until the parameter is cleared and the driver bound again.
+Without the parameter nothing changes.
+
+The B session is declared valid (as the role switch code does), because the
+socket's VBUS line may not be wired to the chip's detection pin.
+---
+diff -urN a/drivers/usb/dwc2/core.h b/drivers/usb/dwc2/core.h
+--- a/drivers/usb/dwc2/core.h	2026-12-18 08:30:01.847334593 +0000
++++ b/drivers/usb/dwc2/core.h	2026-12-18 08:30:01.850251693 +0000
+@@ -1398,6 +1398,7 @@
+ 	return (dwc2_readl(hsotg, GINTSTS) & GINTSTS_CURMODE_HOST) == 0;
+ }
+ 
++extern bool dwc2_bsp_peripheral;
+ int dwc2_drd_init(struct dwc2_hsotg *hsotg);
+ void dwc2_drd_suspend(struct dwc2_hsotg *hsotg);
+ void dwc2_drd_resume(struct dwc2_hsotg *hsotg);
+diff -urN a/drivers/usb/dwc2/drd.c b/drivers/usb/dwc2/drd.c
+--- a/drivers/usb/dwc2/drd.c	2026-12-18 08:30:01.845890593 +0000
++++ b/drivers/usb/dwc2/drd.c	2026-12-18 08:30:01.850431493 +0000
+@@ -176,8 +176,18 @@
+ 	struct usb_role_switch *role_sw;
+ 	int ret;
+ 
+-	if (!device_property_read_bool(hsotg->dev, "usb-role-switch"))
++	if (!device_property_read_bool(hsotg->dev, "usb-role-switch")) {
++		/*
++		 * BSPlayer, dwc2.peripheral=1: the session is declared valid
++		 * here, as the socket's VBUS line may not reach the chip's
++		 * detection pin on a box built as a USB host.
++		 */
++		if (dwc2_bsp_peripheral && hsotg->dr_mode == USB_DR_MODE_PERIPHERAL) {
++			hsotg->role_sw_default_mode = USB_DR_MODE_PERIPHERAL;
++			dwc2_ovr_init(hsotg);
++		}
+ 		return 0;
++	}
+ 
+ 	hsotg->role_sw_default_mode = usb_get_role_switch_default_mode(hsotg->dev);
+ 	role_sw_desc.driver_data = hsotg;
+diff -urN a/drivers/usb/dwc2/platform.c b/drivers/usb/dwc2/platform.c
+--- a/drivers/usb/dwc2/platform.c	2026-12-18 08:30:01.837890592 +0000
++++ b/drivers/usb/dwc2/platform.c	2026-12-18 08:30:01.849848093 +0000
+@@ -49,6 +49,17 @@
+  *   OTG  DEV  any    :  DEV
+  *   OTG  OTG  any    :  dr_mode
+  */
++/*
++ * BSPlayer: dwc2.peripheral=1 makes the controller a USB device (for a PC),
++ * whatever the device tree says. It is read when the driver takes the
++ * controller, so: write /sys/module/dwc2/parameters/peripheral, then unbind
++ * and bind the controller. The TV boxes' USB 2 socket is a type A one with
++ * no ID pin, and their device tree says "host".
++ */
++bool dwc2_bsp_peripheral;
++module_param_named(peripheral, dwc2_bsp_peripheral, bool, 0644);
++MODULE_PARM_DESC(peripheral, "USB device mode whatever the device tree says");
++
+ static int dwc2_get_dr_mode(struct dwc2_hsotg *hsotg)
+ {
+ 	enum usb_dr_mode mode;
+@@ -57,6 +68,11 @@
+ 	if (hsotg->dr_mode == USB_DR_MODE_UNKNOWN)
+ 		hsotg->dr_mode = USB_DR_MODE_OTG;
+ 
++	if (dwc2_bsp_peripheral) {
++		dev_info(hsotg->dev, "USB device mode asked for (dwc2.peripheral)\n");
++		hsotg->dr_mode = USB_DR_MODE_PERIPHERAL;
++	}
++
+ 	mode = hsotg->dr_mode;
+ 
+ 	if (dwc2_hw_is_device(hsotg)) {

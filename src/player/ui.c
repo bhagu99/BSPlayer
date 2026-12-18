@@ -841,6 +841,13 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
                  k == SET_BOX_BACKUP || G.box_state == BOX_RUNNING ? C_TEXT : C_DANGER);
         break;
     }
+    case SET_BOX_USBPC: {
+        /* "on: connected to a computer (http://...)", "off", "failed: ..." */
+        const char *v = G.usbpc[0] && strcmp(G.usbpc, "off") ? G.usbpc : "off (the USB 2 socket is for sticks and controllers)";
+        row_text(s, x, y, w, h, "Connect to a computer (USB 2 socket)", NULL, v, 0, sel,
+                 !strncmp(G.usbpc, "failed", 6) ? C_DANGER : C_TEXT);
+        break;
+    }
     case SET_REBOOT:
         row_text(s, x, y, w, h, "Restart", NULL, NULL, 0, sel, C_TEXT);
         break;

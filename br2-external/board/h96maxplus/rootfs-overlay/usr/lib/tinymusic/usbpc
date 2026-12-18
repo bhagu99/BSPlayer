@@ -1,0 +1,245 @@
+#!/bin/sh
+# usbpc - "Connect to a computer" for the RK3328 TV boxes.
+#
+# The box's USB 2 socket (the dwc2 controller, a host for sticks and game pads
+# as the device tree says) becomes a USB device, so a PC on an A-to-A cable
+# sees the box as
+#   - a network adapter (RNDIS; Windows 10 and later, Linux and macOS have the
+#     driver). The box is 192.168.77.1 and hands the PC 192.168.77.2;
+#     http://192.168.77.1 shows the logs and writes a diagnostics report
+#     (usbweb);
+#   - a serial port with the same login as the board's serial console.
+# The other USB sockets stay as they are.
+#
+#   usbpc on | off | toggle   switch, and remember it for the next start
+#   usbpc boot                at start-up (rcS): switch on if it was on
+#   usbpc status              the status line
+#   usbpc serve               (internal) keeps the serial login and the status
+#
+# The controller's role is fixed when its driver takes it, so the kernel has
+# a parameter (patch 0004: dwc2.peripheral) and this script unbinds and binds
+# the driver. Status line for the player: /run/tinymusic/usbpc-status.
+
+PATH=${USBPC_PATH:-/sbin:/bin:/usr/sbin:/usr/bin}
+export PATH
+SYS=${USBPC_SYS:-/sys}
+CFS=${USBPC_CONFIGFS:-/sys/kernel/config}
+STATE=${USBPC_STATE:-/data/tinymusic}
+RUN=${USBPC_RUN:-/run/tinymusic}
+LIB=${USBPC_LIB:-/usr/lib/tinymusic}
+
+CTRL=ff580000.usb
+DRV=$SYS/bus/platform/drivers/dwc2
+PARAM=$SYS/module/dwc2/parameters/peripheral
+G=$CFS/usb_gadget/bsplayer
+IP=192.168.77.1
+PEER=192.168.77.2
+FLAG=$STATE/usbpc          # holds "on": switched on at start-up
+TRY=$STATE/usbpc.trying    # a switch-on that has not finished
+STATUS=$RUN/usbpc-status
+ON=$RUN/usbpc.on           # the serve loop runs while this exists
+
+log() { echo "$(date '+%H:%M:%S' 2>/dev/null) usbpc: $*"; }
+say() { mkdir -p "$RUN"; echo "$*" > "$STATUS.new" && mv "$STATUS.new" "$STATUS"; log "status: $*"; }
+put() { echo "$1" > "$2" 2>/dev/null; } # put VALUE FILE
+
+udc_name() { ls "$SYS/class/udc" 2>/dev/null | head -n 1; }
+
+# rebind 0|1: the controller as a host (0) or as a USB device (1)
+rebind() {
+	[ -e "$PARAM" ] || { log "no $PARAM: this kernel has no USB device mode"; return 1; }
+	put "$1" "$PARAM" || { log "cannot write $PARAM"; return 1; }
+	if [ -e "$DRV/$CTRL" ]; then
+		put "$CTRL" "$DRV/unbind"
+		sleep 1
+	fi
+	put "$CTRL" "$DRV/bind" || log "bind refused (see the kernel log)"
+	log "controller $CTRL bound again, peripheral=$(cat "$PARAM" 2>/dev/null)"
+	return 0
+}
+
+gadget_up() {
+	grep -q " $CFS configfs" /proc/mounts 2>/dev/null || mount -t configfs none "$CFS" 2>/dev/null
+	mkdir -p "$G" || return 1
+	put 0x1d6b "$G/idVendor"        # Linux Foundation
+	put 0x0104 "$G/idProduct"       # multifunction composite gadget
+	put 0x0100 "$G/bcdDevice"
+	put 0x0200 "$G/bcdUSB"
+	put 0xEF "$G/bDeviceClass"      # several functions (interface association)
+	put 0x02 "$G/bDeviceSubClass"
+	put 0x01 "$G/bDeviceProtocol"
+	mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409"
+	put "BSPlayer" "$G/strings/0x409/manufacturer"
+	put "BSPlayer TV box" "$G/strings/0x409/product"
+	put "bsplayer0001" "$G/strings/0x409/serialnumber"
+	put "network + serial" "$G/configs/c.1/strings/0x409/configuration"
+	put 100 "$G/configs/c.1/MaxPower"
+
+	# the network adapter; fixed addresses, so the PC keeps one adapter
+	mkdir -p "$G/functions/rndis.usb0" || return 1
+	put 02:42:53:50:00:01 "$G/functions/rndis.usb0/host_addr"
+	put 02:42:53:50:00:02 "$G/functions/rndis.usb0/dev_addr"
+	put ef "$G/functions/rndis.usb0/class"
+	put 04 "$G/functions/rndis.usb0/subclass"
+	put 01 "$G/functions/rndis.usb0/protocol"
+	# Windows picks its RNDIS driver from these, without an .inf file
+	mkdir -p "$G/os_desc" "$G/functions/rndis.usb0/os_desc/interface.rndis"
+	put 1 "$G/os_desc/use"
+	put 0xcd "$G/os_desc/b_vendor_code"
+	put MSFT100 "$G/os_desc/qw_sign"
+	put RNDIS "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id"
+	put 5162001 "$G/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id"
+	# the serial port
+	mkdir -p "$G/functions/acm.usb0" || return 1
+
+	[ -e "$G/configs/c.1/rndis.usb0" ] || ln -s "$G/functions/rndis.usb0" "$G/configs/c.1/rndis.usb0"
+	[ -e "$G/configs/c.1/acm.usb0" ] || ln -s "$G/functions/acm.usb0" "$G/configs/c.1/acm.usb0"
+	[ -e "$G/os_desc/c.1" ] || ln -s "$G/configs/c.1" "$G/os_desc/c.1"
+
+	u=$(udc_name)
+	[ -n "$u" ] || { log "no USB device controller appeared"; return 1; }
+	put "$u" "$G/UDC" || { log "the controller $u refused the device description"; return 1; }
+	log "USB device described on $u"
+	return 0
+}
+
+gadget_down() {
+	[ -d "$G" ] || return 0
+	put "" "$G/UDC"
+	rm -f "$G/os_desc/c.1" "$G/configs/c.1/rndis.usb0" "$G/configs/c.1/acm.usb0"
+	rmdir "$G/configs/c.1/strings/0x409" "$G/configs/c.1" "$G/functions/rndis.usb0" \
+		"$G/functions/acm.usb0" "$G/strings/0x409" "$G" 2>/dev/null
+	[ -n "$USBPC_TEST" ] && rm -rf "$G"
+	return 0
+}
+
+kill_pid() { # kill_pid FILE
+	[ -s "$1" ] && kill "$(cat "$1")" 2>/dev/null
+	rm -f "$1"
+}
+
+services_up() {
+	ifn=$(cat "$G/functions/rndis.usb0/ifname" 2>/dev/null)
+	case "$ifn" in ""|*%*) ifn=usb0 ;; esac
+	ifconfig "$ifn" "$IP" netmask 255.255.255.0 up || log "could not set up $ifn"
+	cat > "$RUN/usbpc-udhcpd.conf" <<EOF
+start $PEER
+end $PEER
+max_leases 1
+interface $ifn
+lease_file $RUN/usbpc-leases
+pidfile $RUN/usbpc-udhcpd.pid
+option subnet 255.255.255.0
+option lease 600
+EOF
+	: > "$RUN/usbpc-leases"
+	udhcpd "$RUN/usbpc-udhcpd.conf" || log "udhcpd did not start"
+	if [ -f "$LIB/usbweb" ]; then
+		python3 "$LIB/usbweb" "$IP" 80 >>/tmp/log/usbweb.log 2>&1 &
+		echo $! > "$RUN/usbpc-web.pid"
+	fi
+	: > "$ON"
+	if [ -z "$USBPC_TEST" ]; then
+		"$0" serve >>/tmp/log/usbpc.log 2>&1 &
+		echo $! > "$RUN/usbpc-serve.pid"
+	fi
+}
+
+services_down() {
+	rm -f "$ON"
+	kill_pid "$RUN/usbpc-serve.pid"
+	kill_pid "$RUN/usbpc-getty.pid"
+	kill_pid "$RUN/usbpc-web.pid"
+	kill_pid "$RUN/usbpc-udhcpd.pid"
+}
+
+# the serial login, started again when it ends, and the status line
+serve() {
+	last=unknown
+	while [ -e "$ON" ]; do
+		p=$(cat "$RUN/usbpc-getty.pid" 2>/dev/null)
+		if [ -c /dev/ttyGS0 ] && { [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; }; then
+			getty -L 115200 ttyGS0 vt100 &
+			echo $! > "$RUN/usbpc-getty.pid"
+		fi
+		st=$(cat "$SYS/class/udc/$(udc_name)/state" 2>/dev/null)
+		if [ "$st" != "$last" ]; then
+			last=$st
+			if [ "$st" = configured ]; then
+				say "on: connected to a computer (http://$IP)"
+			else
+				say "on: waiting for a computer on the USB 2 socket (${st:-no state})"
+			fi
+		fi
+		sleep 2
+	done
+}
+
+start() {
+	mkdir -p "$RUN" "$STATE" /tmp/log 2>/dev/null
+	if [ -e "$ON" ]; then
+		log "already on"
+		return 0
+	fi
+	say "on: starting"
+	: > "$TRY"; sync
+	if ! rebind 1; then
+		rm -f "$TRY" "$FLAG"
+		say "failed: this system has no USB device mode"
+		return 1
+	fi
+	n=0
+	while [ -z "$(udc_name)" ] && [ $n -lt 5 ]; do sleep 1; n=$((n + 1)); done
+	if ! gadget_up; then
+		gadget_down
+		rebind 0
+		rm -f "$TRY" "$FLAG"
+		say "failed: the USB 2 socket did not become a USB device (see the report)"
+		return 1
+	fi
+	services_up
+	rm -f "$TRY"; sync
+	[ -n "$USBPC_TEST" ] && say "on: waiting for a computer on the USB 2 socket"
+	return 0
+}
+
+stop() {
+	services_down
+	gadget_down
+	rebind 0
+	say "off"
+}
+
+case "$1" in
+on)
+	mkdir -p "$STATE"; echo on > "$FLAG"
+	start
+	;;
+off)
+	rm -f "$FLAG" "$TRY"
+	stop
+	;;
+toggle)
+	if [ -e "$ON" ] || [ -s "$FLAG" ]; then exec "$0" off; else exec "$0" on; fi
+	;;
+boot)
+	[ -s "$FLAG" ] || { mkdir -p "$RUN"; echo off > "$STATUS"; exit 0; }
+	if [ -e "$TRY" ]; then
+		# the last switch-on ended in a restart: do not try it at every start-up
+		rm -f "$TRY" "$FLAG"
+		say "off: the last start did not finish, so it was switched off"
+		exit 0
+	fi
+	start
+	;;
+serve)
+	serve
+	;;
+status)
+	cat "$STATUS" 2>/dev/null || echo off
+	;;
+*)
+	echo "usage: usbpc on|off|toggle|boot|status" >&2
+	exit 2
+	;;
+esac

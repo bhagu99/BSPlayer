@@ -18,7 +18,7 @@ It opens on a **Home** dashboard with a tile for every menu.
 | Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | since v1.3.0; in use by the user, no test report yet |
 | H96 Max+ and other RK3328 TV boxes | `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` | since v1.12.0; confirmed from the box's own reports: starts from the card, built-in Wi-Fi (5 GHz), YouTube, hardware video decoding. Bluetooth: the chip answers, pairing not yet confirmed |
 
-The current version is **1.14.6** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
+The current version is **1.14.7** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
 *Downloads* below for the files of a release).
 
 **New since 1.14.0, all on the RK3328 TV box:**
@@ -32,6 +32,10 @@ The current version is **1.14.6** (see [CHANGELOG.md](CHANGELOG.md) for every re
 * **The statistics panel says whether hardware decoding is in use** for the video that plays,
   in one coloured line, with the player's live video log under it (1.14.4) and the dropped
   pictures counted by cause: decoder late, data late, display (1.14.5).
+* **Connect to a computer** (1.14.7, not yet tried on a box): a Settings row turns the USB 2
+  socket into a USB device. A PC on an A-to-A cable then sees the box as a network adapter and
+  a serial port; `http://192.168.77.1` shows the box's logs and writes a diagnostics report,
+  with no card to carry. See the TV box section.
 * **Start-up and shut-down animation** (1.14.6): the BSPlayer logo moves while the player
   starts, and before the box powers off or restarts.
 * **Fewer dropped pictures** (1.14.6): a picture that is a little late is shown instead of
@@ -202,6 +206,13 @@ Differences from the other boards:
   H.264 from YouTube; about 4 % of the pictures were dropped there, most of them at the
   display (1.14.5 counts them by cause). 1.14.6 removes three causes in the player; the
   result on the box is not yet confirmed. *Settings* -> *Videos: hardware decoding* turns it off.
+* **Connect to a computer** (1.14.7, not yet tried on a box): *Settings* -> **Connect to a
+  computer (USB 2 socket)**, then join the box's USB 2 socket and a PC with an A-to-A cable.
+  The PC gets a new network adapter and a serial port. Open `http://192.168.77.1` on the PC:
+  it lists the box's logs, and `/report` writes and shows a new diagnostics report. While the
+  row is on, sticks and controllers do not work in that socket (the other socket is not
+  changed); select the row again to switch back. If the PC sees nothing, try the box's other
+  socket.
 * **Statistics:** *Settings* -> **Show system statistics** puts a small panel in the corner
   of every screen, also over a video: processor load in total and per core, its speed and
   temperature, memory, and for a video its size, decoder, whether the video layer or the

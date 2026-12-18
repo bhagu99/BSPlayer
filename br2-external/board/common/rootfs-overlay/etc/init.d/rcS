@@ -43,6 +43,9 @@ find /sys/devices -name modalias -type f 2>/dev/null | xargs sort -u 2>/dev/null
 /usr/lib/tinymusic/network >/dev/null 2>&1 &
 [ -x /usr/lib/tinymusic/boxwifi ] && /usr/lib/tinymusic/boxwifi watch >>/tmp/log/boxwifi.log 2>&1 &
 
+# --- TV box: "Connect to a computer" (the USB 2 socket as a USB device) ----
+[ -x /usr/lib/tinymusic/usbpc ] && /usr/lib/tinymusic/usbpc boot >/tmp/log/usbpc.log 2>&1 &
+
 # --- D-Bus + Bluetooth (Bluetooth comes up in the background) ---------------
 if [ -x /usr/bin/dbus-daemon ]; then
 	mkdir -p /run/dbus /tmp/dbus

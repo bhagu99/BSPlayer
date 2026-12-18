@@ -162,6 +162,7 @@ python3 "$ROOT/tests/boxtool-test.py" | tee "$OUT/boxtool-test.txt"
 echo "==> TV box Wi-Fi settings test"
 python3 "$ROOT/tests/boxwifi-test.py" | tee "$OUT/boxwifi-test.txt"
 python3 "$ROOT/tests/boxbt-test.py" | tee "$OUT/boxbt-test.txt"
+python3 "$ROOT/tests/usbpc-test.py" | tee "$OUT/usbpc-test.txt"
 
 echo "==> decode test"
 mapfile -d '' FILES < <(find "$MUSIC" -type f \( -name '*.mp3' -o -name '*.flac' -o -name '*.ogg' -o -name '*.m4a' -o -name '*.wav' -o -name '*.opus' \) -print0 | sort -z)
