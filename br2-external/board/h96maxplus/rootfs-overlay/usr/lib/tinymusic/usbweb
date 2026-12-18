@@ -16,6 +16,7 @@ import html
 import os
 import subprocess
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOGDIR = os.environ.get('USBWEB_LOGDIR', '/tmp/log')
@@ -113,7 +114,18 @@ def main():
     addr = sys.argv[1] if len(sys.argv) > 1 else '192.168.77.1'
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 80
     ThreadingHTTPServer.daemon_threads = True
-    srv = ThreadingHTTPServer((addr, port), Handler)
+    srv = None
+    for attempt in range(60):       # the USB network's address may come a moment later
+        try:
+            srv = ThreadingHTTPServer((addr, port), Handler)
+            break
+        except OSError as e:
+            if attempt == 59:
+                raise
+            if attempt == 0:
+                sys.stderr.write('usbweb: %s:%d not there yet (%s), waiting\n' % (addr, port, e.strerror))
+                sys.stderr.flush()
+            time.sleep(1)
     sys.stderr.write('usbweb: http://%s:%d\n' % (addr, srv.server_address[1]))
     sys.stderr.flush()
     srv.serve_forever()

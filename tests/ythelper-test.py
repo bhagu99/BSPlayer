@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Tests the YouTube helper's check of a stream's first byte (ythelper.py,
+extract_playable) without YouTube: a stand-in yt-dlp gives each group of
+clients its own stream address on a local server, which refuses some of them
+with 403 Forbidden.
+
+  python3 tests/ythelper-test.py
+"""
+import importlib.util
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.dont_write_bytecode = True
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HELPER = os.path.join(ROOT, 'br2-external/board/common/rootfs-overlay/usr/lib/tinymusic/ythelper.py')
+
+REFUSED = set()     # paths the server answers with 403
+ASKED = []          # paths asked for
+
+
+class Server(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_GET(self):
+        ASKED.append(self.path)
+        if self.path in REFUSED:
+            self.send_error(403)
+            return
+        self.send_response(206)
+        self.send_header('Content-Range', 'bytes 0-0/1000')
+        self.send_header('Content-Length', '1')
+        self.end_headers()
+        self.wfile.write(b'x')
+
+
+def check(cond, what):
+    print('%s: %s' % ('ok' if cond else 'FAILED', what))
+    if not cond:
+        sys.exit(1)
+
+
+def main():
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), Server)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = 'http://127.0.0.1:%d' % srv.server_address[1]
+
+    os.environ['BSP_YTDLP'] = ''
+    spec = importlib.util.spec_from_file_location('ythelper', HELPER)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+
+    asked_groups = []
+
+    class FakeYDL:
+        def __init__(self, params):
+            self.clients = tuple((params.get('extractor_args') or {}).get('youtube', {}).get('player_client') or ())
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=False):
+            name = '+'.join(self.clients) or 'default'
+            asked_groups.append(name)
+            return {'title': 'T', 'duration': 10, 'requested_formats': [
+                {'url': '%s/%s/video' % (base, name), 'vcodec': 'avc1', 'acodec': 'none', 'format_id': '137',
+                 'ext': 'mp4', 'filesize': 1000},
+                {'url': '%s/%s/sound' % (base, name), 'vcodec': 'none', 'acodec': 'mp4a', 'format_id': '140',
+                 'ext': 'm4a', 'filesize': 1000}]}
+
+    class FakeModule:
+        YoutubeDL = FakeYDL
+
+    m.yt_dlp = FakeModule
+    m.cookie_file = lambda: None
+    m.wait_for_clock = lambda: None
+    logs = []
+    m.log = logs.append
+    real_sleep = time.sleep
+    m.time.sleep = lambda s: real_sleep(0)     # the helper's waits are not what is tested
+    replies = []
+    m.send = lambda *f: replies.append(f)
+    m.PROXY = m.Proxy()
+    first = '+'.join(m.CLIENT_GROUPS[0])
+    second = '+'.join(m.CLIENT_GROUPS[1] or ()) or 'default'
+
+    # every stream readable: one question to yt-dlp, both first bytes looked at
+    m.do_resolve('r1', 'vid1', 'video', '1080')
+    check(asked_groups == [first] and replies[-1][0] == 'url', 'readable streams: the first clients are used')
+    check(['/%s/video' % first, '/%s/sound' % first] == ASKED, 'the first byte of the picture and of the sound is read')
+
+    # the first clients' sound is refused: the next clients are asked at once
+    del asked_groups[:], ASKED[:], logs[:]
+    REFUSED.add('/%s/sound' % first)
+    t0 = time.time()
+    m.do_resolve('r2', 'vid2', 'video', '1080')
+    check(asked_groups == [first, second], 'a refused sound stream: the next clients are asked')
+    check(replies[-1][0] == 'url' and time.time() - t0 < 5, 'the video still opens, without the 30 s wait')
+    check(any('refuses' in l and 'format 140' in l and '403' in l for l in logs), 'the log names the refused format: ' +
+          '; '.join(logs))
+    check(m._good_group == 0, 'one refusal does not change the clients used first')
+
+    # a second refusal in a row: those clients are no longer asked first
+    del asked_groups[:]
+    m.do_resolve('r3', 'vid3', 'video', '1080')
+    check(m._good_group == 1, 'refused twice in a row: the working clients are used first from now on')
+    del asked_groups[:]
+    m.do_resolve('r4', 'vid4', 'video', '1080')
+    check(asked_groups == [second], 'the next video asks the working clients only')
+
+    # every client refused: the first answer is used, as before this check existed
+    del asked_groups[:], logs[:]
+    m._good_group = 0
+    for g in m.CLIENT_GROUPS:
+        REFUSED.add('/%s/video' % ('+'.join(g or ()) or 'default'))
+    m.do_resolve('r5', 'vid5', 'video', '1080')
+    check(len(asked_groups) == len(m.CLIENT_GROUPS) and replies[-1][0] == 'url',
+          'all clients refused: every group is asked once and the first answer is passed on')
+
+    # a fault that is not a refusal is left to the player's own reading
+    check(m.stream_refused({'url': 'http://127.0.0.1:9/none'}, {}) is None, 'an unreachable server is not counted as a refusal')
+    print('ythelper tests passed')
+
+
+if __name__ == '__main__':
+    main()

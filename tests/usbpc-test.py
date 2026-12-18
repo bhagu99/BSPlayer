@@ -131,6 +131,23 @@ def test_tool():
         rc, out = b.tool('toggle')
         check(b.status() == 'off', 'toggle switches off when it is on')
 
+    # 1.14.7 on the box: the row was selected several times within a second
+    with tempfile.TemporaryDirectory() as top:
+        b = Box(top)
+        env = dict(os.environ, USBPC_SYS=b.sys, USBPC_CONFIGFS=b.cfs, USBPC_STATE=b.state, USBPC_RUN=b.run,
+                   USBPC_LIB=DIR, USBPC_TEST='1', USBPC_PATH=b.bin + ':/usr/sbin:/usr/bin:/sbin:/bin')
+        ps = [subprocess.Popen(['sh', TOOL, c], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+              for c in ('on', 'on', 'on')]
+        for p in ps:
+            p.communicate(timeout=60)
+        g = os.path.join(b.cfs, 'usb_gadget/bsplayer')
+        check(all(p.returncode == 0 for p in ps) and text(os.path.join(g, 'UDC')) == CTRL and
+              (b.status() or '').startswith('on:'), 'three "on" at once: one works, the others find it done')
+        check(len([l for l in b.called().splitlines() if l.startswith('udhcpd ')]) == 1, 'the services are started once')
+        check(not os.path.exists(os.path.join(b.run, 'usbpc.lock')), 'no lock is left behind')
+        rc, out = b.tool('off')
+        check(rc == 0 and b.status() == 'off' and not os.path.exists(g), 'and it switches off afterwards')
+
     with tempfile.TemporaryDirectory() as top:
         b = Box(top, kernel_has_mode=False)
         rc, out = b.tool('on')

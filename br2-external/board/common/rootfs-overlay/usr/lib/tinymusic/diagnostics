@@ -99,6 +99,23 @@ hexdump_() { # FILE: hex bytes, 16 per line
 	# address, class (what phones see: speaker or not), A2DP UUIDs, visibility
 	run bluetoothctl show
 	run bluetoothctl devices
+	# How good is the radio link to each connected device? (1.14.7 report: a
+	# speaker next to the box was found at -76 dBm, its sound stalled and the
+	# link timed out.) RSSI near 0 is good for a connection; the transmit
+	# power shows whether the chip is already at its limit.
+	for a in $(bluetoothctl devices Connected 2>/dev/null | awk '{ print $2 }'); do
+		run bluetoothctl info "$a"
+		if command -v hcitool >/dev/null 2>&1; then
+			run hcitool rssi "$a"
+			run hcitool lq "$a"
+			run hcitool tpl "$a"
+		fi
+		command -v btmgmt >/dev/null 2>&1 && run btmgmt --index 0 conn-info "$a"
+	done
+	command -v hcitool >/dev/null 2>&1 || command -v btmgmt >/dev/null 2>&1 ||
+		echo "(no hcitool or btmgmt in this image: no link quality)"
+	echo; echo "### signal strength of the devices found (Bluetooth service log)"
+	grep -E 'device_found_callback|dev_disconnected|Page Timeout|connect_failed' /tmp/log/bluetoothd.log 2>/dev/null | tail -n 30
 	run ps
 	run lsmod
 	show /tmp/log/bluetoothd.log /tmp/log/bluealsa.log
@@ -184,6 +201,10 @@ hexdump_() { # FILE: hex bytes, 16 per line
 	# networks in range with their signal, and the saved ones
 	for w in /run/wpa_supplicant/*; do
 		[ -S "$w" ] || continue
+		# A new search: the 2.4 GHz networks' signal levels show whether the
+		# aerial path that Bluetooth shares works (the box itself is on 5 GHz).
+		wpa_cli -p /run/wpa_supplicant -i "${w##*/}" scan >/dev/null 2>&1
+		sleep 5
 		run wpa_cli -p /run/wpa_supplicant -i "${w##*/}" scan_results
 		run wpa_cli -p /run/wpa_supplicant -i "${w##*/}" list_networks
 		run wpa_cli -p /run/wpa_supplicant -i "${w##*/}" get_capability key_mgmt

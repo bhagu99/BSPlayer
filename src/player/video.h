@@ -75,7 +75,11 @@ void video_note_show(double ms);  /* how long putting a picture on the display t
 /* how long one step of the UI thread took while a video plays: the longest
  * one is named in the video log line */
 void video_note_step(const char *name, double ms);
-void video_note_wait(int asked_ms, int slept_ms); /* the wait for the next event: asked for and real */
+void video_note_wait(int asked_ms, int slept_ms);
+/* the longest sleep of the UI thread while a video plays */
+#define VIDEO_NAP_MS 30
+/* video_next_wait() gave no picture (wait < 0) or one far ahead: logged, a few times in 10 s */
+void video_note_far(double wait); /* the wait for the next event: asked for and real */
 int video_current(vframe_t *out); /* the picture on screen now */
 /* Pictures for the video layer (YUV in display buffers) instead of pixels. */
 void video_set_planes(int on);

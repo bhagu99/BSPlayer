@@ -43,6 +43,28 @@ log() { echo "$(date '+%H:%M:%S' 2>/dev/null) usbpc: $*"; }
 say() { mkdir -p "$RUN"; echo "$*" > "$STATUS.new" && mv "$STATUS.new" "$STATUS"; log "status: $*"; }
 put() { echo "$1" > "$2" 2>/dev/null; } # put VALUE FILE
 
+# One switch at a time. 1.14.7: two "on" and an "off" within a second (the row
+# selected several times) took each other's work apart, and the last one hung
+# for good on the serial port that the first one's login still held open.
+LOCK=$RUN/usbpc.lock
+lock() {
+	mkdir -p "$RUN"
+	n=0
+	while ! mkdir "$LOCK" 2>/dev/null; do
+		p=$(cat "$LOCK/pid" 2>/dev/null)
+		if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then
+			rm -rf "$LOCK"      # its owner is gone
+			continue
+		fi
+		n=$((n + 1))
+		[ $n -gt 60 ] && { log "another usbpc (pid $p) is still working: giving up"; exit 1; }
+		sleep 1
+	done
+	echo $$ > "$LOCK/pid"
+	trap 'rm -rf "$LOCK"' EXIT
+	trap 'exit 1' INT TERM
+}
+
 udc_name() { ls "$SYS/class/udc" 2>/dev/null | head -n 1; }
 
 # rebind 0|1: the controller as a host (0) or as a USB device (1)
@@ -148,9 +170,18 @@ EOF
 services_down() {
 	rm -f "$ON"
 	kill_pid "$RUN/usbpc-serve.pid"
+	p=$(cat "$RUN/usbpc-getty.pid" 2>/dev/null)
 	kill_pid "$RUN/usbpc-getty.pid"
 	kill_pid "$RUN/usbpc-web.pid"
 	kill_pid "$RUN/usbpc-udhcpd.pid"
+	# The serial port must be closed before the USB device is taken apart:
+	# the kernel waits for that, without a time limit.
+	n=0
+	while [ -n "$p" ] && kill -0 "$p" 2>/dev/null && [ $n -lt 5 ]; do
+		[ $n -ge 2 ] && kill -9 "$p" 2>/dev/null
+		sleep 1
+		n=$((n + 1))
+	done
 }
 
 # the serial login, started again when it ends, and the status line
@@ -191,6 +222,7 @@ start() {
 	n=0
 	while [ -z "$(udc_name)" ] && [ $n -lt 5 ]; do sleep 1; n=$((n + 1)); done
 	if ! gadget_up; then
+		services_down
 		gadget_down
 		rebind 0
 		rm -f "$TRY" "$FLAG"
@@ -212,18 +244,25 @@ stop() {
 
 case "$1" in
 on)
+	lock
 	mkdir -p "$STATE"; echo on > "$FLAG"
 	start
 	;;
 off)
+	lock
 	rm -f "$FLAG" "$TRY"
-	stop
+	if [ -e "$ON" ] || [ "$(cat "$PARAM" 2>/dev/null)" = Y ] || [ "$(cat "$PARAM" 2>/dev/null)" = 1 ]; then
+		stop
+	else
+		say "off"
+	fi
 	;;
 toggle)
 	if [ -e "$ON" ] || [ -s "$FLAG" ]; then exec "$0" off; else exec "$0" on; fi
 	;;
 boot)
 	[ -s "$FLAG" ] || { mkdir -p "$RUN"; echo off > "$STATUS"; exit 0; }
+	lock
 	if [ -e "$TRY" ]; then
 		# the last switch-on ended in a restart: do not try it at every start-up
 		rm -f "$TRY" "$FLAG"

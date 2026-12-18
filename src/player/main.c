@@ -2336,6 +2336,14 @@ static void usbpc_toggle(void)
         toast("Connect to a computer: only on the appliance");
         return;
     }
+    /* the switch takes a few seconds: a second press meanwhile is not a new wish
+     * (1.14.7: four presses in four seconds started four tools at once) */
+    static int64_t pressed;
+    if (pressed && now_ms() - pressed < 8000) {
+        toast("Still switching the USB 2 socket, please wait");
+        return;
+    }
+    pressed = now_ms();
     int on = G.usbpc[0] && strncmp(G.usbpc, "off", 3) && strncmp(G.usbpc, "failed", 6);
     if (system(on ? "/usr/lib/tinymusic/usbpc off >>/tmp/log/usbpc.log 2>&1 &" : "/usr/lib/tinymusic/usbpc on >>/tmp/log/usbpc.log 2>&1 &") != 0) {
         toast("Could not start the tool");
@@ -5530,9 +5538,15 @@ int main(int argc, char **argv)
         if (G.vp.active && G.as.state == AS_PLAYING) {
             /* asked after drawing: showing a picture waits for the display's
              * refresh, and that time is gone from the wait for the next one */
+            /* Never a long sleep while a video plays. 1.14.7 report: about every
+             * 10 s the loop slept its full 250 ms right after the controls were
+             * drawn, and the next pictures were 230 ms late (2 to 4 lost each
+             * time). Either no picture was ready at that moment or the sound
+             * clock read low; video_note_far() logs which. */
             double wait = video_next_wait();
-            if (wait >= 0)
-                timeout = MIN(timeout, CLAMP((int)(wait * 1000), 0, 250));
+            timeout = MIN(timeout, wait >= 0 ? CLAMP((int)(wait * 1000), 0, VIDEO_NAP_MS) : VIDEO_NAP_MS);
+            if (wait < 0 || wait > 0.1)
+                video_note_far(wait);
         }
         if (cursor_dirty && gfx_ready() && !G.dc_full && !powering) {
             gfx_set_cursor(G.mouse_x, G.mouse_y, G.cursor_vis);

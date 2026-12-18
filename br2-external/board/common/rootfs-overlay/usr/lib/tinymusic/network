@@ -62,6 +62,9 @@ while :; do
 	for d in /sys/class/net/*; do
 		IF=${d##*/}
 		case "$IF" in lo | p2p* | *.*) continue ;; esac
+		# the TV box as a USB device for a PC (usbpc): that network has its own
+		# fixed address; a DHCP client here took it away (1.14.7)
+		case "$(readlink -f "$d" 2>/dev/null)" in */gadget*) continue ;; esac
 		[ -e "$RUN/up-$IF" ] || up "$IF"
 	done
 	for f in "$RUN"/up-*; do

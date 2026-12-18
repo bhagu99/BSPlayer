@@ -3,6 +3,66 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.14.8 - 2026-12-18
+
+**H96 Max+ / RK3328 TV box, from a 1.14.7 report and a filmed session: the PC
+did not see the box on the USB cable, some YouTube videos took half a minute
+to open, and a video played to a Bluetooth speaker slowed down and stopped.**
+
+- Connect to a computer: the PC saw nothing. Cause found in the report: the
+  Settings row was selected four times in four seconds, each press started the
+  switch tool, and they took each other's work apart. The last one then hung
+  for good, because the kernel waits for the USB serial port to be closed and
+  the first tool's login still held it. From 23 s after start-up there was no
+  USB device on the cable. The kernel side worked: `USB device mode asked
+  for`, `bound driver configfs-gadget`.
+  - The tool takes a lock, so one switch runs at a time; the serial login is
+    ended, and waited for, before the USB device is taken apart.
+  - The player ignores further presses of the row for 8 s.
+  - The box's network script no longer starts a DHCP client on the USB
+    network (it took the fixed address away, and the log pages then could not
+    start); the log pages wait for the address.
+  - Still not known: whether the PC then sees the box. A 1.14.4 report shows a
+    device on this controller, so one of the two sockets is wired to it.
+- Videos that open slowly. Cause found in the report: YouTube answered `403
+  Forbidden` for a stream address it had just given (41 times in the helper's
+  log), from the first byte on and for as long as it was asked. The player
+  waited about 30 s, played the picture without sound, and asked again; the
+  second answer worked. Why YouTube refuses is not known.
+  - The helper now reads the first byte of the picture and the sound stream
+    before it hands the addresses to the player. On a refusal it asks the next
+    group of YouTube clients at once, and logs which format and which clients
+    were refused. Clients refused twice in a row are no longer asked first.
+- Bluetooth speaker (the box plays to a speaker): the picture ran at about
+  half speed, stopped, and the speaker disconnected. What the report shows:
+  the speaker was found at -76 and -79 dBm, the first pairing failed with
+  "Page Timeout", the sound service logged `BT write error: Operation timed
+  out`, and the link ended with reason 1 (timed out). That is a weak radio
+  link; the serial port to the chip ran at 1,500,000 baud without errors. The
+  picture follows the sound, so it slows down and stops with it. Why the link
+  is weak is not known (aerial, or the chip's Bluetooth settings file, which
+  is one for a Murata module). Nothing is changed for this yet; the report
+  now measures it:
+  - for each connected Bluetooth device: signal strength, link quality and
+    transmit power (`hcitool`, now in the image, with `btmon`);
+  - the signal strengths of the devices found;
+  - a new Wi-Fi search before the list of networks, so the 2.4 GHz networks'
+    levels show whether the aerial path that Bluetooth shares works.
+- Videos, short freezes (about 3 % of the pictures lost, almost all counted
+  "display"). The per-picture lines of 1.14.6 show the pattern: about every
+  10 s, right after the controls over the picture were drawn again, the
+  player slept its full 250 ms although pictures were due; the next ones
+  were then 230 ms late and 2 to 4 were passed over. While a video plays the
+  player now sleeps 30 ms at most, so such a pause cannot get longer than
+  that. Why the long sleep was chosen is not settled (no picture was ready at
+  that moment, or the sound clock read low): a new log line says which. Not
+  tested on the box.
+- Confirmed on the box by its owner (1.14.7): the start-up and shut-down
+  animation shows, and music from a phone to the box is clear, so the serial
+  port speed of 1.14.6 was the cause of the clicks.
+- Tests: `tests/ythelper-test.py` (refused streams, without YouTube);
+  `tests/usbpc-test.py` has three switches at once.
+
 ## 1.14.7 - 2026-12-18
 
 **H96 Max+ / RK3328 TV box: the box can be connected to a computer with a USB

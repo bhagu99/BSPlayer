@@ -1537,6 +1537,34 @@ static void trace_add(const char *what, double ms)
         snprintf(V.trace + k, sizeof V.trace - k, " %s %.0f,", what, ms);
 }
 
+void video_note_far(double wait)
+{
+    char line[300] = "";
+    pthread_mutex_lock(&V.lk);
+    if (V.active && !V.live && !V.eof && !V.need_first && V.nshown > 0 && V.lines < LATE_LINES) {
+        int nfree = 0, nfill = 0, nshown = 0;
+        for (int i = 0; i < NSLOT; i++) {
+            nfree += V.slot[i].state == SL_FREE;
+            nfill += V.slot[i].state == SL_FILLING;
+            nshown += V.slot[i].state == SL_SHOWN;
+        }
+        V.lines++;
+        if (wait < 0)
+            snprintf(line, sizeof line,
+                     "video: no picture ready %.0f ms after the last one was taken (places: %d free, %d being filled, "
+                     "%d shown); sound clock measured %.0f ms ago",
+                     V.took_us ? (double)(now_us() - V.took_us) / 1000.0 : 0.0, nfree, nfill, nshown, audio_clock_age());
+        else
+            snprintf(line, sizeof line,
+                     "video: the next picture is %.0f ms ahead of the sound clock, %d ready, %.0f ms after the last one "
+                     "was taken; sound clock measured %.0f ms ago",
+                     wait * 1000.0, V.rq_n, V.took_us ? (double)(now_us() - V.took_us) / 1000.0 : 0.0, audio_clock_age());
+    }
+    pthread_mutex_unlock(&V.lk);
+    if (line[0])
+        LOG("%s", line);
+}
+
 void video_note_wait(int asked_ms, int slept_ms)
 {
     pthread_mutex_lock(&V.lk);

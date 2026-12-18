@@ -18,7 +18,7 @@ It opens on a **Home** dashboard with a tile for every menu.
 | Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | since v1.3.0; in use by the user, no test report yet |
 | H96 Max+ and other RK3328 TV boxes | `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` | since v1.12.0; confirmed from the box's own reports: starts from the card, built-in Wi-Fi (5 GHz), YouTube, hardware video decoding. Bluetooth: the chip answers, pairing not yet confirmed |
 
-The current version is **1.14.7** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
+The current version is **1.14.8** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
 *Downloads* below for the files of a release).
 
 **New since 1.14.0, all on the RK3328 TV box:**
@@ -36,14 +36,15 @@ The current version is **1.14.7** (see [CHANGELOG.md](CHANGELOG.md) for every re
   socket into a USB device. A PC on an A-to-A cable then sees the box as a network adapter and
   a serial port; `http://192.168.77.1` shows the box's logs and writes a diagnostics report,
   with no card to carry. See the TV box section.
-* **Start-up and shut-down animation** (1.14.6): the BSPlayer logo moves while the player
+* **Start-up and shut-down animation** (1.14.6, confirmed on the box): the BSPlayer logo moves while the player
   starts, and before the box powers off or restarts.
 * **Fewer dropped pictures** (1.14.6): a picture that is a little late is shown instead of
   thrown away, and the sound clock that times the pictures no longer stands still and jumps.
 * **Built-in Bluetooth** of the same Broadcom modules (1.14.1 - 1.14.6): the pins that switch
   the chip on differ between boards, so a tool tries them at start. On the HS2734C box the chip
   comes up 8 s after power-on and a phone pairs (1.14.5); its music was broken because the
-  chip's serial port was too slow, which 1.14.6 changes (not yet confirmed on the box).
+  chip's serial port was too slow; since 1.14.6 a phone's music is clear (confirmed on the box).
+  Playing from the box to a Bluetooth speaker is not reliable yet: the radio link is weak.
 * **Game controller buttons** can be mapped in *Settings* (1.14.1), and *Settings* -> **About
   BSPlayer** shows the release that is running (1.14.0).
 * **Install to the internal memory** shows its progress and no longer waits on a search of the
@@ -197,7 +198,9 @@ Differences from the other boards:
   settings at start and keeps the one the chip answers with. On the HS2734C box the chip
   comes up as an adapter 8 s after power-on and a phone pairs (1.14.5). Music from the phone
   came out as clicks: the chip's serial port ran at 115200 baud, too slow for music. 1.14.6
-  runs it at 1,500,000 baud; clear sound is not yet confirmed.
+  runs it at 1,500,000 baud, and the phone's music is clear (confirmed on the box). The other
+  direction, the box playing to a Bluetooth speaker, stalls: the speaker is seen at a very weak
+  signal (-76 dBm); the cause is not found yet, and 1.14.8's report measures the link.
 * **Videos:** since 1.14.4 H.264, HEVC, VP9, VP8 and MPEG-2 are decoded by the RK3328's
   hardware decoders (the kernel's `rkvdec` and `hantro` drivers, through FFmpeg's V4L2
   "request" decoders from LibreELEC), and the decoder's pictures are shown by the display

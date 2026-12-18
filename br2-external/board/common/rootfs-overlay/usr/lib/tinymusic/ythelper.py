@@ -32,6 +32,7 @@ import os
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -301,12 +302,16 @@ def cookie_file():
         return None
 
 
-def extract_video(url, fmt):
-    """yt-dlp's info for one video, trying other clients on a bot check"""
+def extract_video(url, fmt, skip=()):
+    """yt-dlp's info for one video, trying other clients on a bot check.
+    Returns (info, the index of the client group that gave it); skip names
+    groups not to ask (their streams were refused)."""
     global _good_group
     cookies = cookie_file()
     order = [_good_group] + [i for i in range(len(CLIENT_GROUPS)) if i != _good_group]
-    last = None
+    order = [i for i in order if i not in skip]
+    last = RuntimeError('YouTube refuses the streams of every client')
+    first = True
     for i in order:
         p = ydl_params(format=fmt)
         if CLIENT_GROUPS[i]:
@@ -324,14 +329,96 @@ def extract_video(url, fmt):
                 log('no playable format with clients %s' % (CLIENT_GROUPS[i] or 'default',))
             else:
                 raise
-            if last is None or not is_bot_check(last):
+            if first or not is_bot_check(last):
                 last = e     # report the bot check if there was one
+            first = False
             continue
-        if i != _good_group:
+        if i != _good_group and not skip:
             log('clients %s work: using them first from now on' % (CLIENT_GROUPS[i] or 'default',))
             _good_group = i
-        return info
+        return info, i
     raise last
+
+
+def stream_refused(f, headers):
+    """None when the first byte of a stream can be read, else the error text.
+    1.14.7 report: YouTube sometimes answers 403 Forbidden for an address it
+    has just given, at the first byte and for as long as it is asked. The
+    player then waited about 30 s before it asked for the video again."""
+    h = dict(headers)
+    h.setdefault('User-Agent', UA)
+    h['Range'] = 'bytes=0-0'
+    err = None
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f.get('url'), headers=h), timeout=10) as r:
+                r.read(1)
+            return None
+        except urllib.error.HTTPError as e:
+            err = 'HTTP %d %s' % (e.code, e.reason)
+            if e.code != 403:
+                return None     # not this fault: the player's own reading deals with it
+        except Exception:
+            return None         # a slow or broken connection is not a refusal
+        time.sleep(1)
+    return err
+
+
+def _wait_available(vid, info, fmts):
+    # Some YouTube clients (the TV ones, used when a JavaScript runtime is
+    # available) only allow the stream a few seconds later, like an ad that
+    # can be skipped after 5 s; before that it answers 403 Forbidden. yt-dlp
+    # marks this with available_at; wait for it here (the player shows that
+    # it is loading) so the first read of the stream works.
+    wait = max([f.get('available_at') or 0 for f in fmts] + [info.get('available_at') or 0]) - time.time()
+    if wait > 0:
+        log('%s: YouTube allows the stream in %.1f s, waiting' % (vid, wait))
+        time.sleep(min(wait, 30) + 0.5)
+
+
+_refused = {}      # client group -> times in a row its streams were refused
+
+
+def extract_playable(vid, fmt):
+    """extract_video, then a look at the first byte of each stream: when
+    YouTube refuses one, the next group of clients is asked at once."""
+    skip = []
+    kept = None
+    while True:
+        try:
+            info, group = extract_video('https://www.youtube.com/watch?v=' + vid, fmt, skip)
+        except Exception:
+            if kept is None:
+                raise
+            log('%s: no other client gives streams, using the first answer' % vid)
+            return kept
+        fmts = info.get('requested_formats') or [info]
+        _wait_available(vid, info, fmts)
+        bad = None
+        for f in fmts:
+            if not f.get('url'):
+                continue
+            err = stream_refused(f, f.get('http_headers') or info.get('http_headers') or {})
+            if err:
+                bad = 'format %s (%s, %s): %s' % (f.get('format_id'), f.get('ext'),
+                                                  f.get('format_note') or f.get('resolution') or '', err)
+                break
+        if not bad:
+            global _good_group
+            if skip:
+                log('%s: streams of clients %s can be read' % (vid, CLIENT_GROUPS[group] or 'default'))
+                if _refused.get(_good_group, 0) >= 2:
+                    log('clients %s were refused twice in a row: using %s first from now on'
+                        % (CLIENT_GROUPS[_good_group] or 'default', CLIENT_GROUPS[group] or 'default'))
+                    _good_group = group
+            _refused[group] = 0
+            return info
+        _refused[group] = _refused.get(group, 0) + 1
+        log('%s: YouTube refuses the stream it gave to clients %s, %s; asking other clients'
+            % (vid, CLIENT_GROUPS[group] or 'default', bad))
+        if kept is None:
+            kept = info
+        skip.append(group)
 
 
 # Sound-only formats (YouTube Music) per quality setting. YouTube offers
@@ -359,7 +446,7 @@ def do_resolve(req, vid, mode, maxh, aq='normal'):
         fmt = ('bestvideo[vcodec^=avc1][height<=%d][fps<=30]+bestaudio[ext=m4a]/'
                'bestvideo[vcodec^=avc1][height<=%d]+bestaudio[ext=m4a]/'
                'bestvideo[height<=%d]+bestaudio/best[height<=%d]/best' % (h, h, h, h))
-    info = extract_video('https://www.youtube.com/watch?v=' + vid, fmt)
+    info = extract_playable(vid, fmt)
     if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming'):
         raise RuntimeError('live streams cannot be played')
     fmts = info.get('requested_formats') or [info]
@@ -380,15 +467,6 @@ def do_resolve(req, vid, mode, maxh, aq='normal'):
         raise RuntimeError('no playable picture format')
     if mode == 'audio' and aurl == '-':
         raise RuntimeError('no playable sound format')
-    # Some YouTube clients (the TV ones, used when a JavaScript runtime is
-    # available) only allow the stream a few seconds later, like an ad that
-    # can be skipped after 5 s; before that it answers 403 Forbidden. yt-dlp
-    # marks this with available_at; wait for it here (the player shows that
-    # it is loading) so the first read of the stream works.
-    wait = max([f.get('available_at') or 0 for f in fmts] + [info.get('available_at') or 0]) - time.time()
-    if wait > 0:
-        log('%s: YouTube allows the stream in %.1f s, waiting' % (vid, wait))
-        time.sleep(min(wait, 30) + 0.5)
     dur = info.get('duration')
     channel = info.get('artist') or info.get('channel') or info.get('uploader') or ''
     send('url', req, vurl, aurl, info.get('track') or info.get('title') or vid, channel,
