@@ -18,7 +18,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HELPER = os.path.join(ROOT, 'br2-external/board/common/rootfs-overlay/usr/lib/tinymusic/ythelper.py')
 
 REFUSED = set()     # paths the server answers with 403
+RENUMBER = False    # each further answer of the same clients has its own address
 ASKED = []          # paths asked for
+REFUSED_LATER = set()   # paths that give their first byte and refuse a longer read
+BODY = bytes(i % 251 for i in range(1000))
 
 
 class Server(BaseHTTPRequestHandler):
@@ -30,11 +33,16 @@ class Server(BaseHTTPRequestHandler):
         if self.path in REFUSED:
             self.send_error(403)
             return
+        rng = self.headers.get('Range', 'bytes=0-0')[6:].split('-')
+        first, last = int(rng[0]), min(int(rng[1]), 999)
+        if self.path in REFUSED_LATER and last > 0:
+            self.send_error(403)        # the first byte can be read, the stream cannot
+            return
         self.send_response(206)
-        self.send_header('Content-Range', 'bytes 0-0/1000')
-        self.send_header('Content-Length', '1')
+        self.send_header('Content-Range', 'bytes %d-%d/1000' % (first, last))
+        self.send_header('Content-Length', str(last - first + 1))
         self.end_headers()
-        self.wfile.write(b'x')
+        self.wfile.write(BODY[first:last + 1])
 
 
 def check(cond, what):
@@ -55,6 +63,7 @@ def main():
     spec.loader.exec_module(m)
 
     asked_groups = []
+    global RENUMBER
 
     class FakeYDL:
         def __init__(self, params):
@@ -69,10 +78,12 @@ def main():
         def extract_info(self, url, download=False):
             name = '+'.join(self.clients) or 'default'
             asked_groups.append(name)
+            n = sum(1 for g in asked_groups if g == name)
+            name_url = name if n == 1 or not RENUMBER else '%s-%d' % (name, n)
             return {'title': 'T', 'duration': 10, 'requested_formats': [
-                {'url': '%s/%s/video' % (base, name), 'vcodec': 'avc1', 'acodec': 'none', 'format_id': '137',
+                {'url': '%s/%s/video' % (base, name_url), 'vcodec': 'avc1', 'acodec': 'none', 'format_id': '137',
                  'ext': 'mp4', 'filesize': 1000},
-                {'url': '%s/%s/sound' % (base, name), 'vcodec': 'none', 'acodec': 'mp4a', 'format_id': '140',
+                {'url': '%s/%s/sound' % (base, name_url), 'vcodec': 'none', 'acodec': 'mp4a', 'format_id': '140',
                  'ext': 'm4a', 'filesize': 1000}]}
 
     class FakeModule:
@@ -123,6 +134,43 @@ def main():
     m.do_resolve('r5', 'vid5', 'video', '1080')
     check(len(asked_groups) == len(m.CLIENT_GROUPS) and replies[-1][0] == 'url',
           'all clients refused: every group is asked once and the first answer is passed on')
+
+    # 1.14.8 on the box: the first byte could be read, then the stream was
+    # refused. The proxy asks for the video again and the player gets every
+    # byte, in one answer, without an error.
+    import urllib.request
+    REFUSED.clear()
+    RENUMBER = True
+    m._good_group = 0
+    m._refused.clear()
+    del asked_groups[:], logs[:]
+    REFUSED_LATER.add('/%s/video' % first)      # sound only: the first format of the answer is the one played
+    m.do_resolve('r6', 'vid6', 'audio', '1080')
+    check(asked_groups == [first], 'a stream whose first byte can be read passes the check')
+    t0 = time.time()
+    with urllib.request.urlopen(replies[-1][3], timeout=20) as r:
+        got = r.read()
+    check(got == BODY, 'refused while it is read: the player still gets the whole stream (%d of %d bytes)' % (len(got), len(BODY)))
+    check(asked_groups == [first, first] and time.time() - t0 < 5, 'the video was asked for again once, at once: %s in %.1f s; %s' % (asked_groups, time.time() - t0, '; '.join(logs)))
+    check(any('new address' in l and 'format 137' in l for l in logs) and any('vid6' in l and '403' in l for l in logs),
+          'the log names the video, the format and the new address: ' + '; '.join(logs))
+
+    # refused again and again: it ends with an error instead of asking for ever
+    del asked_groups[:], logs[:]
+    for g in m.CLIENT_GROUPS:
+        for i in range(1, 12):
+            n = '+'.join(g or ()) or 'default'
+            REFUSED_LATER.add('/%s/video' % (n if i == 1 else '%s-%d' % (n, i)))
+    m.do_resolve('r7', 'vid7', 'audio', '1080')
+    try:
+        with urllib.request.urlopen(replies[-1][3], timeout=30) as r:
+            got = r.read()
+    except Exception:
+        got = b''
+    check(len(got) < len(BODY) and len(asked_groups) <= 1 + 2 * m.RENEWALS,
+          'every address refused: it stops after %d questions to YouTube' % len(asked_groups))
+    RENUMBER = False
+    REFUSED_LATER.clear()
 
     # a fault that is not a refusal is left to the player's own reading
     check(m.stream_refused({'url': 'http://127.0.0.1:9/none'}, {}) is None, 'an unreachable server is not counted as a refusal')

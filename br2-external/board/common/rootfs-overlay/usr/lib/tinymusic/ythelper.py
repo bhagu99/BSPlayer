@@ -412,11 +412,13 @@ def extract_playable(vid, fmt):
                         % (CLIENT_GROUPS[_good_group] or 'default', CLIENT_GROUPS[group] or 'default'))
                     _good_group = group
             _refused[group] = 0
+            info['bsp_group'] = group
             return info
         _refused[group] = _refused.get(group, 0) + 1
         log('%s: YouTube refuses the stream it gave to clients %s, %s; asking other clients'
             % (vid, CLIENT_GROUPS[group] or 'default', bad))
         if kept is None:
+            info['bsp_group'] = group
             kept = info
         skip.append(group)
 
@@ -455,7 +457,8 @@ def do_resolve(req, vid, mode, maxh, aq='normal'):
         has_v = f.get('vcodec') not in (None, 'none')
         has_a = f.get('acodec') not in (None, 'none')
         u = PROXY.register(f.get('url'), f.get('http_headers') or info.get('http_headers') or {},
-                           f.get('filesize'))
+                           f.get('filesize'),
+                           {'vid': vid, 'fmt': fmt, 'format_id': f.get('format_id'), 'group': info.get('bsp_group')})
         if mode == 'audio':
             aurl = u
             break
@@ -539,7 +542,8 @@ class Proxy:
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
-    def register(self, url, headers, size):
+    def register(self, url, headers, size, again=None):
+        """again: what to ask YouTube for when it refuses this address later"""
         if not url:
             return '-'
         with self.lock:
@@ -547,7 +551,8 @@ class Proxy:
             tok = 's%d' % self.n
             h = dict(headers)
             h.setdefault('User-Agent', UA)
-            self.streams[tok] = {'url': url, 'headers': h, 'size': size or 0}
+            self.streams[tok] = {'url': url, 'headers': h, 'size': size or 0, 'again': again,
+                                 'given': time.time(), 'renewals': 0, 'renew_lock': threading.Lock()}
             if len(self.streams) > 64:      # forget the oldest
                 for k in sorted(self.streams, key=lambda k: int(k[1:]))[:len(self.streams) - 64]:
                     del self.streams[k]
@@ -562,6 +567,50 @@ def _upstream(s, start, end):
     h = dict(s['headers'])
     h['Range'] = 'bytes=%d-%d' % (start, end)
     return urllib.request.urlopen(urllib.request.Request(s['url'], headers=h), timeout=30)
+
+
+RENEWALS = 4        # new addresses asked for one stream, at most
+
+
+def _renew(s, refused_url):
+    """YouTube refuses the address of this stream (403 Forbidden): ask for the
+    video again and go on with the new address of the same format, which has
+    the same bytes. 1.14.8 on the box: an address that passed the look at its
+    first byte was refused when the player read it; the player then waited
+    50 s, or gave up after 150 s. True when there is a new address to try."""
+    a = s.get('again')
+    if not a or yt_dlp is None:
+        return False
+    with s['renew_lock']:
+        if s['url'] != refused_url:
+            return True                 # another reader of this stream already did it
+        if s['renewals'] >= RENEWALS:
+            return False
+        s['renewals'] += 1
+        # first the clients that gave it (most refusals are one bad address),
+        # then every other group
+        order = [None] if s['renewals'] == 1 else []
+        order += [[a['group']]] if a.get('group') is not None else [[]]
+        for skip in order:
+            try:
+                info, group = extract_video('https://www.youtube.com/watch?v=' + a['vid'], a['fmt'],
+                                            skip if skip is not None else ())
+            except Exception as e:
+                log('%s: no new address: %s' % (a['vid'], str(e)[:200]))
+                continue
+            for f in info.get('requested_formats') or [info]:
+                if f.get('format_id') == a['format_id'] and f.get('url') and f.get('url') != refused_url:
+                    h = dict(f.get('http_headers') or info.get('http_headers') or {})
+                    h.setdefault('User-Agent', UA)
+                    _wait_available(a['vid'], info, [f])
+                    s['headers'] = h
+                    s['url'] = f.get('url')
+                    s['given'] = time.time()
+                    log('%s: new address for format %s from clients %s (number %d for this stream)'
+                        % (a['vid'], a['format_id'], CLIENT_GROUPS[group] or 'default', s['renewals']))
+                    return True
+            log('%s: clients %s no longer give format %s' % (a['vid'], CLIENT_GROUPS[group] or 'default', a['format_id']))
+        return False
 
 
 def _size_of(s):
@@ -628,6 +677,7 @@ class _Handler(BaseHTTPRequestHandler):
             while pos <= end:
                 last = min(end, pos + CHUNK - 1)
                 for attempt in range(3):
+                    asked = s['url']
                     try:
                         with _upstream(s, pos, last) as r:
                             while pos <= last:
@@ -641,7 +691,14 @@ class _Handler(BaseHTTPRequestHandler):
                     except (BrokenPipeError, ConnectionResetError):
                         raise
                     except Exception as e:
-                        log('stream read at %d: %s' % (pos, e))
+                        a = s.get('again') or {}
+                        log('stream read at %d: %s (%s format %s, address given %.0f s ago by clients %s)'
+                            % (pos, e, a.get('vid', '?'), a.get('format_id', '?'), time.time() - s['given'],
+                               CLIENT_GROUPS[a['group']] or 'default' if a.get('group') is not None else '?'))
+                        if isinstance(e, urllib.error.HTTPError) and e.code == 403:
+                            if not _renew(s, asked):
+                                raise
+                            continue        # the same place, at the new address
                         if attempt == 2:
                             raise
                         time.sleep(1)

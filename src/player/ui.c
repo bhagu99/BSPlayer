@@ -41,10 +41,10 @@ static const theme_t *TH = &themes[0];
 #define C_BARBG    OPAQUE(TH->barbg)
 #define C_DARK     OPAQUE(TH->on_accent) /* glyphs drawn on accent-coloured fills */
 
-#define SIDEBAR_W 232
-#define BAR_H     112
 #define HEADER_H  78
-#define ROW_H     50
+/* in design units; car mode (Settings) has a narrow rail, a taller bar and taller rows */
+static int SIDEBAR_W = 232, BAR_H = 112, ROW_H = 50;
+static int CAR, TV; /* the car or the TV box layout (Settings): set at the start of every frame */
 
 static float SC = 1.0f;
 static int W, H;
@@ -486,8 +486,57 @@ static void view_key(int v, char *k, size_t n)
         str_copy(k, n, v == V_SETTINGS ? "0" : "");
 }
 
+/* car mode: five large buttons instead of the seventeen menus. Every menu belongs
+ * to one of them (it is lit while that menu is open); the others are opened from Home. */
+static const struct {
+    int view;
+    const char *name;
+} rail[5] = { { V_HOME, "Home" }, { V_NOW, "Playing" }, { V_LIBRARY, "Music" }, { V_VIDEOS, "Videos" }, { V_BT, "Phone" } };
+
+static int rail_of(int v)
+{
+    switch (v) {
+    case V_NOW: return 1;
+    case V_LIBRARY: case V_FOLDERS: case V_QUEUE: case V_PLAYLISTS: case V_YTMUSIC: return 2;
+    case V_VIDEOS: case V_YOUTUBE: return 3;
+    case V_BT: case V_AAUTO: return 4;
+    default: return 0;
+    }
+}
+
+static void draw_rail(surface_t *s)
+{
+    int w = S(SIDEBAR_W), h = H - S(BAR_H);
+    draw_rect(s, 0, 0, w, h, C_SIDEBAR);
+    draw_rect(s, w - MAX(1, S(1)), 0, MAX(1, S(1)), h, C_LINE);
+    int n = (int)ARRAY_LEN(rail), pad = S(6);
+    int ih = (h - pad) / n;
+    int act = rail_of(G.view);
+    for (int i = 0; i < n; i++) {
+        int y = pad / 2 + i * ih, on = i == act;
+        int v = rail[i].view;
+        if (on) {
+            draw_rrect(s, pad, y + pad / 2, w - 2 * pad, ih - pad, S(12), C_ROW_SEL);
+            draw_rrect(s, pad, y + ih / 2 - S(14), S(4), S(28), S(2), C_ACCENT);
+        }
+        uint32_t hue = hue_of(v);
+        int fh = text_h(on, 14), isz = MIN(S(30), ih - fh - S(18));
+        int top = y + (ih - isz - S(6) - fh) / 2;
+        draw_view_icon(s, v, (float)(w / 2), (float)(top + isz / 2), (float)isz,
+                       on ? hue : OPAQUE(mix_rgb(hue & 0xFFFFFF, TH->sidebar, 60)), on ? C_ROW_SEL : C_SIDEBAR);
+        text_center(s, on, 14, w / 2, top + isz + S(6), on ? C_TEXT : C_DIM, rail[i].name, w - S(8));
+        hit_add(0, y, w, ih, A_VIEW, v, HIT_CONTENT);
+    }
+}
+
 static void draw_sidebar(surface_t *s)
 {
+    if (CAR) {
+        draw_rail(s);
+        return;
+    }
+    if (TV) /* a remote control cannot reach it: Home is the menu */
+        return;
     int w = S(SIDEBAR_W), h = H - S(BAR_H);
     draw_rect(s, 0, 0, w, h, C_SIDEBAR);
     draw_rect(s, w - MAX(1, S(1)), 0, MAX(1, S(1)), h, C_LINE);
@@ -729,9 +778,15 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
     }
     int k = set_kind(i - G.nouts);
     switch (k) {
+    case SET_LAYOUT: {
+        static const char *const n[LAYOUT_COUNT] = { "standard", "car (large touch buttons)", "TV box (remote control)" };
+        row_text(s, x, y, w, h, "Layout", NULL, n[CLAMP(G.set.layout, 0, LAYOUT_COUNT - 1)], 0, sel, C_TEXT);
+        break;
+    }
     case SET_ARROWS:
         row_text(s, x, y, w, h, "Arrow keys \xE2\x86\x91 \xE2\x86\x93", NULL,
-                 G.set.arrow_nav ? "move list selection" : "volume (default)", 0, sel, C_TEXT);
+                 TV ? "move list selection (TV box layout)" : G.set.arrow_nav ? "move list selection" : "volume (default)",
+                 0, sel, C_TEXT);
         break;
     case SET_TOUCH:
         row_text(s, x, y, w, h, "Touch orientation", NULL,
@@ -750,6 +805,12 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
         row_text(s, x, y, w, h, "Videos: play the next one in the folder", NULL,
                  G.set.v_next ? "on (5 s countdown)" : "off", 0, sel, C_TEXT);
         break;
+    case SET_BRIGHT: {
+        char b[24];
+        snprintf(b, sizeof b, "%d %%", G.set.brightness);
+        row_text(s, x, y, w, h, "Screen brightness", NULL, b, 0, sel, C_TEXT);
+        break;
+    }
     case SET_V_SUBS: {
         static const char *const n[4] = { "off", "small", "medium", "large" };
         row_text(s, x, y, w, h, "Videos: subtitles", NULL, n[CLAMP(G.set.v_subs, 0, 3)], 0, sel, C_TEXT);
@@ -983,9 +1044,91 @@ static void draw_bt(surface_t *s, int x, int y, int w, int h)
 static void draw_header(surface_t *s, int x, int w, const char *title, const char *sub)
 {
     int tw = text(s, 1, 30, x, S(24), C_TEXT, title, w / 2);
+    char cut[256];
+    if (TV && G.view != V_HOME) { /* the way back, for a mouse or a finger too */
+        const char *l = "Back: Home";
+        int pw = text_w(1, 14, l) + S(28), ph = S(36), px = x + w - S(16) - pw, py = S(26);
+        draw_rrect(s, px, py, pw, ph, ph / 2, C_PANEL2);
+        text_center(s, 1, 14, px + pw / 2, py + (ph - text_h(1, 14)) / 2, C_DIM, l, 0);
+        hit_add(px, py, pw, ph, A_VIEW, V_HOME, HIT_CONTENT);
+        w -= pw + S(16);
+    }
+    if ((CAR || TV) && sub) { /* no keyboard in a car or on a sofa: leave the key hints out */
+        static const char *const keys[] = { "Enter ", "/ search", "arrows or" };
+        str_copy(cut, sizeof cut, sub);
+        for (size_t i = 0; i < ARRAY_LEN(keys); i++) {
+            char *p = strstr(cut, keys[i]);
+            if (p) {
+                while (p > cut && (p[-1] == ' ' || (unsigned char)p[-1] == 0xB7 || (unsigned char)p[-1] == 0xC2))
+                    p--;
+                *p = 0;
+            }
+        }
+        sub = cut;
+    }
     if (sub && *sub)
         text(s, 0, 16, x + tw + S(18), S(24) + text_h(1, 30) - text_h(0, 16) - S(3), C_DIM, sub,
              w - tw - S(30));
+}
+
+/* a large on/off button of car mode */
+static void car_toggle(surface_t *s, int x, int y, int w, int h, const char *label, int on, int action)
+{
+    draw_rrect(s, x, y, w, h, h / 2, on ? C_ACCENT : C_PANEL2);
+    text_center(s, 1, 17, x + w / 2, y + (h - text_h(1, 17)) / 2, on ? C_DARK : C_DIM, label, w - S(16));
+    hit_add(x, y, w, h, action, 0, HIT_CONTENT);
+}
+
+/* Now Playing in car mode: the cover, the title in large letters, shuffle and
+ * repeat as large buttons. No format details; the transport is in the bar below. */
+static void draw_now_car(surface_t *s, int x, int y, int w, int h)
+{
+    int art = CLAMP(MIN(h - S(16), w * 40 / 100), S(120), S(300));
+    int ax = x, ay = y + (h - S(8) - art) / 2;
+    draw_art(s, ax, ay, art, 1);
+    int tx = ax + art + S(28), tw = x + w - tx - S(16);
+    int live = live_bt();
+    int bh = S(58), th = text_h(1, 34), ah = text_h(0, 23), lh = text_h(1, 14), uh = text_h(0, 16);
+    const char *ar = now_artist();
+    int total = lh + S(10) + th + (*ar ? S(6) + ah : 0) + S(18) + (live ? uh : bh + S(14) + uh);
+    int ty = y + MAX(0, (h - S(8) - total) / 2);
+    char btlabel[140];
+    snprintf(btlabel, sizeof btlabel, "BLUETOOTH \xC2\xB7 %s", BT.stream_name[0] ? BT.stream_name : "phone");
+    const char *label = live                       ? btlabel
+                        : G.as.state == AS_PAUSED  ? "PAUSED"
+                        : G.as.state == AS_LOADING ? "LOADING"
+                        : G.as.state == AS_ERROR   ? "ERROR"
+                        : G.as.state == AS_STOPPED ? "STOPPED"
+                                                   : "NOW PLAYING";
+    text(s, 1, 14, tx, ty, G.as.state == AS_ERROR ? C_DANGER : C_ACCENT, label, tw);
+    ty += lh + S(10);
+    text(s, 1, 34, tx, ty, C_TEXT, now_title(), tw);
+    ty += th;
+    if (*ar) {
+        text(s, 0, 23, tx, ty + S(6), C_DIM, ar, tw);
+        ty += S(6) + ah;
+    }
+    ty += S(18);
+    char line[256];
+    if (live) {
+        text(s, 0, 16, tx, ty, C_FAINT, "The buttons below control the phone", tw);
+        return;
+    }
+    int bw = MIN(S(170), (tw - S(12)) / 2);
+    car_toggle(s, tx, ty, bw, bh, "Shuffle", G.set.shuffle, A_SHUFFLE);
+    car_toggle(s, tx + bw + S(12), ty, bw, bh,
+               G.set.repeat == REPEAT_ONE ? "Repeat one" : G.set.repeat == REPEAT_ALL ? "Repeat all" : "Repeat",
+               G.set.repeat != REPEAT_OFF, A_REPEAT);
+    ty += bh + S(14);
+    if (G.as.state == AS_ERROR && G.as.error[0]) {
+        snprintf(line, sizeof line, "Cannot play this file: %s", G.as.error);
+        text(s, 0, 16, tx, ty, C_DANGER, line, tw);
+    } else if (cur_qi() >= 0 && G.opos + 1 < G.qn) {
+        qitem_t *nq = &G.q[G.order[G.opos + 1]];
+        snprintf(line, sizeof line, "Next: %s%s%s", nq->title ? nq->title : path_basename(nq->path),
+                 nq->artist && *nq->artist ? " \xE2\x80\x94 " : "", nq->artist ? nq->artist : "");
+        text(s, 0, 16, tx, ty, C_FAINT, line, tw);
+    }
 }
 
 static void draw_now(surface_t *s, int x, int y, int w, int h)
@@ -994,7 +1137,11 @@ static void draw_now(surface_t *s, int x, int y, int w, int h)
         draw_art(s, x + (w - S(200)) / 2, y + h / 2 - S(170), S(200), 1);
         text_center(s, 1, 26, x + w / 2, y + h / 2 + S(50), C_TEXT, "Nothing playing", w);
         text_center(s, 0, 18, x + w / 2, y + h / 2 + S(92), C_DIM,
-                    "Open Library (2) or Folders (4) and press Enter to play", w);
+                    CAR ? "Pick a song in Music" : "Open Library (2) or Folders (4) and press Enter to play", w);
+        return;
+    }
+    if (CAR) {
+        draw_now_car(s, x, y, w, h);
         return;
     }
     int art = MIN(h - S(40), w * 42 / 100);
@@ -2188,9 +2335,13 @@ static void draw_home(surface_t *s, int x, int y, int w, int h)
     /* a tile for every menu */
     int ntiles = V_COUNT - 1;
     int cols = w >= S(900) ? 4 : w >= S(620) ? 3 : 2;
+    if (CAR) { /* every menu on one page (a finger cannot scroll this grid): four small tiles a row */
+        cols = 4;
+        gap = S(10);
+    }
     int rows = (ntiles + cols - 1) / cols;
     int tw = (w - gap * (cols - 1)) / cols;
-    int th = CLAMP((h - gap * (rows - 1)) / rows, S(54), S(104));
+    int th = CLAMP((h - gap * (rows - 1)) / rows, CAR ? S(40) : S(54), S(104));
     G.home_cols = cols;
     G.home_sel = CLAMP(G.home_sel, 0, ntiles - 1);
     /* scroll by rows when they do not all fit */
@@ -2207,20 +2358,30 @@ static void draw_home(surface_t *s, int x, int y, int w, int h)
             draw_rrect(s, tx - S(3), ty - S(3), tw + S(6), th + S(6), S(16), C_ACCENT);
         draw_rrect(s, tx, ty, tw, th, S(13), sel ? C_ROW_SEL : C_PANEL);
         uint32_t hue = hue_of(v);
+        if (CAR) { /* the icon above the name, nothing else */
+            int fh = text_h(1, 15), isz = CLAMP(th - fh - S(18), S(14), S(34));
+            int top = ty + (th - isz - S(5) - fh) / 2;
+            draw_view_icon(s, v, (float)(tx + tw / 2), (float)(top + isz / 2), (float)isz, hue, sel ? C_ROW_SEL : C_PANEL);
+            text_center(s, 1, 15, tx + tw / 2, top + isz + S(5), C_TEXT,
+                        text_w(1, 15, view_names[v]) > tw - S(12) ? side_name(v) : view_names[v], tw - S(12));
+            hit_add(tx, ty, tw, th, A_HOME_TILE, i, HIT_CONTENT);
+            continue;
+        }
         int isz = MIN(th - S(24), S(52));
         int ix = tx + S(12), iy = ty + (th - isz) / 2;
         uint32_t chip = OPAQUE(mix_rgb(sel ? TH->sel : TH->panel, hue & 0xFFFFFF, TH->light ? 46 : 52));
         draw_rrect(s, ix, iy, isz, isz, isz / 4, chip);
         draw_view_icon(s, v, (float)(ix + isz / 2), (float)(iy + isz / 2), isz * 0.56f, hue, chip);
-        int lx = ix + isz + S(14), lw = tw - isz - S(40);
-        int fh = text_h(1, 18), sh2 = text_h(0, 14);
+        int lx = ix + isz + S(14), lw = tw - isz - (TV ? S(34) : S(40));
+        int nf = TV ? 16 : 18; /* the names of the TV box layout fit their narrower tiles */
+        int fh = text_h(1, nf), sh2 = text_h(0, 14);
         int ly = ty + (th - fh - sh2 - S(4)) / 2;
-        text(s, 1, 18, lx, ly, C_TEXT, text_w(1, 18, view_names[v]) > lw ? side_name(v) : view_names[v], lw);
+        text(s, 1, nf, lx, ly, C_TEXT, text_w(1, nf, view_names[v]) > lw ? side_name(v) : view_names[v], lw);
         tile_status(v, line, sizeof line);
         text(s, 0, 14, lx, ly + fh + S(4), C_DIM, line, lw);
         char k[4];
         view_key(v, k, sizeof k);
-        if (k[0])
+        if (k[0] && !TV) /* few remote controls have number keys */
             text_right(s, 0, 13, tx + tw - S(12), ty + S(10), C_FAINT, k);
         hit_add(tx, ty, tw, th, A_HOME_TILE, i, HIT_CONTENT);
     }
@@ -2650,11 +2811,102 @@ static void bar_button(surface_t *s, int cx, int cy, int bs, int action)
     hit_add(cx - bs / 2, cy - bs / 2, bs, bs, action, 0, HIT_BAR);
 }
 
+/* a large square button of the car bar, with the glyph drawn by the caller */
+static void car_button(surface_t *s, int x, int y, int sz, uint32_t fill, int action, int arg)
+{
+    draw_rrect(s, x, y, sz, sz, S(16), fill);
+    hit_add(x - S(4), y - S(4), sz + S(8), sz + S(8), action, arg, HIT_BAR);
+}
+
+/* the player bar of car mode: progress along the top edge | what plays |
+ * previous PLAY next | volume - and +. Each button is 84 units (14 mm on a
+ * 7 inch screen) and always in the same place, so it can be found without
+ * reading. Shuffle and repeat are on Now Playing, the output in Settings. */
+static void draw_bar_car(surface_t *s, int y0, int bh)
+{
+    /* progress: a thick strip over the whole width; tap or drag to seek */
+    int ph = S(8), zone = S(22);
+    double dur = G.as.dur, pos = G.as.pos;
+    if (G.drag == A_SEEKBAR && dur > 0)
+        pos = G.drag_frac * dur;
+    draw_rect(s, 0, y0 + S(1), W, ph, C_BARBG);
+    if (dur > 0)
+        draw_rect(s, 0, y0 + S(1), (int)(W * CLAMP(pos / dur, 0.0, 1.0)), ph, C_ACCENT);
+    if (!live_bt())
+        hit_add(0, y0, W, zone, A_SEEKBAR, 0, HIT_BAR);
+
+    int by = y0 + zone, bs = MIN(S(84), H - by - S(10)), gap = S(10);
+    by += (H - by - bs) / 2;
+    int cy = by + bs / 2;
+
+    /* right: volume down, the level (tap to mute), volume up */
+    int vs = bs, lw = S(64);
+    int x = W - S(14) - vs;
+    car_button(s, x, by, vs, C_PANEL2, A_VOL_STEP, 5);
+    draw_rect(s, x + vs / 2 - S(13), cy - S(2), S(26), S(4), C_TEXT);
+    draw_rect(s, x + vs / 2 - S(2), cy - S(13), S(4), S(26), C_TEXT);
+    x -= lw;
+    char vb[8];
+    snprintf(vb, sizeof vb, "%d%%", G.set.volume);
+    text_center(s, 1, 17, x + lw / 2, cy - text_h(1, 17) / 2, G.set.muted ? C_DANGER : C_DIM, G.set.muted ? "Mute" : vb,
+                lw);
+    hit_add(x, by, lw, bs, A_MUTE, 0, HIT_BAR);
+    x -= vs;
+    car_button(s, x, by, vs, C_PANEL2, A_VOL_STEP, -5);
+    draw_rect(s, x + vs / 2 - S(13), cy - S(2), S(26), S(4), C_TEXT);
+    int vol_x = x;
+
+    /* middle: previous, play / pause, next */
+    int tr_w = 3 * bs + 2 * gap;
+    int left_min = S(16) + S(72) + S(14);
+    int tr_x = vol_x - S(28) - tr_w;
+    int free_w = tr_x - left_min; /* what is left for the title */
+    if (free_w > S(260)) /* a wide screen: the transport moves towards the middle */
+        tr_x -= MIN((free_w - S(260)) / 2, S(120));
+    x = tr_x;
+    car_button(s, x, by, bs, C_PANEL2, A_PREV, 0);
+    icon_skip(s, (float)(x + bs / 2), (float)cy, (float)S(30), -1, C_TEXT);
+    x += bs + gap;
+    car_button(s, x, by, bs, C_ACCENT, A_PLAY, 0);
+    if (G.as.state == AS_PLAYING || G.as.state == AS_LOADING)
+        icon_pause(s, (float)(x + bs / 2), (float)cy, (float)S(30), C_DARK);
+    else
+        icon_play(s, (float)(x + bs / 2) + S(2), (float)cy, (float)S(32), C_DARK);
+    x += bs + gap;
+    car_button(s, x, by, bs, C_PANEL2, A_NEXT, 0);
+    icon_skip(s, (float)(x + bs / 2), (float)cy, (float)S(30), 1, C_TEXT);
+
+    /* left: the cover, the title and the time (opens Now Playing) */
+    int ts = MIN(S(72), bs), ty = by + (bs - ts) / 2;
+    draw_art(s, S(16), ty, ts, 0);
+    int tx = S(16) + ts + S(14), tw = tr_x - S(16) - tx;
+    if (tw > S(90)) {
+        const char *t = now_title(), *ar = now_artist();
+        char tpos[16], tdur[16], sub[600];
+        fmt_time(tpos, sizeof tpos, G.as.path[0] ? pos : -1);
+        fmt_time(tdur, sizeof tdur, dur > 0 ? dur : -1);
+        if (dur > 0)
+            snprintf(sub, sizeof sub, "%s / %s%s%s", tpos, tdur, ar[0] ? " \xC2\xB7 " : "", ar);
+        else
+            str_copy(sub, sizeof sub, ar);
+        int th = text_h(1, 19), sh = text_h(0, 15);
+        int ly = by + (bs - th - sh - S(4)) / 2;
+        text(s, 1, 19, tx, ly, C_TEXT, *t ? t : "Not playing", tw);
+        text(s, 0, 15, tx, ly + th + S(4), C_DIM, *t ? sub : "Pick a song in Music", tw);
+    }
+    hit_add(0, y0 + zone, tr_x - S(8), bh - zone, A_VIEW, V_NOW, HIT_BAR);
+}
+
 /* the player bar: what plays | stop shuffle prev PLAY next repeat + progress | output, volume */
 static void draw_bar(surface_t *s)
 {
     int y0 = H - S(BAR_H), bh = H - y0;
     hits_clear(HIT_BAR);
+    if (CAR) {
+        draw_rect(s, 0, y0, W, bh, C_SIDEBAR);
+        draw_bar_car(s, y0, bh);
+        return;
+    }
     draw_rect(s, 0, y0, W, bh, C_SIDEBAR);
     draw_rect(s, 0, y0, W, MAX(1, S(1)), C_LINE);
 
@@ -3165,6 +3417,18 @@ static void frame_begin(surface_t *s)
     SC = MIN(H / 720.0f, W / 1000.0f);
     if (SC < 0.6f) /* small panels (480x320): keep text and touch targets usable */
         SC = 0.6f;
+    /* car mode: everything 1.4 times larger, for a finger at arm's length (rows of
+     * about 10 mm and transport buttons of 14 mm on a 7 inch screen), as long as the
+     * screen keeps the 800 x 500 units the layouts need */
+    CAR = G.set.layout == LAYOUT_CAR;
+    /* TV box layout: 1.25 times larger, to be read from a sofa, and no sidebar: with
+     * a remote control the menus are the tiles of Home (arrows, OK, Back) */
+    TV = G.set.layout == LAYOUT_TV;
+    if (CAR || TV)
+        SC = MAX(SC, MIN(SC * (CAR ? 1.4f : 1.25f), MIN(H / 500.0f, W / 800.0f)));
+    SIDEBAR_W = CAR ? 108 : TV ? 12 : 232;
+    BAR_H = CAR ? 124 : 112;
+    ROW_H = CAR ? 62 : 50;
 }
 
 /* ---------------- fullscreen video ---------------- */

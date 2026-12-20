@@ -3225,6 +3225,14 @@ static void activate(void)
             select_output(i);
         } else {
             switch (set_kind(i - G.nouts)) {
+            case SET_LAYOUT:
+                G.set.layout = (G.set.layout + 1) % LAYOUT_COUNT;
+                mark_settings();
+                ui_invalidate_art(); /* the cover is drawn at another size */
+                toast(G.set.layout == LAYOUT_CAR  ? "Car layout: large buttons, five menus at the left"
+                      : G.set.layout == LAYOUT_TV ? "TV box layout: arrows move, OK opens, Back goes Home"
+                                                  : "Standard layout");
+                break;
             case SET_ARROWS:
                 G.set.arrow_nav = !G.set.arrow_nav;
                 mark_settings();
@@ -3251,6 +3259,14 @@ static void activate(void)
                 mark_settings();
                 toast(G.set.v_next ? "The next video in the folder plays after 5 seconds"
                                    : "Videos stop at the end");
+                break;
+            case SET_BRIGHT:
+                /* down in steps, then back to full: one row, no keyboard needed */
+                G.set.brightness = G.set.brightness <= GFX_BRIGHT_MIN ? 100 : MAX(GFX_BRIGHT_MIN, G.set.brightness - 10);
+                mark_settings();
+                toast(gfx_set_brightness(G.set.brightness) ? "Screen brightness: %d %% (backlight)"
+                                                           : "Screen brightness: %d %%",
+                      G.set.brightness);
                 break;
             case SET_V_SUBS: {
                 static const char *const n[4] = { "off", "small", "medium", "large" };
@@ -3831,13 +3847,13 @@ static void on_key(int code, int val)
             prev_track();
         break;
     case KEY_UP:
-        if (in_list && (G.shift || G.ctrl || G.set.arrow_nav || key_from_pad))
+        if (in_list && (G.shift || G.ctrl || G.set.arrow_nav || G.set.layout == LAYOUT_TV || key_from_pad))
             list_move(-1);
         else
             set_volume(G.set.volume + 5);
         break;
     case KEY_DOWN:
-        if (in_list && (G.shift || G.ctrl || G.set.arrow_nav || key_from_pad))
+        if (in_list && (G.shift || G.ctrl || G.set.arrow_nav || G.set.layout == LAYOUT_TV || key_from_pad))
             list_move(1);
         else
             set_volume(G.set.volume - 5);
@@ -3846,7 +3862,7 @@ static void on_key(int code, int val)
     case KEY_PAGEDOWN: list_move(page); break;
     case KEY_HOME: list_move(-1000000); break;
     case KEY_END: list_move(1000000); break;
-    case KEY_ENTER: case KEY_KPENTER:
+    case KEY_ENTER: case KEY_KPENTER: case KEY_SELECT: case KEY_OK: /* OK of a remote control */
         if (!rep)
             activate();
         break;
@@ -3854,7 +3870,7 @@ static void on_key(int code, int val)
         if (G.view == V_FOLDERS)
             folder_up();
         break;
-    case KEY_ESC:
+    case KEY_ESC: case KEY_BACK: case KEY_HOMEPAGE: /* Back and Home of a remote control */
         if (!rep)
             set_view(V_HOME);
         break;
@@ -4017,6 +4033,9 @@ static void mouse_down(void)
     case A_SHUFFLE: toggle_shuffle(); break;
     case A_REPEAT: cycle_repeat(); break;
     case A_OUTPUT: cycle_output(); break;
+    case A_VOL_STEP: /* the - and + buttons of car mode */
+        set_volume(G.set.volume + h.arg);
+        break;
     case A_MUTE:
         toggle_mute();
         if (G.vp.active)
@@ -4920,6 +4939,28 @@ static int run_render_test(const char *prefix)
             printf("wrote %s\n", path);
         }
     }
+    /* the car and TV box layouts, in the views they change most */
+    {
+        static const struct {
+            int view;
+            const char *name;
+        } cs[] = { { V_HOME, "home" }, { V_NOW, "now-playing" }, { V_LIBRARY, "library" },
+                   { V_VIDEOS, "videos" }, { V_QUEUE, "queue" }, { V_BT, "bluetooth" }, { V_SETTINGS, "settings" } };
+        for (int l = LAYOUT_CAR; l < LAYOUT_COUNT; l++) {
+            G.set.layout = l;
+            ui_invalidate_art();
+            for (size_t i = 0; i < ARRAY_LEN(cs); i++) {
+                G.view = cs[i].view;
+                ui_render(1);
+                snprintf(path, sizeof path, "%s-%s-%s.ppm", prefix, l == LAYOUT_CAR ? "car" : "tv", cs[i].name);
+                if (gfx_save_ppm(path) < 0)
+                    rc = 1;
+                printf("wrote %s\n", path);
+            }
+        }
+        G.set.layout = LAYOUT_STD;
+        ui_invalidate_art();
+    }
     /* Home, Library and Now Playing in every theme */
     for (int t = 0; t < nthemes; t++) {
         G.theme_idx = t;
@@ -5123,6 +5164,22 @@ static int run_render_test(const char *prefix)
         rc = 1;
     printf("wrote %s\n", path);
     G.dialog = DLG_NONE;
+
+    /* Settings: screen brightness goes down in steps and back to full */
+    {
+        int seen[16], n = 0, was = G.set.brightness;
+        G.set.brightness = 100;
+        for (int i = 0; i < 9; i++) {
+            G.set.brightness = G.set.brightness <= GFX_BRIGHT_MIN ? 100 : MAX(GFX_BRIGHT_MIN, G.set.brightness - 10);
+            seen[n++] = G.set.brightness;
+        }
+        int ok = seen[0] == 90 && seen[7] == GFX_BRIGHT_MIN && seen[8] == 100 && gfx_dim_check() == 0;
+        printf("brightness: steps %d .. %d then %d, darker colours %s\n", seen[0], seen[7], seen[8],
+               gfx_dim_check() == 0 ? "right" : "WRONG");
+        if (!ok)
+            rc = 1;
+        G.set.brightness = was;
+    }
 
     /* RK3328 TV box: the internal memory rows in Settings and their dialogs */
     {
@@ -5442,6 +5499,8 @@ int main(int argc, char **argv)
         settings_load(&G.set, G.settings_file);
     G.theme_idx = theme_find(G.set.theme);
     yt_set_audio_quality(G.set.yt_aq);
+    if (G.set.brightness < 100) /* before the first picture; full brightness leaves a backlight as it is */
+        gfx_set_brightness(G.set.brightness);
 
     if (font_init() < 0)
         LOG("main: fonts unavailable, the screen will stay blank");

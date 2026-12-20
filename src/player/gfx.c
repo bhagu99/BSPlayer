@@ -8,6 +8,7 @@
 #include "gfx.h"
 #include "util.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -39,7 +40,11 @@ static struct {
     int released; /* another program has the display (gfx_release) */
     struct drm_mode_modeinfo mode;
     int cur_x, cur_y, cur_vis, cur_drawn, cur_dx, cur_dy, cur_scale;
-} X = { .fd = -1 };
+    int bright;      /* percent, gfx_set_brightness() */
+    int dimq;        /* 256 = pictures are copied as they are; less: every colour times dimq / 256 */
+    int front_alpha; /* the front buffer is the overlay over a video: its alpha byte counts */
+    char backlight[300]; /* /sys/class/backlight/<name> when the panel has one */
+} X = { .fd = -1, .bright = 100, .dimq = 256 };
 
 static int xioctl(int fd, unsigned long req, void *arg)
 {
@@ -366,11 +371,15 @@ surface_t *gfx_surface(void)
     return X.backend != BK_NONE ? &X.s : NULL;
 }
 
+static inline uint32_t dim_px(uint32_t p);
+
 static inline void front_put(int x, int y, uint32_t c)
 {
     if (x < 0 || y < 0 || x >= X.s.w || y >= X.s.h)
         return;
     uint8_t *row = X.map + (size_t)y * X.pitch;
+    if (X.dimq < 256)
+        c = dim_px(c | 0xFF000000u);
     if (X.bpp == 32) {
         uint32_t v = ((uint32_t)((c >> 16) & 255) << X.roff) | ((uint32_t)((c >> 8) & 255) << X.goff) |
                      ((uint32_t)(c & 255) << X.boff);
@@ -383,6 +392,18 @@ static inline void front_put(int x, int y, uint32_t c)
     }
 }
 
+/* Brightness without a backlight (HDMI): every colour is made darker on its
+ * way to the screen. Over a video the overlay does it for the picture below
+ * too: a place that lets the picture through lets dimq / 256 of it through. */
+static inline uint32_t dim_px(uint32_t p)
+{
+    uint32_t q = (uint32_t)X.dimq;
+    uint32_t c = ((((p & 0xFF00FFu) * q) >> 8) & 0xFF00FFu) | ((((p & 0x00FF00u) * q) >> 8) & 0x00FF00u);
+    if (!X.front_alpha)
+        return c | (p & 0xFF000000u);
+    return c | ((255u - (((255u - (p >> 24)) * q) >> 8)) << 24);
+}
+
 static void copy_rect(int x, int y, int w, int h)
 {
     if (!X.map)
@@ -393,7 +414,11 @@ static void copy_rect(int x, int y, int w, int h)
     int fast = X.bpp == 32 && X.roff == 16 && X.goff == 8 && X.boff == 0;
     for (int j = y0; j < y1; j++) {
         const uint32_t *src = X.s.px + (size_t)j * X.s.stride;
-        if (fast) {
+        if (fast && X.dimq < 256) {
+            uint32_t *dst = (uint32_t *)(void *)(X.map + (size_t)j * X.pitch);
+            for (int i = x0; i < x1; i++)
+                dst[i] = dim_px(src[i]);
+        } else if (fast) {
             memcpy(X.map + (size_t)j * X.pitch + (size_t)x0 * 4, src + x0, (size_t)(x1 - x0) * 4);
         } else {
             for (int i = x0; i < x1; i++)
@@ -1031,7 +1056,13 @@ static int vlayer_enter(const vbuf_t *b, const int *s, const int *d, int bt709)
             return -1;
         }
     }
-    memset(K.osdb.map, 0, K.osdb.size);
+    /* nothing over the picture yet; dimmed, "nothing" still holds part of it back */
+    uint32_t clear = X.dimq < 256 ? (255u - ((255u * (uint32_t)X.dimq) >> 8)) << 24 : 0;
+    if (clear)
+        for (size_t i = 0; i + 4 <= K.osdb.size; i += 4)
+            memcpy(K.osdb.map + i, &clear, 4);
+    else
+        memset(K.osdb.map, 0, K.osdb.size);
     int tried = 0, err = 0;
     for (int keep = 0; keep < 2; keep++)
         for (int vi = 0; vi < K.nvid; vi++)
@@ -1076,6 +1107,7 @@ static int vlayer_enter(const vbuf_t *b, const int *s, const int *d, int bt709)
                 K.pri_pitch = X.pitch;
                 X.map = K.osdb.map;
                 X.pitch = K.osdb.pitch[0];
+                X.front_alpha = 1;
                 X.cur_drawn = 0;
                 K.active = 1;
                 LOG("gfx: video layer on: picture plane %u, overlay plane %u%s", v->id, o->id,
@@ -1118,7 +1150,7 @@ int gfx_vlayer_show(const vbuf_t *b, int sx, int sy, int sw, int sh, int dx, int
         if (!b || vlayer_enter(b, s, d, bt709) < 0)
             return -1;
     }
-    if (X.cur_vis)
+    if (X.cur_vis || X.dimq < 256) /* the overlay is what dims the picture */
         osd = 1;
     if (vlayer_commit(b, s, d, bt709, osd) < 0) {
         LOG("gfx: video layer update refused: %s", strerror(errno));
@@ -1133,6 +1165,7 @@ void gfx_vlayer_hide(void)
         return;
     X.map = K.pri_map;
     X.pitch = K.pri_pitch;
+    X.front_alpha = 0;
     X.cur_drawn = 0;
     K.active = 0;
     copy_rect(0, 0, X.s.w, X.s.h); /* what the caller drew for the normal screen */
@@ -1155,6 +1188,88 @@ static void vlayer_cursor(int visible)
 {
     if (K.active && visible && !K.osd_on)
         vlayer_commit(K.last_ok ? &K.last : NULL, K.ls, K.ld, K.last709, 1);
+}
+
+/* Brightness of the screen in percent (GFX_BRIGHT_MIN..100). A panel with a
+ * backlight (DSI, LVDS) gets that set; any other screen (HDMI) gets darker
+ * colours from this program. Returns 1 = backlight, 0 = darker colours. */
+int gfx_set_brightness(int pct)
+{
+    pct = CLAMP(pct, GFX_BRIGHT_MIN, 100);
+    if (!X.backlight[0]) {
+        DIR *d = opendir("/sys/class/backlight");
+        struct dirent *e;
+        X.backlight[0] = '-'; /* looked, none */
+        X.backlight[1] = 0;
+        while (d && (e = readdir(d)))
+            if (e->d_name[0] != '.') {
+                snprintf(X.backlight, sizeof X.backlight, "/sys/class/backlight/%s", e->d_name);
+                break;
+            }
+        if (d)
+            closedir(d);
+    }
+    int max = 0, had = X.bright;
+    X.bright = pct;
+    if (X.backlight[0] == '/') {
+        char p[340];
+        snprintf(p, sizeof p, "%s/max_brightness", X.backlight);
+        FILE *f = fopen(p, "r");
+        if (f) {
+            if (fscanf(f, "%d", &max) != 1)
+                max = 0;
+            fclose(f);
+        }
+        snprintf(p, sizeof p, "%s/brightness", X.backlight);
+        f = max > 0 ? fopen(p, "w") : NULL;
+        if (f) {
+            fprintf(f, "%d\n", MAX(1, (max * pct + 50) / 100));
+            if (fclose(f) == 0) {
+                if (had != pct)
+                    LOG("gfx: brightness %d %% (backlight %s)", pct, X.backlight + 21);
+                return 1;
+            }
+        }
+        LOG("gfx: backlight %s cannot be set (%s), darker colours instead", X.backlight, strerror(errno));
+        X.backlight[0] = '-';
+    }
+    int q = pct >= 100 ? 256 : pct * 256 / 100;
+    if (q == X.dimq)
+        return 0;
+    X.dimq = q;
+    LOG("gfx: brightness %d %% (darker colours, no backlight)", pct);
+    if (X.map && !X.released) {
+        copy_rect(0, 0, X.s.w, X.s.h);
+        X.cur_drawn = 0;
+        if (X.cur_vis)
+            cursor_draw();
+        if (K.active && !K.osd_on && q < 256)
+            vlayer_commit(K.last_ok ? &K.last : NULL, K.ls, K.ld, K.last709, 1);
+    }
+    return 0;
+}
+
+int gfx_brightness(void)
+{
+    return X.bright;
+}
+
+/* the arithmetic of the darker colours, for the render test: 0 = right */
+int gfx_dim_check(void)
+{
+    int q = X.dimq, fa = X.front_alpha, bad = 0;
+    X.dimq = 128; /* 50 % */
+    X.front_alpha = 0;
+    bad |= dim_px(0xFFFFFFFFu) != 0xFF7F7F7Fu; /* normal screen: half the colour */
+    bad |= dim_px(0xFF204080u) != 0xFF102040u;
+    X.front_alpha = 1;
+    bad |= dim_px(0x00000000u) != 0x80000000u; /* over a video: nothing drawn holds half the picture back */
+    bad |= dim_px(0xFFFFFFFFu) != 0xFF7F7F7Fu; /* drawn: stays opaque, half the colour */
+    X.dimq = 256;
+    bad |= dim_px(0x00000000u) != 0 || dim_px(0xFF123456u) != 0xFF123456u; /* full brightness changes nothing */
+    X.dimq = q;
+    X.front_alpha = fa;
+    return bad ? -1 : 0;
 }
 
 static void vlayer_shutdown(void)

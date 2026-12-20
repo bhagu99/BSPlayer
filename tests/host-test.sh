@@ -207,7 +207,7 @@ for size in 1920x1080 1280x720; do
 	for want in "focus projected" "touch 0 400 240" "touch 1 400 240" "key 23 1" "key 23 0" "focus native"; do
 		grep -qx "$want" "$OUT/aa-commands-$size.txt" || { echo "Android Auto: missing \"$want\" ($size)"; exit 1; }
 	done
-	for shot in cab-rush cab-rush-touch game game-touch game-menu; do
+	for shot in cab-rush cab-rush-touch game game-touch game-menu car-home car-now-playing car-library tv-home tv-library; do
 		[ -f "$OUT/screens/$size-$shot.ppm" ] || { echo "render test: no $shot screenshot ($size)"; exit 1; }
 	done
 done

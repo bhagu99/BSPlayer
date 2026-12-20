@@ -3,6 +3,87 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.14.9 - 2026-12-20
+
+**H96 Max+ / RK3328 TV box, read live over the USB cable (1.14.8's "Connect
+to a computer" works: the PC sees the network adapter and the serial port, and
+the log pages at 192.168.77.1 answer): videos dropped a quarter of their
+pictures, and a YouTube video failed with "I/O error".**
+
+- Dropped pictures. Cause found on the box: at that start-up none of the
+  drivers that are loaded for the devices found at boot was loaded, so there
+  was no hardware video decoder (`no /dev/video*`), and 1080p video was
+  decoded by the processor (41 ms a picture where 24 pictures a second leave
+  41.7 ms: 476 of 1827 pictures dropped, all "decoder late"). The HDMI sound
+  drivers were missing for the same reason. The start-up script read all
+  device files with one `sort`; BusyBox `sort` prints nothing when one of the
+  files cannot be opened (tested on the box), which happens when a device goes
+  away while USB is still being looked at. Each file is now read by itself.
+  Loading the two decoder drivers by hand on the running box brought
+  `/dev/video0` and `/dev/video1` back. Which device went away at that
+  start-up is not known.
+- YouTube "Cannot play this video: I/O error" after 150 s, and a song that
+  started 50 s late. Cause: YouTube answered `403 Forbidden` for a stream
+  address although its first byte could be read a moment before, so 1.14.8's
+  check passed it. Seen again in a test on the box: one address in about 22
+  was refused from the first read on, over IPv4 and IPv6 alike, while other
+  addresses for the same song worked. Why YouTube gives such an address is not
+  known.
+  - The helper now asks for the video again as soon as a read is refused, and
+    goes on at the same byte with the new address (at most 4 times a stream),
+    so the player neither waits nor gets an error.
+  - The helper's log names the video, the format, the clients and the age of
+    the address for every failed read.
+
+- New: *Settings* -> **Screen brightness**, 100 % down to 20 % in steps of 10,
+  then back to 100 %. It is kept for the next start.
+  - A panel with a backlight (DSI or LVDS panels, `/sys/class/backlight`) gets
+    its backlight set.
+  - Any other screen (HDMI; the TV box's display chip has no brightness or
+    gamma control in the kernel) gets darker colours from the player. Videos
+    on the display's video layer are dimmed by the overlay above them, which
+    stays on while the brightness is below 100 %.
+  - Below 100 % the copy of the controls to the screen takes longer (each
+    point is calculated instead of copied); how much on the box is not
+    measured.
+
+- New: *Settings* -> **Layout**: standard, car or TV box. Standard is what
+  the player looked like before and stays the default; the choice is kept for
+  the next start.
+  - **Car**, for a touch screen at arm's length:
+    - Everything is drawn 1.4 times larger (list rows about 10 mm high on a
+      7 inch screen instead of 6 mm).
+    - Five large buttons at the left replace the list of seventeen menus:
+      Home, Playing, Music, Videos, Phone (Bluetooth). The other menus open
+      from Home, which shows all of them on one page.
+    - The bar at the bottom has previous, play/pause and next as 14 mm
+      buttons, volume - and + buttons (5 % a tap; a tap on the number mutes),
+      and the progress as a strip along its top edge (tap or drag to seek).
+      Stop and the output button are not on this bar.
+    - Now Playing shows the cover, the title and the artist in large letters,
+      and Shuffle and Repeat as large buttons.
+  - **TV box**, for a television seen from a sofa and a remote control:
+    - Everything is drawn 1.25 times larger.
+    - No menu list at the left (a remote control cannot reach it): Home is
+      the menu. The arrows move, OK opens, Back or Home returns to Home. A
+      "Back: Home" button at the top right does the same for a mouse.
+    - Up and Down always move through a list (as *Arrow keys: move list
+      selection* does); the volume is on the remote's volume keys or + and -.
+    - Not done: a margin for televisions that cut off the edges of the
+      picture (overscan), and reaching the bar's buttons with the arrows
+      (play/pause, next and previous need the remote's media keys).
+  - Both leave the key hints out of the headings.
+  - The video controls, the dialogs and the on-screen keyboard only get the
+    larger scale.
+- The Back, Home and OK keys of a remote control now work in every layout
+  (Back and Home open Home, OK is Enter).
+
+Not tested on the box: all of the above (the image cannot be changed while
+it runs). Host tests cover the helper change and the brightness arithmetic.
+The layouts are checked on the PC only, in rendered pictures (car: 1280x720,
+1024x600 and 800x480; TV box: 1280x720 and 1920x1080); no finger and no
+remote control has used them.
+
 ## 1.14.8 - 2026-12-18
 
 **H96 Max+ / RK3328 TV box, from a 1.14.7 report and a filmed session: the PC

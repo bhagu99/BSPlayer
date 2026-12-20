@@ -26,8 +26,12 @@ echo > /dev/mdev.seq
 /sbin/mdev -d                                # netlink daemon for hotplug events
 /sbin/mdev -s                                # coldplug devices present at boot
 # load modules for devices found at boot (most drivers are built in)
-find /sys/devices -name modalias -type f 2>/dev/null | xargs sort -u 2>/dev/null |
-	xargs modprobe -a -q 2>/dev/null
+# Each file is read by itself: a device that goes away while this runs (USB
+# is still being looked at) made "xargs sort" print nothing at all, and then
+# no driver was loaded: no hardware video decoder, no HDMI sound (1.14.8).
+find /sys/devices -name modalias -type f 2>/dev/null | while read -r f; do
+	cat "$f" 2>/dev/null
+done | sort -u | xargs modprobe -a -q 2>/dev/null
 
 # --- analog codec mixer (Orange Pi 5 Plus ES8388; no-op on the Raspberry Pi) -
 [ -x /usr/lib/tinymusic/audio-init ] && /usr/lib/tinymusic/audio-init >/dev/null 2>&1 &

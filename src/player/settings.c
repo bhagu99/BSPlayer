@@ -21,6 +21,7 @@ void settings_defaults(settings_t *s)
     s->v_resume = VRESUME_ASK;
     s->v_next = 1;
     s->v_subs = 0;
+    s->brightness = 100;
     s->v_fit = 0;
     s->v_hw = 1;
     s->v_delay_ms = -1;
@@ -69,6 +70,10 @@ int settings_load(settings_t *s, const char *file)
             s->v_next = atoi(v) != 0;
         else if (!strcmp(k, "video_subtitles"))
             s->v_subs = CLAMP(atoi(v), 0, 3);
+        else if (!strcmp(k, "brightness"))
+            s->brightness = CLAMP(atoi(v), 20, 100);
+        else if (!strcmp(k, "layout"))
+            s->layout = CLAMP(atoi(v), 0, LAYOUT_COUNT - 1);
         else if (!strcmp(k, "video_fit"))
             s->v_fit = CLAMP(atoi(v), 0, 2);
         else if (!strcmp(k, "video_hw"))
@@ -116,6 +121,7 @@ int settings_save(const settings_t *s, const char *file)
                    "video_delay_ms=%d\nyoutube_quality=%d\nyoutube_audio_quality=%d\nshow_statistics=%d\n",
               s->v_resume, s->v_next, s->v_subs, s->v_fit, s->v_hw, s->v_delay_ms, s->yt_maxh,
               s->yt_aq, s->stats);
+    sb_printf(&sb, "brightness=%d\nlayout=%d\n", s->brightness, s->layout);
     sb_printf(&sb, "eq_on=%d\neq_preset=%d\neq_gains=", s->eq_on, s->eq_preset);
     for (int b = 0; b < EQ_BANDS; b++)
         sb_printf(&sb, b ? ",%d" : "%d", s->eq_gains[b]);

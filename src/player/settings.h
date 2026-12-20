@@ -26,6 +26,8 @@ typedef struct {
     int v_resume;   /* VRESUME_*: ask before continuing a video */
     int v_next;     /* play the next video in the folder */
     int v_subs;     /* 0 off, 1..3: subtitles when available, small/medium/large */
+    int brightness; /* screen brightness in percent, 20..100 */
+    int layout;     /* LAYOUT_*: standard, car (touch at arm's length), TV box (remote, seen from a sofa) */
     int v_fit;      /* VFIT_* (video.h): fit, fill, stretch */
     int v_hw;       /* hardware decoding: 1 auto, 0 off */
     int v_delay_ms; /* Bluetooth audio delay: -1 auto, else 0..500 ms */
@@ -34,6 +36,7 @@ typedef struct {
     int stats;      /* system statistics panel in the corner of the screen */
 } settings_t;
 
+enum { LAYOUT_STD, LAYOUT_CAR, LAYOUT_TV, LAYOUT_COUNT };
 enum { VRESUME_ASK, VRESUME_CONTINUE, VRESUME_RESTART };
 
 void settings_defaults(settings_t *s);

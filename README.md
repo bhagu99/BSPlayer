@@ -18,7 +18,7 @@ It opens on a **Home** dashboard with a tile for every menu.
 | Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | since v1.3.0; in use by the user, no test report yet |
 | H96 Max+ and other RK3328 TV boxes | `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` | since v1.12.0; confirmed from the box's own reports: starts from the card, built-in Wi-Fi (5 GHz), YouTube, hardware video decoding. Bluetooth: the chip answers, pairing not yet confirmed |
 
-The current version is **1.14.8** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
+The current version is **1.14.9** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
 *Downloads* below for the files of a release).
 
 **New since 1.14.0, all on the RK3328 TV box:**
@@ -540,6 +540,14 @@ needed). *Settings* shows which touch device was found ("Touch: …"); "no touch
 the touch cable/overlay is missing, not a calibration problem.
 If touches land in the wrong place, change **Settings → Touch orientation**
 (normal, rotated 90/180/270°, mirrored or swapped).
+
+**Settings → Layout** has two more layouts besides the standard one:
+
+* **Car**: everything is drawn 1.4 times larger, five large buttons at the left (Home, Playing,
+  Music, Videos, Phone) replace the menu list, and the bar at the bottom has large previous /
+  play / next and volume − / + buttons. The other menus open from Home.
+* **TV box**: everything is drawn 1.25 times larger and the menu list is gone: with a remote
+  control, Home is the menu (arrows move, OK opens, Back returns to Home).
 
 **Touch does nothing (HDMI touch screens): Settings → Touch screen test.** Use a USB keyboard or
 mouse to open it. It shows:

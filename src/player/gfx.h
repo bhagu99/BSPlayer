@@ -29,6 +29,12 @@ int gfx_save_ppm(const char *path);
 int gfx_release(void);
 void gfx_reacquire(void);
 int gfx_card(void); /* DRM card index of the display (0 = /dev/dri/card0; 0 without DRM) */
+/* screen brightness in percent: the panel's backlight when it has one (1),
+ * else darker colours from this program (0) */
+#define GFX_BRIGHT_MIN 20
+int gfx_set_brightness(int pct);
+int gfx_brightness(void);
+int gfx_dim_check(void); /* render test */
 
 /* ---- video layer: a YUV picture on a hardware overlay plane, scaled by the
  *      display controller, with the shadow surface on a transparent
