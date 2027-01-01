@@ -32,6 +32,7 @@ typedef struct {
 } yt_results_t;
 
 /* lock while reading YT.res / YT.version */
+int yt_installed(void); /* the helper program is there */
 void yt_lock(void);
 void yt_unlock(void);
 

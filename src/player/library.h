@@ -69,6 +69,9 @@ void lib_add_static_root(const char *path);
 int lib_refresh_mounts(char *msg, size_t msgn);
 int lib_mounts_fd(void);
 void lib_rescan_all(void);
+/* files that were copied, moved or deleted since the last call (main thread, often) */
+void lib_watch_tick(void);
+int lib_selftest(const char *dir); /* an empty folder */
 int lib_busy(void); /* scanning or probing */
 /* Video thumbnails are cached as JPEG files in dir (NULL: no thumbnails). */
 void lib_set_thumb_dir(const char *dir);

@@ -51,6 +51,9 @@ extern net_state_t NET;
 /* refreshes the state; call about every 2 s (more often while connecting) */
 void net_tick(void);
 void net_scan(void);
+/* look for the saved networks while none is joined: wpa_supplicant of the phone's
+ * Android searches once and then waits for somebody to ask */
+extern int net_keep_looking;
 /* psk NULL or "" for open networks; returns 0 or -1 */
 int net_connect(const char *ssid, const char *psk, int sae_only);
 int net_forget(const char *ssid);

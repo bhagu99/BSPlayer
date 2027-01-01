@@ -18,6 +18,7 @@ It opens on a **Home** dashboard with a tile for every menu.
 | Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | since v1.3.0; in use by the user, no test report yet |
 | H96 Max+ and other RK3328 TV boxes | `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` | since v1.12.0; confirmed from the box's own reports: starts from the card, built-in Wi-Fi (5 GHz), YouTube, hardware video decoding. Bluetooth: the chip answers, pairing not yet confirmed |
 | Datawind UbiSlate 7DC Star tablet (MediaTek MT8312C) | none in the releases yet; built on request, `BSPlayer-<version>-UbiSlate7DCStar.zip` | **experimental, untested on hardware** (1.15.0: start, screen, touch, keys). See its section below |
+| Samsung Galaxy Grand Duos GT-I9082 phone | `BSPlayer-<version>-GT-I9082.zip` | **test, tried on one phone** (since 1.16.0: music, videos, calls, messages, Wi-Fi). See its section below |
 
 The current version is **1.15.0** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
 *Downloads* below for the files of a release).
@@ -264,6 +265,19 @@ BSPlayer card keeps working even if the installed system should not start. U-Boo
 and the system are copied from the card, and Android's partition table (GPT) is replaced. The
 backup's parts are plain gzip files: joined in order (`copy /b emmc.img.gz.001+emmc.img.gz.002
 emmc.img.gz`) they are one image the Multitool can restore too.
+
+### Samsung Galaxy Grand Duos GT-I9082 (phone)
+
+BSPlayer becomes the phone's system. Needed: a rooted Android 5.1.1 (tried with AICP 10 and SuperSU), a Windows
+PC and a data cable.
+
+1. Unpack `BSPlayer-<version>-GT-I9082.zip`, connect the phone, double-click `BSPlayer-GT-I9082.cmd`, type 1.
+2. Later versions: on the phone *Settings → System update*, or the same file on the PC.
+
+Android stays on the phone: *Settings → System → Start Android* for one time, *Remove* in the Windows menu for good.
+An installed recovery (CWM, TWRP) is replaced while BSPlayer is installed; the Windows file saves it first.
+Not working yet: YouTube, mobile data, Bluetooth, cameras, GPS, standby. Do not rely on it for emergency calls.
+How it works: [PORTING.md](br2-external/board/gti9082/PORTING.md).
 
 ### Datawind UbiSlate 7DC Star (experimental)
 
@@ -569,30 +583,6 @@ If touches land in the wrong place, change **Settings → Touch orientation**
   play / next and volume − / + buttons. The other menus open from Home.
 * **TV box**: everything is drawn 1.25 times larger and the menu list is gone: with a remote
   control, Home is the menu (arrows move, OK opens, Back returns to Home).
-
-**Touch does nothing (HDMI touch screens): Settings → Touch screen test.** Use a USB keyboard or
-mouse to open it. It shows:
-
-* the **USB touch controllers** (a TOUCH badge marks the ones that say they are touch screens), the
-  kernel driver each one has now, and how many events it sent;
-* every **input device** with a live dot and its latest event: if nothing counts up when you touch
-  the screen, the touch never reaches Linux;
-* a **touch area**: dots appear where BSPlayer sees your finger, with the raw coordinates.
-
-Pick another driver for the controller and touch the screen again:
-
-| Driver | For |
-|---|---|
-| Automatic | what Linux picks by itself |
-| Multitouch | most HDMI touch screens (hid-multitouch) |
-| Multitouch (Windows 8) / (eGalax) | controllers that need those hid-multitouch settings |
-| Generic HID | single touch, like a mouse that jumps (hid-generic) |
-| eGalax USB | older eGalax / Waveshare controllers (usbtouchscreen) |
-
-A driver you try goes back by itself after 15 seconds unless you press **Keep this driver**
-(or Enter), so a wrong choice cannot leave you without input. A kept driver is saved in
-`/data/tinymusic/touch-drivers.txt` and set again at every start and whenever the screen is plugged in.
-To start over, choose *Automatic* and keep it. The diagnostics report includes what the test did.
 
 ### Themes
 16 colour themes. Each palette meets WCAG 2.1 contrast levels: body text at least 7:1, secondary

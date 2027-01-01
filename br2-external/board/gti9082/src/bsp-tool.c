@@ -3,8 +3,11 @@
  *   bsp-tool mix                    lists the sound card's controls and values
  *   bsp-tool mix NAME VALUE...      sets one (all controls of that name)
  *   bsp-tool route                  sends the sound to the headphones while they are plugged in
- *   bsp-tool rescue                 both volume keys held for 8 seconds: restart (into Android).
- *                                   The phone this was made for has no working power button. */
+ *   bsp-tool rescue                 both volume keys held for 8 seconds: restart. Held until BSPlayer
+ *                                   starts again (bsp-start asks with "held"): Android.
+ *                                   The phone this was made for has no working power button.
+ *   bsp-tool held                   ends with 0 when both volume keys are down
+ *   bsp-tool android                restarts into Android, wherever it is */
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
@@ -115,31 +118,55 @@ static int route(void)
     }
 }
 
-/* Independent of the player: asks the key driver itself, four times a second. */
+/* Android is in the other one of the two partitions the phone can start from: the boot
+ * loader says bootmode=2 when it took this system from the recovery partition. */
+static int android(void)
+{
+    char b[4096] = "";
+    int f = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
+    if (f >= 0) {
+        ssize_t n = read(f, b, sizeof b - 1);
+        b[n > 0 ? n : 0] = 0;
+        close(f);
+    }
+    return setprop("sys.powerctl", strstr(b, " bootmode=2 ") ? "reboot" : "reboot,recovery");
+}
+
+/* Asks the key driver itself. 1 = both volume keys are down, -1 = no driver. */
+static int both_volumes(int *fd)
+{
+    unsigned char keys[KEY_MAX / 8 + 1] = { 0 };
+    for (int i = 0; *fd < 0 && i < 16; i++) {
+        char dev[32], name[32] = "";
+        snprintf(dev, sizeof dev, "/dev/input/event%d", i);
+        if ((*fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0)
+            continue;
+        if (ioctl(*fd, EVIOCGNAME(sizeof name), name) < 0 || strcmp(name, "gpio-keys")) {
+            close(*fd);
+            *fd = -1;
+        }
+    }
+    if (*fd < 0)
+        return -1;
+    if (ioctl(*fd, EVIOCGKEY(sizeof keys), keys) < 0) {
+        close(*fd);
+        *fd = -1;
+        return -1;
+    }
+    return (keys[KEY_VOLUMEUP / 8] >> KEY_VOLUMEUP % 8 & 1) && (keys[KEY_VOLUMEDOWN / 8] >> KEY_VOLUMEDOWN % 8 & 1);
+}
+
+/* Independent of the player, four times a second. Keys that are down since the
+ * start count only after they were let go: they ask for Android (bsp-start). */
 static int rescue(void)
 {
-    int held = 0, fd = -1;
+    int held = 0, fd = -1, ready = 0;
     for (;; usleep(250000)) {
-        unsigned char keys[KEY_MAX / 8 + 1] = { 0 };
-        for (int i = 0; fd < 0 && i < 16; i++) {
-            char dev[32], name[32] = "";
-            snprintf(dev, sizeof dev, "/dev/input/event%d", i);
-            if ((fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0)
-                continue;
-            if (ioctl(fd, EVIOCGNAME(sizeof name), name) < 0 || strcmp(name, "gpio-keys")) {
-                close(fd);
-                fd = -1;
-            }
-        }
-        if (fd < 0)
+        int b = both_volumes(&fd);
+        if (b < 0)
             continue;
-        if (ioctl(fd, EVIOCGKEY(sizeof keys), keys) < 0) {
-            close(fd);
-            fd = -1;
-            continue;
-        }
-        int both = (keys[KEY_VOLUMEUP / 8] >> KEY_VOLUMEUP % 8 & 1) && (keys[KEY_VOLUMEDOWN / 8] >> KEY_VOLUMEDOWN % 8 & 1);
-        held = both ? held + 1 : 0;
+        ready |= !b;
+        held = b && ready ? held + 1 : 0;
         if (held == 32) {
             setprop("sys.powerctl", "reboot");
             sleep(8); /* init did not do it */
@@ -153,12 +180,18 @@ int main(int c, char **v)
 {
     if (c == 2 && !strcmp(v[1], "rescue"))
         return rescue();
+    if (c == 2 && !strcmp(v[1], "held")) {
+        int fd = -1;
+        return both_volumes(&fd) != 1;
+    }
+    if (c == 2 && !strcmp(v[1], "android"))
+        return android();
     if (c == 2 && !strcmp(v[1], "route"))
         return route();
     if (c == 4 && !strcmp(v[1], "setprop"))
         return setprop(v[2], v[3]);
     if (c >= 2 && !strcmp(v[1], "mix"))
         return mix(c - 2, v + 2);
-    fprintf(stderr, "bsp-tool setprop NAME VALUE | bsp-tool mix [NAME [VALUE...]] | bsp-tool route | bsp-tool rescue\n");
+    fprintf(stderr, "bsp-tool setprop NAME VALUE | bsp-tool mix [NAME [VALUE...]] | bsp-tool route|rescue|held|android\n");
     return 2;
 }

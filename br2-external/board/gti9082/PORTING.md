@@ -1,8 +1,11 @@
 # Samsung Galaxy Grand Duos (GT-I9082): BSPlayer as the phone's system
 
-For people who work on this board. **Status (2027-01-01): phase 1 works, confirmed by the
-owner. Phase 2 (calls, messages, Android layout) is installed; no real call or message has been made yet.**
-No Wi-Fi, mobile data or Bluetooth in it yet. The
+For people who work on this board. **Status (2027-01-01): phases 1 and 2 (start, sound,
+calls, messages, Android layout) confirmed by the owner. Since 1.16.0 BSPlayer is in the
+start partition.** Tested on the phone: installing and updating with the Windows file, Wi-Fi (joined 10 s after it is
+switched on), an update over the air from a test server, going back by itself after an update that does not run,
+Android once and back. Not tried: *Remove* and *online* in the Windows file, an update from a real release, starting
+with Home while charging (the files for it are the same as Android's). No YouTube, mobile data or Bluetooth in it yet. The
 UbiSlate kit must not be used on this phone.
 
 **Goal (2027-01-01):** BSPlayer is the system. Android's interface and apps are gone, and Bluetooth, calls,
@@ -24,27 +27,50 @@ Measured on the phone over adb, with touches and keys sent into its own input dr
 | Music | MP3, FLAC and others play, pause, go on and change track without an error in the log |
 | Video | 1280x720 H.264 plays with the processor, 66 % load. Smoothness not judged |
 | Keys | Home short, twice and held; Volume switches the screen on |
-| Ways out | Restart, and both Volume keys for 8 s: Android starts. Shut down: see below |
+| Ways out | *Start Android* in Settings > System; both Volume keys held until the phone has started again |
 | Not tried | Headphones (the switch is there), a finger on the screen, standby, hours of use |
 
 **Keys, made for a phone without a working power button:** Home = Home screen; held = Shut down / Restart; twice
 = screen off; Home, Volume or two taps on the glass = screen on (it goes off by itself after a minute, Settings > Display & touch); Volume = 10 % a press, held = goes on (the kernel does not repeat keys); both Volume keys for 8 s = restart, also when the player hangs. After
-5 starts that each end within 30 s, or without its files, the phone goes back to Android by itself
+5 starts that each end within 30 s, or without its files, the phone goes back to the version before or to Android by itself
 (`/data/bsplayer/log/gave-up.txt`).
 
-**Shut down with the charger connected starts BSPlayer again** instead of the charging screen: the bootloader
-still has the mark for "start recovery" (`bootmode=2`). Only Restart clears it. Should end with phase 6.
+## Installation and updates
 
-### Build and install
+| Folder in `/data/bsplayer` | What it is |
+|---|---|
+| `root` | the version in use, BSPlayer's own `/` |
+| `root.new` | an update; complete when it has the file `.ready`. Becomes `root` at the next start |
+| `root.old` | the version before. `rollback` (a file) asks for it |
+| `trash.N` | old versions, deleted once SuperSU's rules are loaded |
+| `data` | settings, messages, saved networks: the same for all versions |
+| `boot` | `android.img` (the phone's own start image), `recovery.img` (what was in p6 before), `bsplayer.img` |
+| `log` | logs, `gave-up.txt` says why the phone went back |
 
-1. `dev/build-deps.sh`, then `dev/build-player.sh REPOSITORY` in Linux: makes `bsplayer.tar` and, for the next
-   step, `out/busybox` and `bsplayer/root/sbin/bsp-tool`. A quick build for tests; the release build will be
-   Buildroot's.
-2. `tools/mkboot.py BOOT.img OUT.img --busybox ... --tool ...` with the boot image read from the phone.
-3. As root on the phone: unpack `bsplayer.tar` in `/data`, then
-   `chcon u:object_r:system_file:s0` on `root/bin/busybox`, `root/sbin/bsp-tool`, `root/usr/bin/tinymusic` and
-   `root/usr/lib/tinymusic/power`. Without it SELinux refuses the first start of the player.
-4. Write OUT.img to **p6 only**, compare its checksum, `adb reboot recovery`.
+- **`boot/bsp-start`** is in the start image. It picks the version, switches folders (only before anything is
+  mounted in them; each step can be repeated after a power cut) and counts short runs: 5 that end within 30 s =
+  the version before, and when there is none, Android. Both volume keys held at the start = Android.
+- **SuperSU's SELinux rules come about a second after `bsp-start`.** Until then init can neither run nor delete files
+  with the label `system_file`. So `bsp-start` only renames, and `start` waits until a program in `root` runs.
+- **`usr/lib/tinymusic/start`** is in the version: mounts, log, Wi-Fi, player. Change things here, so that an update
+  needs no new start image. When one is needed, raise `BOOT_VERSION` in `src/mkboot.c`.
+- **`src/mkboot.c`** makes the start image on the phone from `android.img`. Nothing closed is ever published.
+- **`usr/lib/tinymusic/sysinstall`** does every installation, from the PC and over the air. Order: Android into p6,
+  compared; then BSPlayer into p5, compared. One of the two starts at every moment.
+- **`usr/lib/tinymusic/sysupdate`** reads `GT-I9082-update.txt` of the newest GitHub release over HTTPS (curl with
+  mbedTLS, Mozilla's certificates), then the package, and compares the SHA-256 in the list. Trust = HTTPS and the
+  GitHub account; the list has no signature of its own. For tests: another address in `/data/tinymusic/update-url`.
+- **Windows:** `windows/BSPlayer-GT-I9082.cmd`, packed by `dev/package.sh`.
+- **Build:** `dev/get-sources.sh`, `dev/build-deps.sh`, `dev/build-player.sh REPOSITORY`, `dev/package.sh REPOSITORY`.
+  The job `gti9082` in the workflow does the same.
+- **Tests:** `tests/gti9082-install-test.py` runs all of it on made-up partitions, with power cuts and broken updates.
+
+### Wi-Fi
+
+`usr/lib/tinymusic/network`: `dhd.ko` from `/system`, firmware `bcmdhd_sta.bin` (the driver adds `_b2` itself), Android's
+`wpa_supplicant` started with `runcon u:r:init:s0` (its own SELinux domain may not read our folder). It runs as user
+`wifi` (1010), so the list of networks has its own folder `/data/wifi`, `root` and `data` must let other users pass, and the player's socket is given to that user.
+"Joined" is `operstate`; `carrier` is always 1.
 
 ### Found on the way
 
@@ -147,11 +173,11 @@ with 112 or another emergency number.
 
 | Partition | Use |
 |---|---|
-| p5 `/boot` | Android until the last phase, so the phone always has a way back |
-| p6 `/recovery` | BSPlayer during development, started with `adb reboot recovery` |
+| p5 `/boot` | BSPlayer's start image |
+| p6 `/recovery` | Android's start image, the way back: `adb reboot recovery`, or *Start Android* |
 | p17 `/efs` | IMEI and radio data. **Never write, never format**; back it up before phase 1 |
 | p19 `/system` | Android's drivers. Needed for good, read-only |
-| p21 `/data` | Settings of the services; later BSPlayer's file and the user's music |
+| p21 `/data` | BSPlayer in `/data/bsplayer`, Android's data, the user's music |
 
 A modified image was started from recovery twice; the bootloader accepts it. If BSPlayer hangs: battery out and
 in, connect a charger, hold Home for 3 seconds on the charging screen (changed on the test phone only, whose
@@ -159,14 +185,14 @@ power button is broken; not tried after a battery pull). Try both Volume keys fo
 
 ## Phases
 
-Each ends with a test on the phone. Android stays installed until phase 6.
+Each ends with a test on the phone. Android stays installed.
 
 1. Start from recovery without Android's interface: screen, touch, keys, speaker and headphones, music, adb
 2. **Calls and SMS**, early because calls are the biggest risk. One real call and one real SMS
 3. Wi-Fi, mobile data, YouTube Music, YouTube, hardware video
 4. Bluetooth: pairing, music, then hands-free
 5. Cameras, gallery, GPS and map
-6. Standby and battery life, then BSPlayer in the boot partition
+6. Standby and battery life (BSPlayer went into the boot partition earlier, in 1.16.0)
 
 ## Smaller facts
 
@@ -175,5 +201,4 @@ Each ends with a test on the phone. Android stays installed until phase 6.
   Bluetooth interface: use the `bluetooth.h` of CyanogenMod 12.1, not Android's.
 - The player's screens fit at 480x800. Home (102) goes to the home screen, Menu (139) shows the recent apps.
 - Recovery's own kernel is another build; `dhd.ko` only loads into the boot partition's.
-- `dhd.ko` takes `/system/etc/wifi/bcmdhd_sta.bin_b2` and `nvram_net.txt` from the same folder.
 - The kernel starts with the `performance` governor; switch to `interactive`.

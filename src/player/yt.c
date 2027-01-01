@@ -49,6 +49,11 @@ static struct {
     .next_req = 1,
 };
 
+int yt_installed(void)
+{
+    return access(HELPER, R_OK) == 0;
+}
+
 void yt_lock(void)
 {
     pthread_mutex_lock(&H.lk);

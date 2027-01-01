@@ -58,6 +58,8 @@ has OrangePi5Plus && echo "| Orange Pi 5 Plus (RK3588) | \`${P}OrangePi5Plus.img
 has H96MaxPlus-RK3328 && echo "| H96 Max+ and other RK3328 TV boxes (test) | \`${P}H96MaxPlus-RK3328.img.gz\` |"
 [ -n "$DIR" ] && [ -e "$DIR/${P}UbiSlate7DCStar.zip" ] &&
 	echo "| Datawind UbiSlate 7DC Star tablet (experimental, see INSTALL.md in the zip) | \`${P}UbiSlate7DCStar.zip\` |"
+[ -n "$DIR" ] && [ -e "$DIR/${P}GT-I9082.zip" ] &&
+	echo "| Samsung Galaxy Grand Duos GT-I9082 phone (test, see README.txt in the zip) | \`${P}GT-I9082.zip\` |"
 has RPi3B-NewKernel && echo "| Raspberry Pi 3 Model B, newer kernel (test) | \`${P}RPi3B-NewKernel.img.gz\` |"
 has OrangePi5Plus-NewKernel && echo "| Orange Pi 5 Plus, newer kernel (test) | \`${P}OrangePi5Plus-NewKernel.img.gz\` |"
 if has RPi3B-NewKernel || has OrangePi5Plus-NewKernel; then

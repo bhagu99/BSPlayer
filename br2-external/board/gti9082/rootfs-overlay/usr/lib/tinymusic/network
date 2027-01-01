@@ -1,0 +1,83 @@
+#!/bin/sh
+# Wi-Fi of the phone: loads the driver, starts Android's own wpa_supplicant (closed
+# parts of it fit the chip) and gets an address. Networks are chosen in the
+# player's Internet page, which talks to wpa_supplicant. Started once by "start".
+#   /data/tinymusic/wifi-off   while this file exists, the radio is off
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+CONF=/data/wifi/wpa_supplicant.conf
+IF=wlan0
+RUN=/run/tinymusic/net
+log() { echo "$(date '+%H:%M:%S') $*"; echo "<5>bsplayer: $*" > /dev/kmsg; }
+echo $$ > /run/network.pid
+mkdir -p $RUN
+ifconfig lo 127.0.0.1 up
+
+conf() {
+	mkdir -p /run/wpa_supplicant /data/wifi
+	if [ ! -s $CONF ]; then
+		printf 'ctrl_interface=/run/wpa_supplicant\nupdate_config=1\n' > $CONF.new
+		# the networks saved in Android, once
+		[ -f /tmp/android-wpa.conf ] && sed -n '/^network={/,/^}/p' /tmp/android-wpa.conf >> $CONF.new 2>/dev/null
+		mv $CONF.new $CONF
+	fi
+	rm -f /tmp/android-wpa.conf
+	# wpa_supplicant gives its rights up and runs as Android's user "wifi"
+	chown -R 1010:1010 /run/wpa_supplicant /data/wifi
+	chmod 700 /data/wifi
+	chmod 600 $CONF
+}
+
+wifi_up() {
+	if [ ! -d /sys/class/net/$IF ]; then
+		# the driver adds the revision of the chip (_b2) to the name itself
+		insmod /system/lib/modules/dhd.ko firmware_path=/system/etc/wifi/bcmdhd_sta.bin \
+			nvram_path=/system/etc/wifi/nvram_net.txt || { log "network: the Wi-Fi driver did not start"; return 1; }
+		n=0
+		while [ ! -d /sys/class/net/$IF ] && [ $n -lt 10 ]; do sleep 1; n=$((n + 1)); done
+	fi
+	conf
+	killall wpa_supplicant 2>/dev/null && sleep 1
+	rm -f /run/wpa_supplicant/$IF
+	ifconfig $IF up
+	# not in the SELinux domain Android has for it: that one may not read our folder
+	/system/bin/runcon u:r:init:s0 /system/bin/wpa_supplicant -B -i$IF -Dnl80211 -c$CONF \
+		-I/system/etc/wifi/wpa_supplicant_overlay.conf -O/run/wpa_supplicant ||
+		{ log "network: wpa_supplicant did not start"; return 1; }
+	udhcpc -b -S -i $IF -p $RUN/dhcp-$IF.pid -s /usr/lib/tinymusic/net-event -x hostname:bsplayer -t 3 -T 3 -A 5 > /dev/null 2>&1 &
+	log "network: Wi-Fi is on"
+}
+
+wifi_down() {
+	[ -f $RUN/dhcp-$IF.pid ] && kill "$(cat $RUN/dhcp-$IF.pid)" 2>/dev/null
+	rm -f $RUN/dhcp-$IF.pid
+	killall wpa_supplicant 2>/dev/null
+	sleep 1
+	ifconfig $IF down 2>/dev/null
+	rmmod dhd 2>/dev/null
+	rm -f /tmp/resolv.conf.$IF /tmp/resolv.conf
+	log "network: Wi-Fi is off"
+}
+
+was=down on=0 tries=0
+while :; do
+	if [ -e /data/tinymusic/wifi-off ]; then
+		[ $on = 1 ] && wifi_down
+		on=0 tries=0
+	elif [ $on = 0 ] && [ $tries -lt 5 ]; then
+		if wifi_up; then on=1 was=down; else tries=$((tries + 1)); wifi_down; fi
+	elif [ $on = 1 ] && ! pidof wpa_supplicant > /dev/null; then
+		log "network: wpa_supplicant ended"
+		wifi_down
+		on=0
+	fi
+	# joined a network, or another one: ask for an address now. ("carrier" is always
+	# 1 with this driver; operstate is set by wpa_supplicant.)
+	c=down
+	[ $on = 1 ] && read -r c < /sys/class/net/$IF/operstate 2>/dev/null
+	if [ "$c" = up ] && [ "$was" != up ]; then
+		log "network: joined"
+		kill -USR1 "$(cat $RUN/dhcp-$IF.pid)" 2>/dev/null
+	fi
+	was=$c
+	sleep 2
+done

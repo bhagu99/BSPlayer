@@ -2,8 +2,8 @@
  *
  * HDMI touch screens send touch over a separate USB cable. Linux picks a driver
  * for it (hid-multitouch, hid-generic, usbtouchscreen, ...); with some cheap
- * controllers the automatic choice reports nothing usable. The touch test in
- * Settings switches the driver of one controller at run time through sysfs:
+ * controllers the automatic choice reports nothing usable. This code
+ * switches the driver of one controller at run time through sysfs:
  *
  *   hid-multitouch   /sys/bus/hid/drivers/hid-multitouch/new_id "3 VID PID CLASS"
  *   hid-generic      bind with hid.ignore_special_drivers=1 for that moment

@@ -44,7 +44,7 @@ enum { FE_DIR, FE_AUDIO, FE_PLAYLIST, FE_VOLUME };
 
 enum { DLG_NONE, DLG_SHUTDOWN, DLG_REBOOT, DLG_DELETE_PLAYLIST, DLG_CLEAR_QUEUE, DLG_BT_FORGET, DLG_BT_RESET,
        DLG_BT_PAIR, DLG_RESUME, DLG_HEAVY, DLG_WIFI_PASS, DLG_WIFI_FORGET, DLG_ABOUT, DLG_PADMAP, DLG_BOX_BACKUP, DLG_BOX_INSTALL,
-       DLG_BOX_RESTORE, DLG_POWER, DLG_THREAD_DELETE, DLG_CONTACT_ADD, DLG_CONTACT_DELETE, DLG_PIN, DLG_USSD };
+       DLG_BOX_RESTORE, DLG_POWER, DLG_THREAD_DELETE, DLG_CONTACT_ADD, DLG_CONTACT_DELETE, DLG_PIN, DLG_USSD, DLG_ANDROID };
 
 /* clickable regions registered while drawing */
 enum {
@@ -61,12 +61,10 @@ enum {
     A_AA_OPEN,
     /* Home and Retro Games */
     A_HOME_TILE, A_G_CHIP, A_G_SYNC, A_G_MENU, A_G_PAD, A_G_OPEN_MENU,
-    /* touch screen test (handled by tt_click, not mouse_down) */
-    A_TT_DEV, A_TT_CHIP, A_TT_BACK, A_TT_ORIENT, A_TT_CLEAR, A_TT_KEEP, A_TT_REVERT,
     /* the Android layout (droid_logic.h) */
     A_D_FIRST,
     A_D_BACK = A_D_FIRST, A_D_HOME, A_D_DRAWER, A_D_APP, A_D_SHADE, A_D_TILE, A_D_BRIGHT, A_D_CLEAR, A_D_POWER, A_D_UNLOCK,
-    A_D_RECENT, A_D_RECENTS_CLEAR, A_D_SETPAGE, A_D_SETROW, A_D_OPT, A_D_RINGVOL, A_D_FIELD, A_D_FIELD_CLEAR, A_D_TAB,
+    A_D_RECENT, A_D_RECENTS_CLEAR, A_D_SETPAGE, A_D_SETROW, A_D_OPT, A_D_RINGVOL, A_D_VOLUME, A_D_FIELD, A_D_FIELD_CLEAR, A_D_TAB,
     A_D_ROW, A_D_GRID, A_D_KEY, A_D_DIAL, A_D_NUMBER, A_D_CALLBTN, A_D_ANSWER, A_D_HANGUP, A_D_CALLVIEW, A_D_LOG, A_D_CONTACT,
     A_D_STAR, A_D_MESSAGE, A_D_THREAD, A_D_NEWMSG, A_D_SEND, A_D_RESEND, A_D_PICK, A_D_SIM, A_D_DIALOG, A_D_FOLDER_UP,
     A_D_SHEET, A_D_ADDNUM, A_D_SAVEQ,
@@ -74,9 +72,11 @@ enum {
 /* text fields of the Android layout */
 enum { FD_NONE, FD_APPS, FD_CONTACT, FD_TO, FD_DRAFT, FD_NAME, FD_PIN, FD_COUNT };
 /* pages of Settings in the Android layout */
-enum { SP_HOME, SP_CONNECTED, SP_SOUND, SP_DISPLAY, SP_STORAGE, SP_BATTERY, SP_SYSTEM, SP_VIDEO, SP_ONLINE, SP_ABOUT, SP_PHONE, SP_COUNT };
+enum { SP_HOME, SP_CONNECTED, SP_SOUND, SP_DISPLAY, SP_STORAGE, SP_BATTERY, SP_SYSTEM, SP_VIDEO, SP_ONLINE, SP_ABOUT, SP_PHONE, SP_UPDATE, SP_COUNT };
 /* switches and choices that only the Android layout shows (A_D_OPT) */
-enum { OPT_VIBRATE, OPT_SCREENOFF, OPT_LIGHT, OPT_AIRPLANE, OPT_MUTE, OPT_LOCK };
+enum { OPT_VIBRATE, OPT_SCREENOFF, OPT_LIGHT, OPT_AIRPLANE, OPT_MUTE, OPT_LOCK, OPT_WIFI, OPT_ANDROID, OPT_UPDATE };
+/* updates over the air: what usr/lib/tinymusic/sysupdate says */
+enum { SU_IDLE, SU_RUNNING, SU_NONE, SU_NEW, SU_READY, SU_FAILED };
 /* tiles of the quick settings */
 enum { QT_NET, QT_BT, QT_SOUND, QT_AIR, QT_LIGHT, QT_EQ, QT_LOCK, QT_SHUFFLE };
 enum { HIT_CONTENT, HIT_BAR, HIT_DIALOG };
@@ -105,7 +105,7 @@ enum { DIRTY_BAR = 1, DIRTY_FULL = 2, DIRTY_VIDEO = 4 /* a new picture */ };
 /* settings list layout: outputs first, then these. The SET_BOX_ rows (the
  * internal memory of an RK3328 TV box) exist only when G.box is set: use
  * set_kind() and set_count() instead of the raw row number. */
-enum { SET_LAYOUT, SET_ARROWS, SET_TOUCH, SET_TOUCH_TEST, SET_BRIGHT, SET_V_RESUME, SET_V_NEXT, SET_V_SUBS, SET_V_FIT, SET_V_HW, SET_V_DELAY, SET_YT_QUALITY,
+enum { SET_LAYOUT, SET_ARROWS, SET_TOUCH, SET_BRIGHT, SET_V_RESUME, SET_V_NEXT, SET_V_SUBS, SET_V_FIT, SET_V_HW, SET_V_DELAY, SET_YT_QUALITY,
        SET_YT_AUDIO, SET_YT_UPDATE, SET_RESCAN, SET_STATS, SET_PADMAP, SET_DIAG, SET_ABOUT, SET_BOX_BACKUP, SET_BOX_INSTALL, SET_BOX_RESTORE, SET_BOX_USBPC, SET_REBOOT,
        SET_SHUTDOWN, SET_FIXED_COUNT };
 #define SET_BOX_ROWS 4
@@ -173,6 +173,7 @@ typedef struct {
     int call_keys;        /* the keypad during a call */
     int64_t notif_from;   /* notifications older than this were cleared (time) */
     int64_t vol_until;    /* the volume panel is up */
+    int vol_y0, vol_y1;   /* where its bar is full and empty */
     int scroll[V_COUNT + 48], smax, supside; /* pixels; the open page's end; supside: 0 is the bottom end */
     int again;            /* the page got shorter while it was drawn: draw it once more */
     int recent[8], nrecent;   /* the last views, newest first */
@@ -285,6 +286,14 @@ typedef struct {
     int no_aa; /* the board cannot run Android Auto: its menu is not shown */
     int phone; /* a phone (Galaxy Grand Duos GT-I9082): its Home key goes to Home */
 
+    /* the phone: updates over the air, Wi-Fi switch */
+    int sysup;            /* there is a program for it */
+    int sysup_state;      /* SU_ */
+    int sysup_pct;        /* of the download, -1 = not downloading */
+    int sysup_mb;
+    char sysup_ver[40], sysup_text[240];
+    int wifi_off;
+
     /* RK3328 TV box: backup / install / restore of the internal memory */
     int box;       /* the board has these Settings rows */
     int box_state; /* BOX_ */
@@ -338,20 +347,6 @@ typedef struct {
     int game_full;       /* the game screen is up */
     int dc_full;         /* Flycast runs: the display, the keys and the sound card are its */
     int64_t dc_hold;     /* Esc / Home held since (ms), 0 = not held: a long press ends Flycast */
-    /* touch screen test (Settings): USB touch controllers, their drivers, live touches */
-    int tt_full;
-    tdev_t tt_dev[TD_MAX];
-    int tt_ndev, tt_sel, tt_chip;
-    in_devinfo_t tt_in[24];
-    int tt_nin;
-    int tt_px[128], tt_py[128], tt_npts, tt_head; /* trail of touches, screen pixels */
-    int tt_x, tt_y, tt_rawx, tt_rawy, tt_have, tt_down, tt_from_touch;
-    long tt_touches;
-    char tt_msg[220];
-    int tt_msg_bad;
-    int64_t tt_pending; /* a driver on trial: reverted at this time unless kept; 0: none */
-    tdev_t tt_pdev;
-    int tt_pchoice, tt_prev;
     int game_menu, game_menu_sel; /* its menu (Esc) */
     unsigned game_keys;  /* buttons held on keyboards and game pads (GB_*) */
     unsigned game_touch; /* button held on the touch screen */
@@ -407,7 +402,6 @@ void ui_render(int full);
 void ui_render_video(int dirty); /* fullscreen video screen */
 void ui_render_aa(int dirty);    /* fullscreen Android Auto */
 void ui_render_game(int dirty);  /* fullscreen retro game */
-void ui_render_touchtest(void); /* Settings > Touch screen test */
 /* The animated logo while the player starts, shuts down or restarts.
  * t = seconds since it began, out = 0..1 fading away at its end. */
 enum { SPLASH_START, SPLASH_OFF, SPLASH_RESTART, SPLASH_BYE };

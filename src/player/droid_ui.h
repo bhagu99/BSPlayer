@@ -166,17 +166,11 @@ static void d_switch(surface_t *s, int xr, int cy, int on)
 /* Android 17's thick slider: the active part, a handle, the rest */
 static void d_slider(surface_t *s, int x, int y, int w, int h, double f, uint32_t icon)
 {
-    f = CLAMP(f, 0.0, 1.0);
-    int hw = S(4), gap = S(5), k = x + (int)((w - hw) * f), r = MIN(S(12), h / 2);
-    if (k - gap - x > S(4))
-        card(s, x, y, k - gap - x, h, MIN(r, (k - gap - x) / 2), MIN(r, (k - gap - x) / 2), P.prim);
-    if (x + w - (k + hw + gap) > S(4))
-        draw_rrect(s, k + hw + gap, y, x + w - (k + hw + gap), h, MIN(r, (x + w - (k + hw + gap)) / 2), P.scont);
-    draw_rrect(s, k, y - S(3), hw, h + S(6), hw / 2, P.prim);
-    if (icon) {
-        int in = k - x > S(44);
-        ic(s, icon, (float)(in ? x + S(22) : k + hw + gap + S(18)), (float)(y + h / 2), 20, in ? P.onprim : P.onscont, 1);
-    }
+    /* one bar; the filled part is never smaller than a circle with the icon in it */
+    draw_rrect(s, x, y, w, h, h / 2, P.scont);
+    draw_rrect(s, x, y, h + (int)((w - h) * CLAMP(f, 0.0, 1.0) + 0.5), h, h / 2, P.prim);
+    if (icon)
+        ic(s, icon, (float)(x + h / 2), (float)(y + h / 2), 20, P.onprim, 1);
 }
 
 enum { B_FILLED, B_TONAL, B_TEXT, B_DANGER, B_OUTLINE };
@@ -1791,8 +1785,10 @@ static void d_videos(surface_t *s)
 
 static void yt_none(surface_t *s, const yt_results_t *r, int kind)
 {
-    if (!NET.online)
-        empty(s, IC_WIFI_OFF, "Not connected", G.phone ? "Wi-Fi and mobile data come with the next step of this phone's BSPlayer." : "Connect to a network in Internet.");
+    if (G.phone && G.appliance && !yt_installed())
+        empty(s, IC_SCHEDULE, "Not ready on this phone yet", "YouTube comes with one of the next updates.");
+    else if (!NET.online)
+        empty(s, IC_WIFI_OFF, "Not connected", "Connect to a network in Internet.");
     else if (r->busy)
         empty(s, IC_SEARCH, "Searching\xE2\x80\xA6", YT.version[0] ? "" : "The first search takes a little longer.");
     else if (r->error[0])
@@ -1993,6 +1989,8 @@ static void d_network(surface_t *s)
         sim_line(t, sizeof t, PHN.use);
         item(s, (it_t){ .icon = IC_NETWORK_CELL, .ibg = P.scont, .ifg = P.onscont, .title = "Mobile network", .sub = t, .action = A_D_SIM, .arg = 9 }, 1, 1);
         pg.y += S(8);
+        item(s, (it_t){ .icon = G.wifi_off ? IC_WIFI_OFF : IC_WIFI, .title = "Wi-Fi", .sw = G.wifi_off ? 1 : 2, .action = A_D_OPT, .arg = OPT_WIFI }, 1, 1);
+        pg.y += S(8);
     }
     int n = 0;
     for (int i = 0; i < NET.nifs; i++)
@@ -2006,10 +2004,9 @@ static void d_network(surface_t *s)
         k++;
     }
     if (!NET.wifi_if[0]) {
-        if (G.phone) {
-            pg.y += S(8);
-            item(s, (it_t){ .icon = IC_WIFI_OFF, .title = "Wi-Fi is not ready yet", .sub = "It comes with step 3 of this phone's BSPlayer" }, 1, 1);
-        } else
+        if (G.phone)
+            para(s, G.wifi_off ? "Wi-Fi is off." : "Starting\xE2\x80\xA6", P.dim);
+        else
             para(s, "No Wi-Fi adapter. Use a network cable, or plug in a USB Wi-Fi adapter.", P.dim);
     } else {
         head(s, NET.scanning ? "Searching for networks\xE2\x80\xA6" : "Networks");
@@ -2097,7 +2094,6 @@ static void set_row(surface_t *s, int kind, int first, int last)
     case SET_LAYOUT: t = "Layout", i.icon = IC_DOCK_TO_BOTTOM, str_copy(v, sizeof v, "Android"); break;
     case SET_ARROWS: t = "Arrow keys move the list", i.icon = IC_KEYBOARD, i.sw = G.set.arrow_nav ? 2 : 1; break;
     case SET_TOUCH: t = "Touch orientation", i.icon = IC_SCREEN_ROTATION, str_copy(v, sizeof v, touch_orient_names[CLAMP(G.set.touch_orient, 0, 7)]); break;
-    case SET_TOUCH_TEST: t = "Touch screen test", i.icon = IC_TOUCH_APP, i.chev = 1; break;
     case SET_V_RESUME: t = "Resume videos", i.icon = IC_REPLAY, str_copy(v, sizeof v, G.set.v_resume == 0 ? "Ask" : G.set.v_resume == 1 ? "Continue" : "Start over"); break;
     case SET_V_NEXT: t = "Play the next video", i.icon = IC_SKIP_NEXT, i.sw = G.set.v_next ? 2 : 1; break;
     case SET_V_SUBS: {
@@ -2153,7 +2149,7 @@ static void set_row(surface_t *s, int kind, int first, int last)
 }
 
 static const char *const sp_names[SP_COUNT] = { "Settings", "Connected devices", "Sound & vibration", "Display & touch", "Storage",
-                                                "Battery", "System", "Videos", "YouTube", "About phone", "Calls & SIM" };
+                                                "Battery", "System", "Videos", "YouTube", "About phone", "Calls & SIM", "System update" };
 
 static void slider_card(surface_t *s, uint32_t icon, const char *t, double f, int action, int first, int last)
 {
@@ -2165,6 +2161,56 @@ static void slider_card(surface_t *s, uint32_t icon, const char *t, double f, in
         hit_pg(x + S(16), pg.y + S(34), w - S(32), S(54), action, 0);
     }
     pg.y += h + (last ? 0 : S(2));
+}
+
+static int set_hidden(int action, int page)
+{
+    return action == A_D_SETPAGE &&
+           ((page == SP_PHONE && !G.phone) || (page == SP_BATTERY && G.dr.batt < 0) || (page == SP_UPDATE && !G.sysup));
+}
+
+static void d_sysupdate(surface_t *s)
+{
+    char a[200], b[100];
+    int st = G.sysup_state, x = S(12), w = W - S(24), h = S(252), run = st == SU_RUNNING;
+    const char *t, *sub = "", *bt = "Check for updates";
+    switch (st) {
+    case SU_RUNNING: t = G.sysup_pct >= 0 ? "Downloading" : "One moment"; sub = G.sysup_text; break;
+    case SU_NONE: t = "Your system is up to date"; break;
+    case SU_NEW:
+        snprintf(b, sizeof b, TM_PLAYER_NAME " %s", G.sysup_ver);
+        snprintf(a, sizeof a, "A new version is available, %d MB.", MAX(G.sysup_mb, 1));
+        t = b, sub = a, bt = "Download and install";
+        break;
+    case SU_READY:
+        snprintf(b, sizeof b, TM_PLAYER_NAME " %s is ready", G.sysup_ver);
+        t = b, sub = "It starts with the next restart.", bt = "Restart now";
+        break;
+    case SU_FAILED: t = "That did not work"; sub = G.sysup_text; bt = "Try again"; break;
+    default: t = TM_PLAYER_NAME " " TM_VERSION; sub = "Installed on this phone"; break;
+    }
+    draw_rrect(s, x, pg.y, w, h, S(28), P.pcont);
+    ic(s, st == SU_FAILED ? IC_ERROR : st == SU_NONE || st == SU_READY ? IC_CHECK_CIRCLE : IC_SYSTEM_UPDATE, (float)(W / 2), (float)(pg.y + S(50)), 48, P.onpcont, 1);
+    text_center(s, 1, 22, W / 2, pg.y + S(84), P.onpcont, t, w - S(30));
+    if (sub[0] && !(run && G.sysup_pct >= 0))
+        text_wrap(s, 0, 14, W / 2, pg.y + S(118), P.onpcont, sub, w - S(48), 3, 1);
+    if (run) {
+        int bw = w - S(60), by = pg.y + S(196);
+        draw_rrect(s, x + S(30), by, bw, S(10), S(5), P.cont);
+        if (G.sysup_pct >= 0) {
+            draw_rrect(s, x + S(30), by, MAX(bw * G.sysup_pct / 100, S(10)), S(10), S(5), P.prim);
+            snprintf(a, sizeof a, "%d %%", G.sysup_pct);
+            text_center(s, 1, 30, W / 2, pg.y + S(130), P.onpcont, a, 0);
+        }
+    } else {
+        int bw = btn_w(bt, 0) + S(20);
+        btn(s, (W - bw) / 2, pg.y + h - S(66), bw, S(46), bt, 0, B_FILLED, A_D_OPT, OPT_UPDATE, HIT_CONTENT);
+    }
+    pg.y += h + S(6);
+    para(s, "Your music, messages, contacts and settings stay. The version before is kept: when a new one does not start, the phone goes back to it by itself.", P.dim);
+    item(s, (it_t){ .icon = IC_INFO, .title = "Installed", .right = TM_VERSION }, 1, 1);
+    if (!NET.online && !run)
+        para(s, "Needs the internet: connect to Wi-Fi first.", P.dim);
 }
 
 static void d_settings(surface_t *s)
@@ -2187,19 +2233,22 @@ static void d_settings(surface_t *s)
             { IC_SMART_DISPLAY, 0.4f, "YouTube", "Quality, updates", A_D_SETPAGE, SP_ONLINE, 2 },
             { IC_SD_CARD, 3.4f, "Storage", "Memory and cards", A_D_SETPAGE, SP_STORAGE, 3 },
             { IC_BATTERY_FULL, 2.5f, "Battery", "", A_D_SETPAGE, SP_BATTERY, 3 },
+            { IC_SYSTEM_UPDATE, 4.6f, "System update", "", A_D_SETPAGE, SP_UPDATE, 4 },
             { IC_SETTINGS, 4.6f, "System", "Layout, controller, restart", A_D_SETPAGE, SP_SYSTEM, 4 },
             { IC_INFO, 4.0f, "About phone", "", A_D_SETPAGE, SP_ABOUT, 4 },
         };
         int n = (int)ARRAY_LEN(m), last_g = -1;
         for (int i = 0; i < n; i++) {
-            if ((m[i].arg == SP_PHONE && m[i].a == A_D_SETPAGE && !G.phone) || (m[i].arg == SP_BATTERY && m[i].a == A_D_SETPAGE && G.dr.batt < 0))
+            if (set_hidden(m[i].a, m[i].arg))
                 continue;
             int nx = i + 1;
-            while (nx < n && ((m[nx].a == A_D_SETPAGE && ((m[nx].arg == SP_PHONE && !G.phone) || (m[nx].arg == SP_BATTERY && G.dr.batt < 0)))))
+            while (nx < n && set_hidden(m[nx].a, m[nx].arg))
                 nx++;
             const char *sub = m[i].sub;
             if (m[i].arg == SP_BATTERY && m[i].a == A_D_SETPAGE)
                 snprintf(a, sizeof a, G.dr.charging ? "%d%% \xC2\xB7 charging" : "%d%%", G.dr.batt), sub = a;
+            if (m[i].arg == SP_UPDATE && m[i].a == A_D_SETPAGE)
+                sub = G.sysup_state == SU_READY ? "Restart to finish" : G.sysup_state == SU_NEW ? "A new version is available" : G.sysup_state == SU_RUNNING ? "Working\xE2\x80\xA6" : "Look for a new version";
             if (m[i].arg == SP_ABOUT && m[i].a == A_D_SETPAGE)
                 sub = TM_PLAYER_NAME " " TM_VERSION;
             if (last_g >= 0 && m[i].grp != last_g)
@@ -2232,9 +2281,10 @@ static void d_settings(surface_t *s)
                 snprintf(b, sizeof b, G.set.screen_off < 60 ? "%d seconds" : G.set.screen_off == 60 ? "%d minute" : "%d minutes", G.set.screen_off < 60 ? G.set.screen_off : G.set.screen_off / 60);
             item(s, (it_t){ .icon = IC_MOBILE_OFF, .title = "Screen timeout", .right = b, .action = A_D_OPT, .arg = OPT_SCREENOFF }, 0, 1);
         }
-        pg.y += S(10);
-        set_row(s, SET_TOUCH, 1, 0);
-        set_row(s, SET_TOUCH_TEST, 0, 1);
+        if (!G.phone) { /* its own screen: another direction only locks the user out */
+            pg.y += S(10);
+            set_row(s, SET_TOUCH, 1, 1);
+        }
         break;
     case SP_VIDEO:
         set_row(s, SET_V_RESUME, 1, 0);
@@ -2296,8 +2346,11 @@ static void d_settings(surface_t *s)
         }
         pg.y += S(10);
         set_row(s, SET_REBOOT, 1, 0);
+        if (G.phone)
+            item(s, (it_t){ .icon = IC_ANDROID, .title = "Start Android", .action = A_D_OPT, .arg = OPT_ANDROID }, 0, 0);
         set_row(s, SET_SHUTDOWN, 0, 1);
         break;
+    case SP_UPDATE: d_sysupdate(s); break;
     case SP_ABOUT: {
         struct utsname u;
         memset(&u, 0, sizeof u);
@@ -2346,20 +2399,26 @@ static void d_toast(surface_t *s)
         text_center(s, 0, 14, W / 2, y + S(10) + i * lh, P.text, l[i], 0);
 }
 
+/* beside the volume keys: the number, and a bar that fills from below and can be dragged */
 static void d_volume(surface_t *s)
 {
     if (now_ms() > G.dr.vol_until)
         return;
-    int call = PHN.ncalls > 0, w = S(64), h = S(240), x = W - w - S(10), y = (H - h) / 2 - S(40), m = S(10);
-    double f = call ? G.dr.call_vol / 5.0 : G.set.muted ? 0 : G.set.volume / 100.0;
-    draw_rrect(s, x, y, w, h, S(32), P.highest);
-    int th = h - S(64), ty = y + m, tw = w - 2 * m, k = (int)((th - S(4)) * (1 - f));
-    if (k > S(6))
-        draw_rrect(s, x + m, ty, tw, k - S(5), MIN(S(16), (k - S(5)) / 2), P.scont);
-    draw_rrect(s, x + m - S(3), ty + k, tw + S(6), S(4), S(2), P.prim);
-    if (th - k - S(9) > S(6))
-        draw_rrect(s, x + m, ty + k + S(9), tw, th - k - S(9), MIN(S(16), (th - k - S(9)) / 2), P.prim);
-    ic(s, call ? IC_CALL : G.set.muted || !G.set.volume ? IC_VOLUME_OFF : IC_VOLUME_UP, (float)(x + w / 2), (float)(y + h - S(30)), 24, P.text, 1);
+    int call = PHN.ncalls > 0, m = S(8), tw = S(48), w = tw + 2 * m, h = S(256), x = W - w - S(10), y = (H - h) / 2 - S(40);
+    int v = call ? G.dr.call_vol * 20 : G.set.muted ? 0 : CLAMP(G.set.volume, 0, 100), ty = y + S(40), th = y + h - m - ty;
+    int fill = tw + (th - tw) * v / 100, layer = G.dialog ? HIT_DIALOG : HIT_CONTENT;
+    char n[12];
+    snprintf(n, sizeof n, "%d", v);
+    draw_rrect(s, x - S(1), y - S(1), w + 2 * S(1), h + 2 * S(1), w / 2 + S(1), P.line);
+    draw_rrect(s, x, y, w, h, w / 2, P.cont);
+    text_center(s, 1, 16, x + w / 2, mid(y + S(4), S(36), 1, 16), P.text, n, 0);
+    draw_rrect(s, x + m, ty, tw, th, tw / 2, P.scont);
+    draw_rrect(s, x + m, ty + th - fill, tw, fill, tw / 2, P.prim);
+    ic(s, call ? IC_CALL : !v ? IC_VOLUME_OFF : v < 50 ? IC_VOLUME_DOWN : IC_VOLUME_UP, (float)(x + w / 2), (float)(ty + th - tw / 2), 24, P.onprim, 1);
+    hit_add(x, y, w, h, A_NONE, 0, layer); /* nothing under the panel is touched */
+    G.dr.vol_y0 = ty + tw / 2, G.dr.vol_y1 = ty + th - tw / 2;
+    hit_add(x, ty, w, th - tw, A_D_VOLUME, 0, layer);
+    hit_add(x, ty + th - tw, w, tw + m, A_D_VOLUME, 1, layer);
 }
 
 static int droid_osk_height(void)

@@ -66,7 +66,7 @@ hexdump_() { # FILE: hex bytes, 16 per line
 		[ -f "$u/idVendor" ] || continue
 		echo "usb ${u##*/}: $(cat "$u/idVendor"):$(cat "$u/idProduct") $(cat "$u/manufacturer" 2>/dev/null) $(cat "$u/product" 2>/dev/null)"
 	done
-	# which driver has each USB HID interface / HID device (Settings > Touch screen test switches them)
+	# which driver has each USB HID interface / HID device
 	for i in /sys/bus/usb/devices/*:*; do
 		[ -f "$i/bInterfaceClass" ] || continue
 		c=$(cat "$i/bInterfaceClass")

@@ -3,6 +3,31 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.16.0 - 2027-01-01
+
+**New board: the Samsung Galaxy Grand Duos GT-I9082. BSPlayer is the phone's system:
+music, videos, calls, messages and Wi-Fi in an Android 17 style layout. Made for and
+tried on one phone, whose power button is broken. Updates over the air
+were tried with a test server only.**
+
+- The phone starts BSPlayer by itself. Android moves to the recovery partition and stays
+  the way back (*Settings > System > Start Android*). The start image is made on the phone
+  from its own, so nothing of Samsung or Android is in the download.
+- **Windows:** `BSPlayer-GT-I9082.cmd` in the ZIP installs, updates and removes BSPlayer
+  over the data cable, saves both start partitions first and saves the log files.
+- **Updates over the air:** *Settings > System update* looks for a new version, fetches it
+  over HTTPS and checks it. The version before is kept. When the new one ends five times in
+  a row within 30 seconds, the phone goes back by itself; settings, messages and music stay.
+- Calls, messages and contacts on SIM 1, Android's list taken over once. Do not rely on it
+  for emergency calls.
+- Wi-Fi with the networks saved in Android. Not yet: YouTube, mobile data, Bluetooth,
+  cameras, GPS, standby.
+- **All boards:** the Android layout can be chosen in *Settings > Layout*.
+- **All boards:** files copied to or deleted from a drive show up by themselves, without
+  "Search for new music and videos".
+- **All boards:** the page *Touch screen test* is gone. Touch screens still get their
+  driver by themselves, and a driver kept there before stays in use.
+
 ## 1.15.0 - 2026-12-24
 
 **New experimental board, untested on hardware: the Datawind UbiSlate 7DC Star

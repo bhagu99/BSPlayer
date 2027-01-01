@@ -1,0 +1,100 @@
+#!/sbin/busybox sh
+# In the start image: picks the version of BSPlayer to run and starts it. Started by
+# init (init.bsplayer.rc), and again when it ends. Everything else is in the version's own
+# usr/lib/tinymusic/start, so that an update seldom needs a new start image.
+#   /data/bsplayer/root       the version in use
+#   /data/bsplayer/root.new   an update, complete when it has the file .ready
+#   /data/bsplayer/root.old   the version before; rollback = a file that asks for it
+#   /data/bsplayer/data       settings, messages, saved networks: the same for all versions
+B=${BSP_BUSYBOX:-/sbin/busybox}
+T=${BSP_TOOL:-/sbin/bsp-tool}
+D=${BSP_DIR:-/data/bsplayer}
+R=$D/root
+L=$D/log
+say() { echo "<5>bsplayer: $1" > "${BSP_KMSG:-/dev/kmsg}"; }
+n=0
+while [ ! -d $D ] && [ $n -lt 60 ]; do $B sleep 1; n=$((n + 1)); done
+
+# No power button on the phone this was made for: when BSPlayer cannot run, the
+# phone starts Android by itself (it is in the recovery partition).
+android() {
+	say "$1, starting Android"
+	$B mkdir -p $L && echo "$1" > $L/gave-up.txt
+	$B rm -f $L/short-runs
+	$B sync
+	$T android
+	$B sleep 20
+	$B reboot -f
+	exit
+}
+# Out of the way. Only renamed: this early SELinux does not let init delete programs
+# (SuperSU loads its rules a second later). "start" deletes trash.*
+away() {
+	[ -e "$1" ] || return 0
+	i=0
+	while [ -e $D/trash.$i ]; do i=$((i + 1)); done
+	$B mv "$1" $D/trash.$i
+}
+good() { [ -x "$1/usr/bin/tinymusic" ] && [ -f "$1/usr/lib/tinymusic/start" ]; }
+
+# Folders are changed only right after the phone started: later they have /dev,
+# /system and the phone's files inside. Every step can be repeated after a power cut.
+if ! $B grep -q " $D/root" /proc/mounts; then
+	if [ -e $D/rollback ]; then
+		if good $D/root.old; then
+			say "back to the version before"
+			away $D/root.bad
+			[ -d $R ] && $B mv $R $D/root.bad
+			$B mv $D/root.old $R
+		fi
+		away $D/root.new
+		$B rm -f $D/rollback
+	elif [ -e $D/root.new/.ready ] && good $D/root.new; then
+		say "starting the update"
+		if [ -d $R ]; then
+			# before 1.16 settings, messages and Wi-Fi networks were inside the version's folder
+			if [ -d $R/data/tinymusic ] && [ ! -e $D/data/tinymusic ]; then
+				$B mkdir -p $D/data
+				$B mv $R/data/* $D/data/
+			fi
+			away $D/root.old
+			$B mv $R $D/root.old
+		fi
+		$B mv $D/root.new $R
+		$B rm -f $L/short-runs
+	fi
+	[ ! -d $R ] && [ -d $D/root.old ] && $B mv $D/root.old $R
+	$B sync
+fi
+
+# both volume keys held while BSPlayer starts
+$T held && android "both volume keys"
+good $R || android "no BSPlayer files in $R"
+
+$B mkdir -p $L
+t0=$($B cut -d. -f1 /proc/uptime)
+# running for 30 seconds = a good start
+($B sleep 30 && $B rm -f $L/short-runs) &
+ok=$!
+BSP_DIR=$D $B sh $R/usr/lib/tinymusic/start
+say "player ended with status $?"
+kill $ok 2>/dev/null
+t1=$($B cut -d. -f1 /proc/uptime)
+if [ $((t1 - t0)) -lt 30 ]; then
+	echo x >> $L/short-runs
+	if [ "$($B wc -l < $L/short-runs)" -ge 5 ]; then
+		if good $D/root.old; then
+			say "the player ended 5 times within 30 seconds, back to the version before"
+			echo "version $($B cat $R/etc/bsplayer-release) did not run" > $L/gave-up.txt
+			: > $D/rollback
+			$B rm -f $L/short-runs
+			$B sync
+			$T setprop sys.powerctl reboot
+			$B sleep 20
+			$B reboot -f
+			exit
+		fi
+		android "the player ended 5 times within 30 seconds"
+	fi
+fi
+$B sleep 2

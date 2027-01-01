@@ -290,7 +290,7 @@ static void save_choices(void)
     if (!save_path[0])
         return;
     strbuf_t sb = { 0 };
-    sb_printf(&sb, "# USB touch controller drivers chosen in Settings > Touch screen test\n");
+    sb_printf(&sb, "# USB touch controller drivers, used again at every start\n");
     for (int i = 0; i < nsaved; i++)
         sb_printf(&sb, "%04x:%04x %d\n", saved[i].vid, saved[i].pid, saved[i].choice);
     if (write_file_atomic(save_path, sb.data ? sb.data : "", sb.len) < 0)

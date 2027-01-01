@@ -278,6 +278,14 @@ static void droid_opt(int o)
     case OPT_AIRPLANE: droid_airplane(); return;
     case OPT_MUTE: toggle_mute(); return;
     case OPT_LOCK: droid_screen_off(); return;
+    case OPT_WIFI: wifi_switch(G.wifi_off); return;
+    case OPT_ANDROID: open_dialog(DLG_ANDROID, NULL); return;
+    case OPT_UPDATE:
+        if (G.sysup_state == SU_READY)
+            open_dialog(DLG_REBOOT, NULL);
+        else
+            sysup_start(G.sysup_state == SU_NEW);
+        return;
     }
     mark_settings();
 }
@@ -431,6 +439,11 @@ static void droid_action(hit_t h)
         return;
     case A_D_SETROW: droid_setrow(a); return;
     case A_D_OPT: droid_opt(a); return;
+    case A_D_VOLUME: /* the icon under the bar */
+        if (!PHN.ncalls)
+            toggle_mute();
+        d->vol_until = now_ms() + 1600;
+        return;
     case A_D_FIELD: droid_type(a); return;
     case A_D_FIELD_CLEAR:
         d->text[a][0] = 0;
@@ -600,7 +613,7 @@ static void droid_hold(void)
 
 static int is_slider(int a)
 {
-    return a == A_SEEKBAR || a == A_VOLBAR || a == A_EQ_BAND || a == A_D_BRIGHT || a == A_D_RINGVOL;
+    return a == A_SEEKBAR || a == A_VOLBAR || a == A_EQ_BAND || a == A_D_BRIGHT || a == A_D_RINGVOL || a == A_D_VOLUME;
 }
 
 static void droid_slide(void)
@@ -614,6 +627,13 @@ static void droid_slide(void)
     } else if (h->action == A_D_RINGVOL) {
         G.set.ring_vol = v;
         mark_settings();
+    } else if (h->action == A_D_VOLUME) {
+        v = CLAMP((G.dr.vol_y1 - G.mouse_y) * 100 / MAX(G.dr.vol_y1 - G.dr.vol_y0, 1), 0, 100);
+        if (!PHN.ncalls)
+            set_volume(v);
+        else if (G.dr.call_vol != (v + 10) / 20)
+            phone_call_volume(G.dr.call_vol = (v + 10) / 20);
+        G.dr.vol_until = now_ms() + 1600;
     } else if (G.drag)
         pointer_moved(G.touch_mode);
     G.dirty |= DIRTY_FULL;
@@ -622,7 +642,7 @@ static void droid_slide(void)
 static void droid_slider_start(void)
 {
     G.dr.mode = DM_SLIDER;
-    if (G.dr.press.action != A_D_BRIGHT && G.dr.press.action != A_D_RINGVOL) {
+    if (G.dr.press.action != A_D_BRIGHT && G.dr.press.action != A_D_RINGVOL && G.dr.press.action != A_D_VOLUME) {
         int want = G.osk_want;
         mouse_down();
         G.osk_want = want;
@@ -676,7 +696,7 @@ static int droid_begin(void)
         return 1;
     }
     int edge = s && (G.mouse_y < droid_dp(20) || G.mouse_y > s->h - droid_dp(20));
-    if (is_slider(h->action) && !d->smax && !edge) {
+    if (h->action == A_D_VOLUME ? !h->arg : is_slider(h->action) && !d->smax && !edge) {
         droid_slider_start();
         return 1;
     }
@@ -729,7 +749,7 @@ static void droid_move(void)
         G.dirty |= DIRTY_FULL;
     d->pressed = 0;
     int vert = abs(dy) > abs(dx), free_ = !G.dialog && !droid_call_up();
-    if (is_slider(d->press.action) && !vert) {
+    if (d->press.action == A_D_VOLUME ? vert : is_slider(d->press.action) && !vert) {
         droid_slider_start();
         return;
     }
@@ -841,7 +861,7 @@ static void droid_end(void)
     case DM_PRESS:
         if (d->press.action == A_D_KEY)
             break; /* was typed when the finger came down */
-        if (is_slider(d->press.action)) {
+        if (is_slider(d->press.action) && !(d->press.action == A_D_VOLUME && d->press.arg)) {
             droid_slider_start();
             mouse_up();
             break;
@@ -874,6 +894,8 @@ static int droid_tick(int timeout)
         timeout = MIN(timeout, 12);
     }
     if (d->vol_until) {
+        if (d->down && d->press.action == A_D_VOLUME) /* not away under the finger */
+            d->vol_until = MAX(d->vol_until, now + 1600);
         if (now >= d->vol_until) {
             d->vol_until = 0;
             G.dirty |= DIRTY_FULL;
@@ -1085,8 +1107,6 @@ static void droid_calls_changed(void)
             video_exit();
         if (G.game_full)
             game_close();
-        if (G.tt_full)
-            tt_close();
         if (G.as.state == AS_PLAYING || G.as.state == AS_LOADING) {
             DP.paused = 1;
             toggle_play();
@@ -1190,7 +1210,7 @@ static int droid_periodic(int timeout)
         droid_prox_read();
         timeout = MIN(timeout, 250);
     }
-    if (G.set.screen_off && !PH.dark && !c && !G.vp.active && !G.game_full && !G.dc_full && !G.tt_full && !G.dr.down) {
+    if (G.set.screen_off && !PH.dark && !c && !G.vp.active && !G.game_full && !G.dc_full && !G.dr.down) {
         int64_t left = G.dr.idle + (int64_t)G.set.screen_off * 1000 - now;
         if (left <= 0)
             droid_screen_off();
@@ -1242,6 +1262,7 @@ static int droid_confirm(int d)
         memset(G.dr.text[FD_PIN], 0, sizeof G.dr.text[FD_PIN]);
         return 1;
     case DLG_USSD: return 1;
+    case DLG_ANDROID: power_action(2); return 1;
     }
     return 0;
 }
@@ -1316,6 +1337,20 @@ static int droid_selftest(void)
     G.set.brightness = 100;
     dt_swipe(w / 2, h * 3 / 4, w / 2, h / 3, 80);
     CK("quick settings close", !G.dr.shade);
+    int vol = G.set.volume;
+    G.set.volume = 30;
+    G.dr.vol_until = now_ms() + 60000;
+    ui_render(1);
+    dt_swipe(w - droid_dp(42), (G.dr.vol_y0 + G.dr.vol_y1) / 2, w - droid_dp(42), G.dr.vol_y0 - droid_dp(30), 60);
+    CK("volume panel, dragged up", G.set.volume == 100 && !G.set.muted);
+    ui_render(1);
+    dt_tap(A_D_VOLUME, 1, 0);
+    CK("volume panel, icon = mute", G.set.muted);
+    dt_tap(A_D_VOLUME, 1, 0);
+    CK("volume panel, icon again", !G.set.muted && G.set.volume == 100);
+    G.set.volume = vol;
+    G.dr.vol_until = 0;
+    ui_render(1);
     droid_launch(V_LIBRARY);
     ui_render(1);
     int q = G.qn;
@@ -1429,7 +1464,7 @@ static int droid_shots(const char *prefix)
               { V_YTMUSIC, 0, 0, "ytmusic" },   { V_SETTINGS, SP_HOME, 0, "settings" }, { V_SETTINGS, SP_SOUND, 5, "settings-sound" },
               { V_SETTINGS, SP_DISPLAY, 0, "settings-display" }, { V_SETTINGS, SP_BATTERY, 0, "settings-battery" },
               { V_SETTINGS, SP_SYSTEM, 0, "settings-system" }, { V_SETTINGS, SP_VIDEO, 0, "settings-videos" },
-              { V_SETTINGS, SP_PHONE, 0, "settings-sim" }, { V_SETTINGS, SP_ABOUT, 0, "settings-about" },
+              { V_SETTINGS, SP_PHONE, 0, "settings-sim" }, { V_SETTINGS, SP_ABOUT, 0, "settings-about" }, { V_SETTINGS, SP_UPDATE, 0, "settings-update" },
               { V_PHONE, 0, 0, "phone-recents" }, { V_PHONE, 1, 0, "phone-keypad" }, { V_PHONE, 2, 0, "phone-contacts" },
               { V_PHONE, 0, 10, "phone-number" }, { V_MESSAGES, 0, 0, "messages" }, { V_MESSAGES, 0, 8, "messages-chat" },
               { V_MESSAGES, 0, 6, "messages-keyboard" }, { V_MESSAGES, 0, 9, "messages-new" }, { V_LIBRARY, 0, 2, "shade" },
@@ -1498,6 +1533,30 @@ static int droid_shots(const char *prefix)
     SHOT("light-settings");
     G.view = V_HOME;
     SHOT("light-home");
+    G.sysup = 1;
+    G.view = V_SETTINGS;
+    G.dr.set_page = SP_UPDATE;
+    for (int i = 0; i < 5; i++) {
+        static const struct { const char *line, *name; } u[] = { { "new 1.17.0 18350080", "update-new" }, { "run Downloading 42 %", "update-run" }, { "run Writing BSPlayer to the start partition", "update-write" },
+                                                                 { "ok 1.17.0", "update-ready" }, { "err The download stopped (28). Try again: it goes on where it stopped", "update-error" } };
+        G.set.light = i & 1;
+        sysup_line(u[i].line);
+        SHOT(u[i].name);
+    }
+    G.sysup_state = SU_IDLE;
+    G.sysup = access(SYSUP_TOOL, X_OK) == 0;
+    G.view = V_HOME;
+    /* the volume panel where it is hard to draw: nothing, little, middle, full */
+    for (int i = 0; i < 8; i++) {
+        static const struct { int vol; const char *name; } v[] = { { 0, "volume-0" }, { 5, "volume-5" }, { 50, "volume-50" }, { 100, "volume-100" } };
+        G.set.light = i >= 4;
+        G.set.volume = v[i % 4].vol;
+        G.dr.vol_until = now_ms() + 60000;
+        char nm[32];
+        snprintf(nm, sizeof nm, "%s%s", i >= 4 ? "light-" : "", v[i % 4].name);
+        SHOT(nm);
+    }
+    G.dr.vol_until = 0;
     G.view = V_LIBRARY;
     SHOT("light-music");
 #undef SHOT

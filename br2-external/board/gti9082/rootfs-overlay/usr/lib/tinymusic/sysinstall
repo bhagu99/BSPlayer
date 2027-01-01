@@ -1,0 +1,187 @@
+#!/bin/sh
+# Installs a BSPlayer package on the phone, or takes BSPlayer away. Runs outside of
+# BSPlayer's folder, as root, in Android or in BSPlayer: from the PC
+# (BSPlayer-GT-I9082.cmd) and for updates over the air (sysupdate).
+#   sysinstall install PACKAGE.tar.gz [SHA256]   next start = this version
+#   sysinstall remove                            Android starts by itself again
+#   sysinstall backup FOLDER                     copies of the two partitions, for the PC
+#   sysinstall status
+# The last line is "ok ..." or "err ...". Never touches another partition than
+# the two the phone can start from, and /data/bsplayer.
+B=${BSP_BUSYBOX:-/data/bsplayer/root/bin/busybox}
+[ -x "$B" ] || B=$(dirname "$0")/busybox
+D=${BSP_DIR:-/data/bsplayer}
+BY=${BSP_PARTS:-/dev/block/platform/sdhci.1/by-name}
+BOOT=$BY/KERNEL
+RECO=$BY/RECOVERY
+SIZE=8388608
+PATH=$PATH:/sbin:/system/bin:/system/xbin
+say() { echo "$1"; [ -n "$BSP_STATUS" ] && echo "run $1" > "$BSP_STATUS"; }
+err() {
+	echo "err $1"
+	[ -n "$BSP_STATUS" ] && echo "err $1" > "$BSP_STATUS"
+	rm -rf "$D/root.tmp" "$D/boot/new.img"
+	rmdir "$D/lock" 2>/dev/null
+	exit 1
+}
+sum() { $B sha256sum "$1" | $B cut -c1-64; }
+# what is on the flash itself, not what the kernel remembers
+psum() { sync; { echo 3 > /proc/sys/vm/drop_caches; } 2>/dev/null; sum "$1"; }
+kind() { "$MK" info "$1"; }
+
+checks() {
+	[ "$($B id -u)" = 0 ] || [ -n "$BSP_TEST" ] || err "no root rights"
+	if [ -z "$BSP_TEST" ]; then
+		case "$(getprop ro.product.model)/$(getprop ro.product.device)" in
+		GT-I9082/* | */baffin) ;;
+		*) err "this is not a GT-I9082" ;;
+		esac
+	fi
+	for p in "$BOOT" "$RECO"; do
+		[ -e "$p" ] || err "partition $p not found"
+		[ "$($B blockdev --getsize64 "$p" 2>/dev/null || $B stat -L -c %s "$p")" = $SIZE ] || err "partition $p has an unexpected size"
+	done
+	c=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
+	[ "${c:-100}" -ge 30 ] || err "battery $c %: charge it to 30 % first"
+	$B mkdir -p "$D/boot" "$D/log" "$D/data" || err "cannot write to $D"
+	$B chmod 755 "$D"
+	$B chmod 711 "$D/data"
+	$B chmod 700 "$D/boot" "$D/log"
+}
+
+# copies a partition to a file and compares
+save() {
+	$B dd if="$1" of="$2.tmp" bs=65536 2>/dev/null && [ "$(sum "$2.tmp")" = "$(psum "$1")" ] || err "could not save $1"
+	$B mv "$2.tmp" "$2"
+	sync
+}
+
+# writes an image to a partition and compares; 1 = it is not right
+flash() {
+	w=$(sum "$1")
+	[ "$(psum "$2")" = "$w" ] && return 0
+	for try in 1 2 3; do
+		$B dd if="$1" of="$2" bs=65536 conv=notrunc,fsync 2>/dev/null
+		[ "$(psum "$2")" = "$w" ] && return 0
+	done
+	return 1
+}
+
+# Android's start image goes into the recovery partition first, BSPlayer's into the
+# start partition after that: one of the two can start the phone at every moment.
+start_image() {
+	MK=$1/sbin/mkboot
+	k=$(kind "$BOOT")
+	r=$(kind "$RECO")
+	want="bsplayer $("$MK" version)"
+	say "Start partition: $k, recovery partition: $r"
+	A=$D/boot/android.img
+	if [ "$k" = android ]; then
+		save "$BOOT" "$A"
+	elif [ ! -f "$A" ] && [ "$r" = android ]; then
+		save "$RECO" "$A"
+	fi
+	[ -f "$A" ] && [ "$(kind "$A")" = android ] || err "Android's start image was not found on this phone"
+	[ "$r" = recovery ] && [ ! -f "$D/boot/recovery.img" ] && save "$RECO" "$D/boot/recovery.img"
+	case "$k" in
+	"$want") [ -n "$BSP_FORCE_BOOT" ] || { [ "$r" = android ] && return 0; } ;;
+	esac
+	say "Making the start image"
+	$B mkdir -p "$D/boot/parts"
+	$B cp "$1/usr/lib/tinymusic/boot/init.bsplayer.rc" "$1/usr/lib/tinymusic/boot/bsp-start" "$1/bin/busybox" "$1/sbin/bsp-tool" "$D/boot/parts/" || err "start image: no space"
+	"$MK" make "$A" "$D/boot/new.img" "$D/boot/parts" || err "the start image could not be made"
+	$B rm -rf "$D/boot/parts"
+	[ "$(kind "$D/boot/new.img")" = "$want" ] || err "the new start image is not right"
+	if [ "$r" != android ]; then
+		say "Writing Android to the recovery partition"
+		flash "$A" "$RECO" || {
+			[ "$k" = android ] && err "the recovery partition could not be written; Android still starts as before"
+			err "the recovery partition could not be written"
+		}
+	fi
+	say "Writing BSPlayer to the start partition"
+	flash "$D/boot/new.img" "$BOOT" || {
+		flash "$A" "$BOOT" && err "the start partition could not be written; Android is back in it"
+		err "the start partition could not be written. Do not switch the phone off: start it with the recovery partition (adb reboot recovery)"
+	}
+	$B mv "$D/boot/new.img" "$D/boot/bsplayer.img"
+	sync
+}
+
+install() {
+	[ -f "$1" ] || err "package $1 not found"
+	checks
+	$B rm -rf "$D"/trash.*
+	free=$($B df -Pk "$D" | $B awk 'NR==2{print $4}')
+	[ "${free:-0}" -ge 120000 ] || err "only $((free / 1024)) MB free on the phone, 120 MB are needed"
+	if [ -n "$2" ]; then
+		say "Checking the package"
+		[ "$(sum "$1")" = "$2" ] || err "the package is damaged (checksum)"
+	fi
+	say "Unpacking"
+	$B rm -rf "$D/root.tmp"
+	$B mkdir "$D/root.tmp" || err "cannot write to $D"
+	$B tar -xzf "$1" -C "$D/root.tmp" --strip-components 1 || err "the package could not be unpacked"
+	N=$D/root.tmp
+	$B chmod 755 "$N"
+	[ "$(cat "$N/etc/bsplayer-board" 2>/dev/null)" = gti9082 ] || err "this package is not for the GT-I9082"
+	for f in usr/bin/tinymusic usr/lib/tinymusic/start bin/busybox sbin/bsp-tool sbin/bsp-phone sbin/mkboot; do
+		[ -s "$N/$f" ] || err "the package is not complete: $f"
+	done
+	v=$(cat "$N/etc/bsplayer-release")
+	[ -x /system/bin/chcon ] && /system/bin/chcon u:object_r:system_file:s0 "$N"/sbin/* "$N"/bin/busybox
+	start_image "$N"
+	$B rm -rf "$D/root.new" "$D/rollback"
+	$B mv "$N" "$D/root.new"
+	sync
+	: > "$D/root.new/.ready"
+	sync
+	rmdir "$D/lock" 2>/dev/null
+	[ -n "$BSP_STATUS" ] && echo "ok $v" > "$BSP_STATUS"
+	echo "ok BSPlayer $v is installed and runs after the next restart"
+}
+
+remove() {
+	checks
+	MK=$D/root/sbin/mkboot
+	[ -x "$MK" ] || MK=$D/root.new/sbin/mkboot
+	A=$D/boot/android.img
+	[ -x "$MK" ] && [ -f "$A" ] && [ "$(kind "$A")" = android ] || err "Android's start image is not in $D/boot"
+	say "Writing Android to the start partition"
+	flash "$A" "$BOOT" || err "the start partition could not be written; Android is still in the recovery partition"
+	if [ -f "$D/boot/recovery.img" ]; then
+		say "Writing the recovery system back"
+		flash "$D/boot/recovery.img" "$RECO" || err "Android starts by itself again, but the recovery system could not be written"
+	fi
+	rmdir "$D/lock" 2>/dev/null
+	echo "ok Android starts by itself again. BSPlayer's files are still in $D"
+}
+
+lock() {
+	$B mkdir -p "$D"
+	# a lock from before the last start does not count
+	[ -d "$D/lock" ] && [ $(($($B date +%s) - $($B stat -c %Y "$D/lock"))) -gt "$($B cut -d. -f1 /proc/uptime)" ] && rmdir "$D/lock"
+	mkdir "$D/lock" 2>/dev/null || { echo "err another installation is running"; exit 1; }
+}
+
+case "$1" in
+install) lock; install "$2" "$3" ;;
+remove) lock; remove ;;
+backup)
+	for p in "$BOOT:start" "$RECO:recovery"; do
+		save "${p%:*}" "$2/${p##*:}-partition.img"
+		$B chmod 644 "$2/${p##*:}-partition.img"
+	done
+	echo ok
+	;;
+status)
+	MK=$D/root/sbin/mkboot
+	echo "version $(cat "$D/root/etc/bsplayer-release" 2>/dev/null || echo none)"
+	[ -e "$D/root.new/.ready" ] && echo "next $(cat "$D/root.new/etc/bsplayer-release")"
+	[ -f "$D/root.old/etc/bsplayer-release" ] && echo "before $(cat "$D/root.old/etc/bsplayer-release")"
+	[ -x "$MK" ] && echo "start partition: $(kind "$BOOT")" && echo "recovery partition: $(kind "$RECO")"
+	[ -f "$D/log/gave-up.txt" ] && echo "note: $(cat "$D/log/gave-up.txt")"
+	echo ok
+	;;
+*) echo "err sysinstall install PACKAGE [SHA256] | remove | status"; exit 2 ;;
+esac

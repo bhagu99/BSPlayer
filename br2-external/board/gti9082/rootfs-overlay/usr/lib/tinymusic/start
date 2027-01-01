@@ -1,0 +1,60 @@
+#!/bin/busybox sh
+# Prepares the phone and runs the player; ends when the player ends. Called by
+# bsp-start in the start image, outside of BSPlayer's own folder.
+B=/sbin/busybox
+T=/sbin/bsp-tool
+D=${BSP_DIR:-/data/bsplayer}
+R=$D/root
+L=$D/log
+mnt() { $B grep -q " $R/$1 " /proc/mounts || $B mount "$2" "$3" $4 "$5" $R/$1; }
+$B mkdir -p $D/data/tinymusic
+mnt dev -o bind "" /dev
+mnt proc -o bind "" /proc
+mnt sys -o bind "" /sys
+mnt tmp -t tmpfs "" tmpfs
+mnt run -t tmpfs "" tmpfs
+mnt data -o bind "" $D/data
+mnt media/phone -o bind "" /data/media/0
+mnt system -o bind "" /system
+# init makes folders for root only, and Wi-Fi's wpa_supplicant runs as another user:
+# it has to get through these two. What is private in data has its own rights.
+$B chmod 755 $R
+$B chmod 711 $D/data
+# SELinux lets init start programs from /data only with the label of a system file, and
+# only when SuperSU has loaded its rules: a moment after this is started the first time
+n=0
+while [ -x /system/bin/chcon ] && [ $n -lt 100 ]; do
+	/system/bin/chcon u:object_r:system_file:s0 $R/bin/busybox $R/sbin/* $R/usr/bin/* $R/usr/lib/tinymusic/* &&
+		$B chroot $R /bin/busybox true && break
+	$B usleep 200000
+	n=$((n + 1))
+done 2>/dev/null
+# versions that are not needed any more
+$B rm -rf $D/trash.* &
+$B mkdir -p $R/tmp/log $R/run/tinymusic
+# Android may have left the screen asleep, and there is no button to wake it
+echo bsplayer > /sys/power/wake_lock
+echo on > /sys/power/state
+echo interactive > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+# keep the log of the start before
+[ -f $L/player.log ] && $B mv $L/player.log $L/player.old.log
+export TINYMUSIC_APPLIANCE=1 TINYMUSIC_DATA=/data/tinymusic HOME=/data PATH=/sbin:/bin:/usr/sbin:/usr/bin
+unset LD_PRELOAD
+# the time zone set in Android, as a rule that needs no files: +0530 = <+0530>-05:30
+z=$(/system/bin/date +%z)
+case "$z" in
++????) s=- ;;
+-????) s=+ ;;
+*) s= ;;
+esac
+[ -n "$s" ] && export TZ="<$z>$s$(echo "$z" | $B cut -c2-3):$(echo "$z" | $B cut -c4-5)"
+# calls and messages: a service of its own, it goes on when the player is started again
+[ -x $R/sbin/bsp-phone ] && $T setprop ctl.start bspphone
+# Wi-Fi: goes on as well
+if ! { [ -f $R/run/network.pid ] && [ -d "/proc/$($B cat $R/run/network.pid)" ]; }; then
+	# the networks saved in Android, for the first time
+	[ -d $D/data/wifi ] || $B cp /data/misc/wifi/wpa_supplicant.conf $R/tmp/android-wpa.conf
+	$B setsid $B chroot $R /usr/lib/tinymusic/network > $L/network.log 2>&1 < /dev/null &
+fi
+echo "<5>bsplayer: player starting" > /dev/kmsg
+exec $B chroot $R /usr/bin/tinymusic > $L/player.log 2>&1

@@ -120,6 +120,13 @@ echo "==> Cab Rush test (the built-in arcade game)"
 "$PLAYER" --taxi-test "$OUT/cab-rush.ppm" | tee "$OUT/taxi-test.txt"
 grep -q 'clock ran out' "$OUT/taxi-test.txt" || { echo "cab rush: the game did not end"; exit 1; }
 
+echo "==> install test (Galaxy Grand Duos: install, update, fallback, over the air, removal on made-up partitions)"
+python3 "$ROOT/tests/gti9082-install-test.py" "$OUT/gti9082-install"
+
+echo "==> library test (files that are copied, moved and deleted show up by themselves)"
+mkdir -p "$OUT/library"
+"$PLAYER" --library-test "$OUT/library"
+
 echo "==> phone test (Galaxy Grand Duos: the service for calls and messages on a made-up modem, the stores, the Android layout)"
 mkdir -p "$OUT/phone/stores" "$OUT/phone/data" "$OUT/screens/phone"
 ${CC:-cc} -D_GNU_SOURCE -Wall -Wextra -O1 -g -fsanitize=address,undefined -o "$OUT/phone/bsp-phone" \

@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -90,6 +91,42 @@ static void remove_tracks_of(int uid) /* locked, main thread */
     L.thumb_cursor = 0;
 }
 
+/* ---------------- folders being watched ----------------
+ * The scanner tells the kernel about every folder it reads; lib_watch_tick()
+ * picks up what happened in them, so that a file copied over the data cable
+ * shows up by itself. The kernel's limit (8192 folders) only means that later
+ * folders need "Search for new music and videos". */
+
+typedef struct {
+    int wd, uid;
+    char *dir;
+} watch_t;
+static int watch_fd = -1;
+static watch_t *watches; /* locked */
+static int nwatches, cap_watches;
+
+static void watch_dir(int uid, const char *dir)
+{
+    if (watch_fd < 0)
+        return;
+    int wd = inotify_add_watch(watch_fd, dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE | IN_CREATE | IN_ONLYDIR);
+    if (wd < 0)
+        return;
+    lib_lock();
+    int i = 0;
+    while (i < nwatches && watches[i].wd != wd) /* the same folder again keeps its number */
+        i++;
+    if (i == nwatches) {
+        if (nwatches == cap_watches)
+            watches = xrealloc(watches, (size_t)(cap_watches = cap_watches ? cap_watches * 2 : 64) * sizeof *watches);
+        watches[nwatches++] = (watch_t){ wd, uid, NULL };
+    }
+    free(watches[i].dir);
+    watches[i].dir = xstrdup(dir);
+    watches[i].uid = uid;
+    lib_unlock();
+}
+
 /* ---------------- scanner ---------------- */
 
 typedef struct {
@@ -145,6 +182,7 @@ static void scan_dir(scan_ctx_t *c, char *path, size_t len, int depth)
     DIR *d = opendir(path);
     if (!d)
         return;
+    watch_dir(c->uid, path); /* before reading: nothing is missed in between */
     struct dirent *de;
     while (!c->aborted && (de = readdir(d))) {
         const char *n = de->d_name;
@@ -179,6 +217,85 @@ static void scan_dir(scan_ctx_t *c, char *path, size_t len, int depth)
         path[len] = 0;
     }
     closedir(d);
+}
+
+/* path itself, or everything below it */
+static void forget_path(const char *path) /* main thread */
+{
+    size_t n = strlen(path);
+    lib_lock();
+    int j = 0;
+    for (int i = 0; i < L.ntracks; i++) {
+        track_t *t = L.tracks[i];
+        if (strncmp(t->path, path, n) || (t->path[n] && t->path[n] != '/')) {
+            L.tracks[j++] = t;
+            continue;
+        }
+        volume_t *v = vol_by_uid(t->vol);
+        if (v)
+            v->ntracks--, v->nvideos -= t->is_video;
+        track_free(t);
+    }
+    if (j != L.ntracks) {
+        L.ntracks = j;
+        L.remove_gen++;
+        L.gen++;
+        L.probe_cursor = L.thumb_cursor = 0;
+        pthread_cond_broadcast(&L.cv);
+    }
+    lib_unlock();
+}
+
+void lib_watch_tick(void)
+{
+    static _Alignas(struct inotify_event) char b[16384];
+    ssize_t got;
+    while (watch_fd >= 0 && (got = read(watch_fd, b, sizeof b)) > 0) {
+        for (char *p = b; p < b + got;) {
+            struct inotify_event *e = (struct inotify_event *)p;
+            p += sizeof *e + e->len;
+            if (e->mask & IN_Q_OVERFLOW) {
+                lib_rescan_all();
+                continue;
+            }
+            char *path = xmalloc(4096);
+            int uid = 0;
+            lib_lock();
+            for (int i = 0; i < nwatches; i++) {
+                if (watches[i].wd != e->wd)
+                    continue;
+                if (e->mask & IN_IGNORED) { /* the folder is gone */
+                    free(watches[i].dir);
+                    watches[i] = watches[--nwatches];
+                } else if (e->len && e->name[0] != '.' && (size_t)snprintf(path, 4096, "%s/%s", watches[i].dir, e->name) < 4096 &&
+                           vol_by_uid(watches[i].uid))
+                    uid = watches[i].uid;
+                break;
+            }
+            lib_unlock();
+            int dir = (e->mask & IN_ISDIR) != 0, gone = (e->mask & (IN_DELETE | IN_MOVED_FROM)) != 0;
+            int media = !dir && uid && (is_audio_file(e->name) || is_video_file(e->name));
+            if (uid && ((dir && !skip_dir(e->name)) || (media && (gone || (e->mask & (IN_CLOSE_WRITE | IN_MOVED_TO)))))) {
+                forget_path(path); /* also when it was replaced, or seen while it was being copied */
+                scan_ctx_t *c = xcalloc(1, sizeof *c);
+                c->uid = uid;
+                if (!gone && dir)
+                    scan_dir(c, path, strlen(path), 0);
+                else if (!gone) {
+                    track_t *t = c->batch[c->n++] = xcalloc(1, sizeof *t);
+                    t->path = xstrdup(path);
+                    t->name = title_from_filename(path);
+                    t->vol = uid;
+                    t->is_video = (unsigned char)is_video_file(path);
+                }
+                if (c->n)
+                    scan_flush(c);
+                free(c);
+                LOG("library: %s %s", gone ? "gone:" : "new:", path_basename(path));
+            }
+            free(path);
+        }
+    }
 }
 
 static void *scan_main(void *arg)
@@ -599,6 +716,7 @@ void lib_add_static_root(const char *path)
 void lib_init(void)
 {
     L.mounts_fd = open("/proc/self/mounts", O_RDONLY | O_CLOEXEC);
+    watch_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     L.quit = 0;
     pthread_create(&L.scan_thr, NULL, scan_main, NULL);
     pthread_create(&L.probe_thr, NULL, probe_main, NULL);
@@ -617,4 +735,55 @@ void lib_shutdown(void)
     pthread_join(L.scan_thr, NULL);
     pthread_join(L.probe_thr, NULL);
     L.started = 0;
+}
+
+/* ---------------- test ---------------- */
+
+static int lt_wait(int want, int videos)
+{
+    for (int i = 0; i < 300; i++) {
+        lib_watch_tick();
+        lib_lock();
+        int n = L.ntracks, v = 0, busy = 0;
+        for (int k = 0; k < n; k++)
+            v += L.tracks[k]->is_video;
+        for (int k = 0; k < MAX_VOLUMES; k++)
+            busy |= L.vols[k].used && (L.vols[k].needs_scan || L.vols[k].scanning || L.vols[k].ntracks != n || L.vols[k].nvideos != v);
+        lib_unlock();
+        if (n == want && v == videos && !busy)
+            return 1;
+        usleep(10000);
+    }
+    return 0;
+}
+
+int lib_selftest(const char *dir)
+{
+    static const struct { const char *cmd; int n, v; const char *what; } k[] = {
+        { "echo x > old.mp3", 1, 0, "first search" },
+        { "echo x > clip.mp4", 2, 1, "a video copied in" },
+        { "echo x > note.txt; echo x > .hidden.mp3", 2, 1, "other files do not count" },
+        { "(echo a; sleep 0.3; echo b) > clip.mp4", 2, 1, "a file replaced is there once" },
+        { "mkdir -p new/deep; echo x > new/deep/a.mp3; echo x > new/b.mp4", 4, 2, "new folders" },
+        { "echo x > new/deep/c.mp3", 5, 2, "a file in a new folder" },
+        { "mv new moved", 5, 2, "a folder with a new name" },
+        { "echo x > moved/deep/d.mp3", 6, 2, "a file in it" },
+        { "rm moved/deep/a.mp3 clip.mp4", 4, 1, "files deleted" },
+        { "rm -r moved", 1, 0, "a folder deleted" } };
+    int bad = 0;
+    for (size_t i = 0; i < ARRAY_LEN(k); i++) {
+        char *c = xasprintf("cd '%s' && %s", dir, k[i].cmd);
+        int ok = system(c) == 0;
+        free(c);
+        if (!i) {
+            lib_add_static_root(dir);
+            lib_init();
+            lib_refresh_mounts(NULL, 0);
+        }
+        ok = ok && lt_wait(k[i].n, k[i].v);
+        printf("library: %s: %s\n", k[i].what, ok ? "ok" : "FAILED");
+        bad |= !ok;
+    }
+    lib_shutdown();
+    return bad;
 }

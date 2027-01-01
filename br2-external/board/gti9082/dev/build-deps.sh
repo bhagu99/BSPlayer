@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Quick cross build of what the player needs, for tests on the phone. Not the release build:
-# that is Buildroot's. Needs Zig 0.13 (pip: ziglang) and the sources unpacked in $W/src.
-#   W=~/gt9082 bash build-deps.sh [zlib freetype alsa busybox ffmpeg]
+# that is Buildroot's. Needs Zig 0.13 (pip: ziglang) in $W/zig and get-sources.sh before.
+#   W=~/gt9082 bash build-deps.sh [zlib freetype alsa busybox ffmpeg mbedtls curl]
 set -euo pipefail
 W="${W:-$HOME/gt9082}"
 ZIG="$W/zig/ziglang/zig"
@@ -29,7 +29,7 @@ mk arm-ar ar
 mk arm-ranlib ranlib
 mk arm-strip "objcopy"
 export PATH="$W/bin:$PATH" CC=arm-cc AR=arm-ar RANLIB=arm-ranlib CFLAGS="-O2 -w"
-for t in ${*:-zlib freetype alsa busybox ffmpeg}; do
+for t in ${*:-zlib freetype alsa busybox ffmpeg mbedtls curl}; do
 	echo "== $t"
 	case $t in
 	zlib) cd "$W"/src/zlib-*; CHOST=arm-linux ./configure --static --prefix="$P"; make -j"$J" libz.a; make install ;;
@@ -71,5 +71,20 @@ for t in ${*:-zlib freetype alsa busybox ffmpeg}; do
 			--enable-swresample --enable-swscale --enable-neon --disable-thumb --enable-encoder=mjpeg --enable-protocol=file,http,tcp \
 			"${o[@]}"
 		make -j"$J"; make install ;;
+	mbedtls) # HTTPS for updates over the air
+		cd "$W"/src/mbedtls-*
+		make -C library -j"$J" CC=arm-cc AR=arm-ar RANLIB=arm-ranlib CFLAGS="-O2 -w" static
+		cp library/libmbed*.a "$P/lib/"
+		cp -r include/mbedtls include/psa "$P/include/" ;;
+	curl)
+		cd "$W"/src/curl-*
+		./configure --host=arm-linux-musleabihf --prefix=/usr --disable-shared --enable-static --with-mbedtls="$P" --with-zlib="$P" \
+			--without-libpsl --without-brotli --without-zstd --without-nghttp2 --without-libidn2 --without-ca-bundle --without-ca-path \
+			--disable-ldap --disable-ftp --disable-file --disable-rtsp --disable-dict --disable-telnet --disable-tftp --disable-pop3 \
+			--disable-imap --disable-smtp --disable-gopher --disable-mqtt --disable-smb --disable-ipfs --disable-websockets --disable-manual \
+			--disable-docs --disable-libcurl-option --disable-unix-sockets --disable-ntlm --disable-alt-svc --disable-hsts \
+			CPPFLAGS="-I$P/include" LDFLAGS="-L$P/lib"
+		make -j"$J" LDFLAGS="-L$P/lib -all-static"
+		"$ZIG" objcopy --strip-all src/curl "$P/curl" ;;
 	esac
 done

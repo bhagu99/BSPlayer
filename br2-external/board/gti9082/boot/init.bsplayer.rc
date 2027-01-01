@@ -1,0 +1,40 @@
+# BSPlayer instead of Android's interface
+service bsplayer /sbin/busybox sh /sbin/bsp-start
+    class late_start
+    user root
+    group root
+    seclabel u:r:init:s0
+
+# The speaker or the headphones
+service bsproute /sbin/bsp-tool route
+    class late_start
+    user root
+    group root
+    seclabel u:r:init:s0
+
+# Calls and messages: talks to Android's modem service, and to BSPlayer over a socket
+service bspphone /data/bsplayer/root/sbin/bsp-phone
+    class late_start
+    user root
+    group root
+    seclabel u:r:init:s0
+    disabled
+
+# Both volume keys for 8 seconds: restart, whatever the player does
+service bsprescue /sbin/bsp-tool rescue
+    class core
+    user root
+    group root
+    seclabel u:r:init:s0
+
+on boot
+    # adb stays on for tests
+    setprop sys.usb.config mass_storage,adb
+
+# SuperSU's daemon, for "su" over adb during the tests
+service bspsu /system/xbin/daemonsu --auto-daemon
+    class late_start
+    user root
+    group root
+    seclabel u:r:init:s0
+    oneshot

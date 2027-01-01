@@ -62,6 +62,10 @@ static int wpa_open(const char *ifname)
         unlink(wpa_local);
         return -1;
     }
+    /* the phone's wpa_supplicant is not root: it may answer only to a socket of its own */
+    struct stat st;
+    if (stat(d.sun_path, &st) == 0 && st.st_uid && chown(wpa_local, st.st_uid, st.st_gid) < 0)
+        LOG("net: %s: %s", wpa_local, strerror(errno));
     wpa_fd = fd;
     str_copy(wpa_bound_if, sizeof wpa_bound_if, ifname);
     return 0;
@@ -259,6 +263,9 @@ static void read_ifs(void)
         const char *n = e->d_name;
         if (n[0] == '.' || !strcmp(n, "lo") || !strncmp(n, "p2p", 3) || strlen(n) >= 16)
             continue;
+        /* a phone's kernel has these at all times: modem channels and tunnels */
+        if (!strncmp(n, "rmnet", 5) || !strncmp(n, "dummy", 5) || !strncmp(n, "sit", 3) || !strncmp(n, "ip6tnl", 6))
+            continue;
         net_if_t *f = &NET.ifs[NET.nifs++];
         memset(f, 0, sizeof *f);
         str_copy(f->name, sizeof f->name, n);
@@ -401,6 +408,27 @@ static void read_scan(void)
     qsort(NET.aps, (size_t)NET.naps, sizeof NET.aps[0], cmp_ap);
 }
 
+int net_keep_looking;
+
+/* after 5 s, then less and less often, down to once a minute */
+static void keep_looking(void)
+{
+    static long long next, wait;
+    int idle = !strcmp(NET.wpa_state, "DISCONNECTED") || !strcmp(NET.wpa_state, "SCANNING");
+    if (!NET.wpa_ok || !idle || NET.connecting[0]) {
+        wait = 0;
+        return;
+    }
+    if (!wait) {
+        wait = 5000;
+        next = now_ms() + wait;
+    } else if (now_ms() >= next && !NET.scanning) {
+        net_scan();
+        wait = wait * 2 > 60000 ? 60000 : wait * 2;
+        next = now_ms() + wait;
+    }
+}
+
 void net_tick(void)
 {
     char before[640];
@@ -447,6 +475,9 @@ void net_tick(void)
         NET.naps = 0;
         NET.scanning = 0;
     }
+
+    if (net_keep_looking)
+        keep_looking();
 
     char after[640];
     snprintf(after, sizeof after, "%d|%s|%s|%d|%d|%s|%s", NET.nifs, NET.wpa_state, NET.ssid, NET.naps, NET.online,

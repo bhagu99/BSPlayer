@@ -38,19 +38,16 @@ typedef struct {
      * position (touch drivers send BTN_TOUCH before ABS_X/ABS_Y) */
     int nbtn, btn_code[4], btn_val[4];
     int taps, tap_x, tap_y; /* shown in Settings to check the touch screen */
-    long nev;               /* raw events read (touch check: does the kernel send anything?) */
+    long nev;               /* raw events read: does the kernel send anything? */
     /* game pad: D-pad (hat) and left stick become arrow keys */
     int pad;
     struct input_absinfo pax[4]; /* ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y */
     int has_pax[4];
     unsigned stick_dir, hat_dir, dir; /* PD_* bits */
-    /* touch test (Settings): every device, used or not, with its latest event */
-    int ignored; /* open only for the touch test: events are counted, not used */
+    /* every device, used or not */
     int keyish;  /* has keys or buttons: grabbed in appliance mode */
     int tool_btn; /* contact reported as BTN_TOOL_FINGER / BTN_TOOL_PEN (no BTN_TOUCH) */
     unsigned short vid, pid;
-    int last_type, last_code, last_value;
-    int64_t last_ms;
     int map; /* game pad: index of its button layout in pad_maps, -1 = standard */
 } dev_t_;
 
@@ -86,7 +83,6 @@ static int input_wd = -1; /* watch on /dev/input (it may appear later) */
 static int grab_mode;
 static int grab_off; /* input_set_grab(0): another program reads the keys */
 static int64_t rescan_at;
-static int monitor; /* touch test: keep unused devices open too */
 
 /* Devices that were looked at and are of no use. They are not opened again by
  * every rescan: opening a phone's motion sensor or compass switches it on, and
@@ -139,7 +135,7 @@ static void dev_open(const char *name)
     snprintf(path, sizeof path, "/dev/input/%s", name);
     struct stat st;
     memset(&st, 0, sizeof st);
-    if (stat(path, &st) == 0 && !monitor && is_useless(name, &st))
+    if (stat(path, &st) == 0 && is_useless(name, &st))
         return;
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
@@ -177,18 +173,7 @@ static void dev_open(const char *name)
         if (set_useless(name, &st))
             LOG("input: %s '%s' %04x:%04x ignored (abs=%d st=%d mt=%d btn=%d)", path, dname, id.vendor, id.product,
                 (int)TEST_BIT(EV_ABS, ev), has_st, has_mt, has_btn);
-        if (!monitor) {
-            close(fd);
-            return;
-        }
-        dev_t_ *d = &devs[ndev++]; /* the touch test shows whether it sends anything */
-        memset(d, 0, sizeof *d);
-        d->fd = fd;
-        d->ignored = 1;
-        d->vid = id.vendor;
-        d->pid = id.product;
-        str_copy(d->name, sizeof d->name, name);
-        str_copy(d->label, sizeof d->label, dname);
+        close(fd);
         return;
     }
     dev_t_ *d = &devs[ndev++];
@@ -307,7 +292,7 @@ int input_describe(char *buf, size_t n)
     buf[0] = 0;
     for (int i = 0; i < ndev; i++) {
         dev_t_ *d = &devs[i];
-        if (!d->is_abs || d->ignored)
+        if (!d->is_abs)
             continue;
         if (d->touch)
             touch++;
@@ -333,80 +318,6 @@ int input_describe(char *buf, size_t n)
         }
     }
     return touch + abs_ptr;
-}
-
-void input_set_monitor(int on)
-{
-    monitor = on;
-    if (on) {
-        scan_dir();
-        return;
-    }
-    for (int i = ndev - 1; i >= 0; i--)
-        if (devs[i].ignored) {
-            close(devs[i].fd);
-            devs[i] = devs[--ndev];
-        }
-}
-
-int input_list(in_devinfo_t *out, int max)
-{
-    int n = 0;
-    for (int i = 0; i < ndev && n < max; i++) {
-        const dev_t_ *d = &devs[i];
-        in_devinfo_t *o = &out[n++];
-        memset(o, 0, sizeof *o);
-        str_copy(o->node, sizeof o->node, d->name);
-        str_copy(o->label, sizeof o->label, d->label);
-        o->vid = d->vid;
-        o->pid = d->pid;
-        o->kind = d->ignored ? "not used (no position or keys)"
-                  : d->touch ? "touch screen"
-                  : d->is_abs ? "absolute pointer"
-                  : d->pad    ? "game pad"
-                  : "keyboard / mouse";
-        o->used_touch = d->is_abs && !d->ignored;
-        o->nev = d->nev;
-        o->taps = d->taps;
-        o->last_type = d->last_type;
-        o->last_code = d->last_code;
-        o->last_value = d->last_value;
-        o->last_ms = d->last_ms;
-    }
-    /* by node number: event2 before event10 */
-    for (int i = 1; i < n; i++)
-        for (int j = i; j > 0 && atoi(out[j].node + 5) < atoi(out[j - 1].node + 5); j--) {
-            in_devinfo_t t = out[j];
-            out[j] = out[j - 1];
-            out[j - 1] = t;
-        }
-    return n;
-}
-
-const char *input_event_name(int type, int code, char *buf, size_t n)
-{
-    static const struct {
-        int type, code;
-        const char *name;
-    } names[] = {
-        { EV_KEY, BTN_TOUCH, "BTN_TOUCH" },     { EV_KEY, BTN_LEFT, "BTN_LEFT" },
-        { EV_KEY, BTN_RIGHT, "BTN_RIGHT" },     { EV_KEY, BTN_TOOL_FINGER, "BTN_TOOL_FINGER" },
-        { EV_KEY, BTN_TOOL_PEN, "BTN_TOOL_PEN" }, { EV_KEY, BTN_STYLUS, "BTN_STYLUS" },
-        { EV_ABS, ABS_X, "ABS_X" },             { EV_ABS, ABS_Y, "ABS_Y" },
-        { EV_ABS, ABS_PRESSURE, "ABS_PRESSURE" }, { EV_ABS, ABS_MT_SLOT, "ABS_MT_SLOT" },
-        { EV_ABS, ABS_MT_POSITION_X, "ABS_MT_POSITION_X" }, { EV_ABS, ABS_MT_POSITION_Y, "ABS_MT_POSITION_Y" },
-        { EV_ABS, ABS_MT_TRACKING_ID, "ABS_MT_TRACKING_ID" }, { EV_REL, REL_X, "REL_X" },
-        { EV_REL, REL_Y, "REL_Y" },             { EV_REL, REL_WHEEL, "REL_WHEEL" },
-        { EV_MSC, MSC_SCAN, "MSC_SCAN" },
-    };
-    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-        if (names[i].type == type && names[i].code == code)
-            return names[i].name;
-    if (type == EV_KEY)
-        snprintf(buf, n, "key %d", code);
-    else
-        snprintf(buf, n, "type %d code %d", type, code);
-    return buf;
 }
 
 int input_pollfds(struct pollfd *pfd, int max)
@@ -485,14 +396,6 @@ static void read_dev(int i, input_cb cb, void *ud)
         for (int k = 0; k < n; k++) {
             raw_event_t *e = &ev[k];
             d->nev++;
-            if (e->type != EV_SYN) {
-                d->last_type = e->type;
-                d->last_code = e->code;
-                d->last_value = e->value;
-                d->last_ms = now_ms();
-            }
-            if (d->ignored)
-                continue;
             if (d->is_abs && d->nev <= 60) /* first touches, verbatim, for the report */
                 LOG("input: %s ev %ld: type %d code %d value %d", d->name, d->nev, e->type, e->code, e->value);
             in_event_t o;
@@ -722,7 +625,7 @@ void input_pad_capture(int on)
 int input_pad_info(int idx, char *name, size_t n, unsigned *vid, unsigned *pid, int *mapped)
 {
     for (int i = 0; i < ndev; i++) {
-        if (!devs[i].pad || devs[i].ignored || idx-- > 0)
+        if (!devs[i].pad || idx-- > 0)
             continue;
         if (name)
             str_copy(name, n, devs[i].label);
@@ -743,7 +646,7 @@ int input_pad_last(void)
         return -1;
     int idx = 0;
     for (int i = 0; i < pad_last; i++)
-        idx += devs[i].pad && !devs[i].ignored;
+        idx += devs[i].pad;
     return idx;
 }
 
