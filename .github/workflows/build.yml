@@ -105,6 +105,7 @@ jobs:
     name: Player - the same tests with FFmpeg 4.4
     runs-on: ubuntu-24.04
     container: ubuntu:22.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -117,8 +118,13 @@ jobs:
             python3 openssl zip unzip xz-utils cpio file
           ffmpeg -version | head -1
 
+      # not as root: the phone service would change to Android's radio user and
+      # then not reach the made-up modem
       - name: Run host tests
-        run: bash tests/host-test.sh output/host-test
+        run: |
+          useradd -m tester
+          chown -R tester .
+          su tester -c 'bash tests/host-test.sh output/host-test'
 
       - name: Upload test logs
         if: failure()
