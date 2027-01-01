@@ -1246,6 +1246,17 @@ static long read_meminfo(const char *key)
     return p ? atol(p + strlen(key)) : -1;
 }
 
+/* working memory in use, in kB. Kernels before 3.14 do not say how much is available: everything would look used */
+static long mem_used(void)
+{
+    long tot = read_meminfo("MemTotal:"), avail = read_meminfo("MemAvailable:");
+    if (tot > 0 && avail >= 0)
+        return MAX(tot - avail, 0);
+    ram_t r = { 0 };
+    storage_ram(&r);
+    return (long)(r.used / 1024);
+}
+
 static void sample_cpu(void)
 {
     char buf[1024];
@@ -1286,7 +1297,7 @@ static struct {
     unsigned long long busy[ST_MAXCPU + 1], all[ST_MAXCPU + 1];
     int mhz, mhz_max;
     char temp[24];
-    long mem_total, mem_avail, mem_cached, rss; /* kB */
+    long mem_total, mem_used, mem_cached, rss; /* kB */
     long shown, dropped;
     double fps; /* pictures shown per second, measured */
     int64_t video_at;
@@ -1339,7 +1350,7 @@ static void stats_sample(void)
     if (read_small_file("/sys/class/thermal/thermal_zone0/temp", t, sizeof t) > 0)
         snprintf(ST.temp, sizeof ST.temp, "%ld \xC2\xB0" "C", atol(t) / 1000);
     ST.mem_total = read_meminfo("MemTotal:");
-    ST.mem_avail = read_meminfo("MemAvailable:");
+    ST.mem_used = mem_used();
     ST.mem_cached = read_meminfo("\nCached:");
     ST.rss = 0;
     if (read_small_file("/proc/self/statm", t, sizeof t) > 0) {
@@ -1383,7 +1394,7 @@ static void draw_stats(surface_t *s)
              G.cpu_pct);
     if (ST.mem_total > 0)
         snprintf(l[n++], sizeof l[0], "Memory %ld of %ld MB used \xC2\xB7 files cache %ld MB \xC2\xB7 player %ld MB",
-                 (ST.mem_total - MAX(ST.mem_avail, 0)) / 1024, ST.mem_total / 1024, MAX(ST.mem_cached, 0) / 1024,
+                 ST.mem_used / 1024, ST.mem_total / 1024, MAX(ST.mem_cached, 0) / 1024,
                  ST.rss / 1024);
     vinfo_t vi;
     video_get_info(&vi);
@@ -1447,7 +1458,7 @@ static void draw_info(surface_t *s, int x, int y, int w, int h)
     draw_rrect(s, x, y, w, h, S(14), C_PANEL);
     sample_cpu();
     char l[6][320];
-    long tot = read_meminfo("MemTotal:"), avail = read_meminfo("MemAvailable:");
+    long tot = read_meminfo("MemTotal:");
     char temp[32] = "";
     if (read_small_file("/sys/class/thermal/thermal_zone0/temp", temp, sizeof temp) > 0)
         snprintf(temp, sizeof temp, "%.1f \xC2\xB0" "C", atol(temp) / 1000.0);
@@ -1457,7 +1468,7 @@ static void draw_info(surface_t *s, int x, int y, int w, int h)
         up = atof(ub);
     snprintf(l[0], sizeof l[0], "BSPlayer %s \xC2\xB7 display %s %dx%d", TM_VERSION, gfx_backend(), W, H);
     snprintf(l[1], sizeof l[1], "Memory used %ld MB of %ld MB \xC2\xB7 player CPU %d%%",
-             (tot > 0 && avail >= 0) ? (tot - avail) / 1024 : 0, tot > 0 ? tot / 1024 : 0, G.cpu_pct);
+             mem_used() / 1024, tot > 0 ? tot / 1024 : 0, G.cpu_pct);
     snprintf(l[2], sizeof l[2], "CPU temperature %s \xC2\xB7 uptime %ld h %ld min", temp[0] ? temp : "n/a",
              (long)up / 3600, ((long)up / 60) % 60);
     snprintf(l[3], sizeof l[3], "Settings storage: %s \xC2\xB7 keys: S shuffle, R repeat, O output, M mute",
@@ -3532,7 +3543,7 @@ static void frame_begin(surface_t *s)
 /* darkening towards the top or bottom edge, for text over the picture */
 static void shade(surface_t *s, int y, int h, int down, int max_alpha)
 {
-    int bands = 12;
+    int bands = CLAMP(h, 1, 128); /* fine enough to be no stripes on a bright picture */
     for (int b = 0; b < bands; b++) {
         int y0 = y + h * b / bands, y1 = y + h * (b + 1) / bands;
         int a = max_alpha * (down ? b + 1 : bands - b) / bands;
@@ -3941,9 +3952,47 @@ static int render_video_planes(surface_t *s, const vframe_t *f, int dirty)
     return 0;
 }
 
+/* Without a video layer: what is over the picture is drawn once on a transparent surface and put over each
+ * picture on its way to the screen. Drawing it with every picture took 60 to 90 ms on the phone. */
+static struct {
+    int valid, deg;
+    long seq;
+    const uint32_t *at;
+    char sub[1024];
+} OV;
+
+static int render_video_over(surface_t *s, const vframe_t *f, int dirty, const char *sub)
+{
+    int redraw = !OV.valid || (dirty & (DIRTY_FULL | DIRTY_BAR)) || OV.at != s->px || OV.deg != gfx_turn() || strcmp(sub, OV.sub);
+    if (redraw) {
+        int64_t t1 = now_ms();
+        hits_clear(HIT_CONTENT);
+        hits_clear(HIT_BAR);
+        hits_clear(HIT_DIALOG);
+        hit_add(0, 0, W, H, A_V_PICTURE, 0, HIT_CONTENT);
+        draw_clear(s, 0, 0, W, H);
+        draw_video_osd(s);
+        video_note_step("controls", (double)(now_ms() - t1));
+    } else if (f->seq == OV.seq) {
+        return 0;
+    }
+    int64_t t0 = now_ms();
+    OV.valid = 0;
+    if (gfx_show_picture_over(f->px, f->w, f->h, redraw) < 0)
+        return -1;
+    video_note_show((double)(now_ms() - t0));
+    OV.valid = 1;
+    OV.deg = gfx_turn();
+    OV.seq = f->seq;
+    OV.at = s->px;
+    str_copy(OV.sub, sizeof OV.sub, sub);
+    return 0;
+}
+
 /* back to drawing everything on the normal screen */
 static void leave_video_planes(void)
 {
+    OV.valid = 0;
     if (gfx_vlayer_active()) {
         gfx_vlayer_hide();
         video_scanout(-1);
@@ -3972,14 +4021,24 @@ void ui_render_video(int dirty)
         video_set_planes(0);
         have = 0; /* until the next picture is drawn the old way */
     }
+    char sub[1024] = "";
+    if (have && f.px)
+        sub_now(sub, sizeof sub);
+    int over = osd_on(sub) || G.set.stats;
+    if (have && f.px && over && gfx_can_show_over(f.w, f.h) && render_video_over(s, &f, dirty, sub) == 0) {
+        if (gfx_vlayer_active()) {
+            gfx_vlayer_hide();
+            video_scanout(-1);
+        }
+        VL.valid = 0;
+        return;
+    }
     hits_clear(HIT_CONTENT);
     hits_clear(HIT_BAR);
     hits_clear(HIT_DIALOG);
-    if (have && f.px) { /* nothing over the picture: straight to the screen */
-        char sub[1024];
-        sub_now(sub, sizeof sub);
+    if (have && f.px && !over) { /* nothing over the picture: straight to the screen */
         int64_t t0 = now_ms();
-        if (!osd_on(sub) && !G.set.stats && gfx_show_picture(f.px, f.w, f.h, dirty & DIRTY_FULL) == 0) {
+        if (gfx_show_picture(f.px, f.w, f.h, dirty & DIRTY_FULL) == 0) {
             hit_add(0, 0, W, H, A_V_PICTURE, 0, HIT_CONTENT);
             leave_video_planes();
             video_note_show((double)(now_ms() - t0));

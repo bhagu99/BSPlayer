@@ -125,6 +125,8 @@ static void map_go(int a)
     case MG_FROM:
         d->map_from = d->map_to;
         d->map_from_set = 1;
+        if (!GPS.have)
+            gps_hint(d->map_to.lat, d->map_to.lon);
         d->map_sheet = MS_NONE;
         d->text[FD_MAP][0] = 0;
         toast("The way begins there. Now choose where to go");

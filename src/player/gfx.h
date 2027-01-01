@@ -34,6 +34,11 @@ int gfx_turn_test(void); /* pixels that turning puts in the wrong place: 0 */
  * surface: -1 = not possible on this screen, draw it there. The surface does not hold what is shown then. all: the black too,
  * which is otherwise only drawn when it is not there yet. */
 int gfx_show_picture(const uint32_t *px, int w, int h, int all);
+/* the same with the surface over it: that holds only what is drawn over the picture, on draw_clear(), and can
+ * stay as it is for the next pictures. changed: something else is drawn on it now */
+int gfx_can_show_over(int w, int h); /* is that possible on this screen? */
+int gfx_show_picture_over(const uint32_t *px, int w, int h, int changed);
+int gfx_surface_behind(void); /* 1 = a picture went to the screen beside the surface: draw it all before a pointer moves over it */
 void gfx_set_cursor(int x, int y, int visible);
 int gfx_save_ppm(const char *path);
 /* hands the display to another program (Flycast): the DRM master is dropped

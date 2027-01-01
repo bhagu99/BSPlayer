@@ -5732,7 +5732,7 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--silent")) {
             silent = 1;
         } else if (!strcmp(argv[i], "--photo-test") && i + 1 < argc) {
-            return photos_selftest(argv[i + 1]) + map_selftest() + route_selftest() + storage_selftest("/tmp/bsplayer-storage-test") > 0;
+            return photos_selftest(argv[i + 1]) + map_selftest() + gps_selftest("/tmp/bsplayer-gps-test") + route_selftest() + storage_selftest("/tmp/bsplayer-storage-test") > 0;
         } else if (!strcmp(argv[i], "--ring-test") && i + 1 < argc) {
             phone_ring(TONE_MESSAGE, CLAMP(atoi(argv[i + 1]), 0, 100), 0);
             usleep(2500000);
@@ -5939,6 +5939,10 @@ int main(int argc, char **argv)
         if (cursor_dirty && gfx_ready() && !G.dc_full && !powering) {
             gfx_set_cursor(G.mouse_x, G.mouse_y, G.cursor_vis);
             cursor_dirty = 0;
+            if (G.cursor_vis && gfx_surface_behind()) { /* what is under the pointer comes from the surface */
+                G.dirty |= DIRTY_FULL;
+                timeout = 0;
+            }
         }
         int n = 0;
         pfd[n++] = (struct pollfd){ .fd = sfd, .events = POLLIN };

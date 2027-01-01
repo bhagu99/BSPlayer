@@ -303,10 +303,14 @@ static void d_map(surface_t *s)
         str_copy(a, sizeof a, "This device has no satellite receiver");
     } else {
         str_copy(a, sizeof a, GPS.fails > 1 ? "The satellite receiver does not answer" : "Looking for your position\xE2\x80\xA6");
-        if (GPS.seen)
+        if (GPS.seen && GPS.above >= GPS.seen)
+            snprintf(b, sizeof b, GPS.best < 25 ? "%d of %d satellites, weak. Try outdoors." : "%d of %d satellites, up to %d dB", GPS.seen, GPS.above, GPS.best);
+        else if (GPS.seen)
             snprintf(b, sizeof b, "%d satellite%s, strongest %d dB. Best under open sky.", GPS.seen, GPS.seen == 1 ? "" : "s", GPS.best);
+        else if (GPS.above)
+            snprintf(b, sizeof b, "0 of %d satellites heard. Try outdoors.", GPS.above);
         else
-            str_copy(b, sizeof b, "Best under open sky. The first time takes a few minutes.");
+            str_copy(b, sizeof b, "Try outdoors. It can take a few minutes.");
     }
     int ch = map_card_h(), cy = H - D_NAV - ch - S(8);
     if (!map_card(s, cy, ch)) {

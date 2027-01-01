@@ -1510,7 +1510,7 @@ static int droid_periodic(int timeout)
     if (map_guiding() && app_seen(V_MAP) && GPS.at && now - GPS.at < 600000) /* guidance is looked at without touching */
         G.dr.idle = now;
     if (G.set.screen_off && !PH.dark && !c && !G.vp.active && !G.game_full && !G.dc_full && !G.dr.down) {
-        int secs = app_seen(V_MAP) ? MAX(G.set.screen_off, 300) : G.set.screen_off; /* the receiver needs its time */
+        int secs = app_seen(V_MAP) ? MAX(G.set.screen_off, GPS.have ? 300 : 600) : G.set.screen_off; /* the receiver needs its time */
         int64_t left = G.dr.idle + (int64_t)secs * 1000 - now;
         if (left <= 0)
             droid_screen_off();

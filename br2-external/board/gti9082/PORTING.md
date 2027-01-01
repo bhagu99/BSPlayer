@@ -45,11 +45,12 @@ Over adb, with touches and keys sent into the phone's own input drivers; sound s
 |---|---|
 | Start | Home screen after 9 s, all helpers run, the same programs after 25 s. SIM 1 registered after 11 to 60 s; no second card in the phone |
 | YouTube | 8 of 8 videos one after the other, picture 5 to 9 s after the tap; a song that got `403` at 2 MB went on with a new address |
-| Video | 480p: 811 of 812 pictures to the very end. 1080p: about 28 pictures missing in the first 3 s (controls over the picture), then none; the same with the version before |
+| Video | 480p: 812 of 812 pictures to the very end. 1080p: 474 pictures in the first 20 s, none missing (27 before the controls were drawn once instead of with every picture); with the statistics panel over it 1 of 234 in 10 s |
+| Statistics | Memory 85 MB used; 86 MB after `/proc/meminfo` |
 | Wi-Fi, mobile data | Wi-Fi off: data over EDGE after 15 s, names resolve at once. Wi-Fi back: used after 19 s. About 2 KB used |
 | Bluetooth | On, stays on when the player starts again, off. Music with one speaker confirmed by the owner |
 | Camera | Both sides; a photo after 2 s; self-timer and a held volume key together = one photo |
-| Map | Full screen of new squares after 3 s, two fingers in and out, search, way, steps. GPS: one satellite indoors, no position |
+| Map | Full screen of new squares after 3 s, two fingers in and out, search, way, steps. GPS in a room: 11 satellites expected, 1 to 3 heard at 7 to 14 dB, no position |
 | Storage page | Same figures as `df` and `/proc/meminfo` |
 | Standby | Dark after a minute, our wake lock given back; Home wakes it, also after the player was killed in the dark |
 | Ways out | Player stopped with `SIGSTOP`: both volume keys restart the phone |
@@ -168,7 +169,8 @@ Apache 2.0). Most screens are drawn in 4 to 16 ms on this phone, quick settings 
 - **Mobile data** is made by `bsp-phone` and `/usr/lib/tinymusic/mobile`. Which card has data is chosen with the
   closed request 59, and the modem takes it only while the radio is off.
 - **Screen:** `fb0` needs `FBIOPAN_DISPLAY` after every change. It takes 6.4 ms, so pictures of a video have it done
-  by a thread of its own. 45 s of a 1080p video: 13 pictures dropped in the first second, then none.
+  by a thread of its own. What is over a picture is drawn once on a surface of its own and put over each
+  picture on its way to the screen (`gfx_show_picture_over`).
 - **Map:** OpenStreetMap's tiles, four at a time, fetched again after 60 days, 150 MB at most. `dev/build-deps.sh` builds FFmpeg with zlib:
   without it there is no PNG and the map stays empty.
 - **IPv6 on Wi-Fi** stops working after a while: the router does not answer over it, also with all multicast let in, while
@@ -208,7 +210,7 @@ On the phone, 2027-01-01, with `zygote` and `surfaceflinger` stopped. AICP 10, A
 | Bluetooth | Switched on through `bluetooth.default.so`; music (A2DP) and hands-free profiles present; a search reported 2 devices |
 | Cameras | Back: preview 28 pictures/s, photo 3264x2448. Front: preview 20 pictures/s, photo 1600x1200 |
 | Video | `OMX.BRCM.vc4.decoder.avc` through `libmediandk.so`: 1080p 49, 720p 110, 480p 210 pictures/s. Decoding only, without showing them |
-| GPS | The receiver never got the time: it came before the driver was ready, and the driver's own question for it was not answered. Now it is given after the start, at 0.3 and 3 s and on request, and its log shows the right time. Satellite data (`lto2.dat`, the file Android fetched as well) is renewed daily. Only one program may use the receiver. Indoors no satellite is heard: **no position yet**, to repeat outdoors |
+| GPS | The receiver never got the time: it came before the driver was ready, and the driver's own question for it was not answered. Now it is given after the start, at 0.3 and 3 s and on request, and its log shows the right time. Satellite data (`lto2.dat`, the file Android fetched as well) is renewed daily. Only one program may use the receiver. Without a place it took itself to be anywhere within 1,000 km, expected no satellite and heard none in 4 minutes; with one (`inject_location`, 20 to 50 km) it expects 11 at once and hears 1 to 3 in a room. When nothing comes of it in 4 minutes the place is taken back for 4 minutes. **No position yet**, to repeat outdoors |
 
 **Not tried:** a call and its sound, sending or receiving an SMS, a mobile data connection, playing sound to
 the speaker, pairing a Bluetooth device, Wi-Fi without Android, and a start without Android (the interface was

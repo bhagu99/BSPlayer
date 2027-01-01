@@ -822,6 +822,84 @@ static void lto_push(void)
     }
     lto_drop();
 }
+/* About where it is. The receiver then knows which satellites are above and how fast they come or go, and hears
+ * them where it heard none in four minutes without (GT-I9082, in a room). The position found last is the best
+ * guess, but what the person says goes before it: the place the way is to begin at. Else what the map shows, when
+ * that is no whole country. A guess that was wrong is followed by the next one. */
+static struct { double lat, lon; int there; } hint;
+static int place_tried; /* 0 = none given yet, 1 = given, 2 = taken back: the guess may have been wrong */
+static int found; /* since it was switched on */
+static int64_t place_at, saved_at;
+static void fix_name(char *b, size_t n)
+{
+    snprintf(b, n, "%s/found.conf", M.dir);
+}
+static void fix_save(void)
+{
+    char f[700], b[120];
+    fix_name(f, sizeof f);
+    int n = snprintf(b, sizeof b, "%.4f %.4f %lld\n", GPS.lat, GPS.lon, (long long)time(NULL));
+    if (M.dir[0] && mkdir_p(M.dir) == 0 && write_file_atomic(f, b, (size_t)n) == 0)
+        chmod(f, 0600);
+}
+static unsigned wrong; /* guesses taken back: the next one comes from elsewhere */
+static double gps_guess(double *la, double *lo) /* metres it may be off; 0 = no idea */
+{
+    struct { double la, lo, m; } c[3];
+    unsigned n = 0;
+    char f[700], b[120];
+    double x, y;
+    long long t;
+    if (hint.there) { /* the person said so */
+        c[n].la = hint.lat, c[n].lo = hint.lon;
+        c[n++].m = 30000;
+    }
+    fix_name(f, sizeof f);
+    if (read_small_file(f, b, sizeof b) >= 0 && sscanf(b, "%lf %lf %lld", &x, &y, &t) == 3 && fabs(x) <= 90 && fabs(y) <= 180) {
+        double h = floor(fabs((double)(time(NULL) - (time_t)t)) / 3600);
+        if (h < 30 * 24) {
+            c[n].la = x, c[n].lo = y;
+            c[n++].m = MIN(10000 + 3000 * h, 150000);
+        }
+    }
+    if (MAP.z >= 9) {
+        c[n].la = MAP.lat, c[n].lo = MAP.lon;
+        c[n++].m = 50000;
+    }
+    if (!n)
+        return 0;
+    *la = c[wrong % n].la, *lo = c[wrong % n].lo;
+    return c[wrong % n].m;
+}
+static void place_send(int known)
+{
+    char b[100];
+    double la = 0, lo = 0, m = known ? gps_guess(&la, &lo) : 0;
+    if (gfd < 0 || lto || (known && m <= 0))
+        return; /* not into the middle of the satellites' data */
+    int n = snprintf(b, sizeof b, "pos\t%.4f\t%.4f\t%.0f\n", la, lo, m);
+    if (send(gfd, b, (size_t)n, MSG_NOSIGNAL | MSG_DONTWAIT) == n) {
+        place_tried = known ? 1 : 2;
+        wrong += !known;
+        place_at = now_ms();
+    }
+}
+static void place_tick(void)
+{
+    if (found)
+        return;
+    if (!place_tried || (place_tried == 2 && now_ms() - place_at > 240000))
+        place_send(1);
+    else if (place_tried == 1 && now_ms() - place_at > 240000 && GPS.seen < 3)
+        place_send(0);
+}
+void gps_hint(double lat, double lon)
+{
+    hint.lat = lat, hint.lon = lon, hint.there = 1;
+    wrong = 0;
+    place_tried = 0; /* gps_tick() sends it */
+}
+
 int gps_tick(void) /* while the map is looked at */
 {
     static int64_t next;
@@ -829,6 +907,7 @@ int gps_tick(void) /* while the map is looked at */
     if (gfd < 0 || !M.dir[0])
         return 0;
     lto_push();
+    place_tick();
     int st = atomic_load(&lto_state);
     if (st == 2 && !lto) {
         lto_load();
@@ -876,7 +955,9 @@ void gps_on(int on)
     gn = 0;
     GPS.on = 1;
     GPS.fails = 0;
-    GPS.seen = GPS.used = GPS.best = 0;
+    GPS.seen = GPS.used = GPS.best = GPS.above = 0;
+    found = place_tried = 0;
+    place_send(1); /* before the satellites' data */
     GPS.since = now_ms();
     if (lto_age() < 24 * 7)
         lto_load(); /* gps_tick() sends it */
@@ -904,7 +985,7 @@ int gps_take(void)
         for (char *e; (e = strchr(gb, '\n'));) {
             *e = 0;
             double la, lo, al, sp, be, ac;
-            int s, us, b;
+            int s, us, b, up = 0;
             if (sscanf(gb, "fix %lf %lf %lf %lf %lf %lf", &la, &lo, &al, &sp, &be, &ac) == 6 && fabs(la) <= 90 && fabs(lo) <= 180) {
                 if (!GPS.at)
                     LOG("gps: a position after %d s", (int)((now_ms() - GPS.since) / 1000));
@@ -915,9 +996,16 @@ int gps_take(void)
                 GPS.bearing = (float)be;
                 GPS.acc = (float)ac;
                 GPS.at = now_ms();
-                GPS.have = what = 1;
-            } else if (sscanf(gb, "sat %d %d %d", &s, &us, &b) == 3) {
-                what |= s != GPS.seen || us != GPS.used || b != GPS.best;
+                GPS.have = what = found = 1;
+                hint.there = 0;
+                wrong = 0;
+                if (!saved_at || GPS.at - saved_at > 300000) {
+                    saved_at = GPS.at;
+                    fix_save();
+                }
+            } else if (sscanf(gb, "sat %d %d %d %d", &s, &us, &b, &up) >= 3) {
+                what |= s != GPS.seen || us != GPS.used || b != GPS.best || up != GPS.above;
+                GPS.above = up;
                 GPS.seen = s;
                 GPS.used = us;
                 GPS.best = b;
@@ -929,4 +1017,70 @@ int gps_take(void)
             gn = 0;
     }
     return what;
+}
+
+/* the helper's lines, and what it is told about the place: a pipe instead of it */
+int gps_selftest(const char *dir)
+{
+    gps_t keep = GPS;
+    map_t mk = MAP;
+    char dk[sizeof M.dir], b[300], f[700];
+    int p[2], bad = 0;
+    str_copy(dk, sizeof dk, M.dir);
+    str_copy(M.dir, sizeof M.dir, dir);
+    fix_name(f, sizeof f);
+    unlink(f);
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, p))
+        return 1;
+    gfd = p[0];
+    gn = 0;
+    GPS = (gps_t){ .on = 1 };
+#define TOLD(want) (n = recv(p[1], b, sizeof b - 1, 0), b[n > 0 ? n : 0] = 0, n > 0 ? !strcmp(b, want) : !*(want))
+    ssize_t n;
+    MAP = (map_t){ .lat = 20, .lon = 78, .z = 4 };
+    found = place_tried = 0;
+    place_tick();
+    bad += !TOLD(""); /* a whole country is no place */
+    MAP.z = 12;
+    place_tick();
+    place_tick();
+    bad += !TOLD("pos\t20.0000\t78.0000\t50000\n");
+    gps_hint(21, -79.5);
+    place_tick();
+    bad += !TOLD("pos\t21.0000\t-79.5000\t30000\n");
+    place_at -= 300000; /* nothing heard for so long: it was wrong */
+    place_tick();
+    bad += !TOLD("pos\t0.0000\t0.0000\t0\n");
+    const char *l = "sat\t3\t0\t11\t12\nsat\t2\t1\t9\nfix\t20.5\t78.25\t-1\t0\t-1\t8\t1700000000\n";
+    bad += write(p[1], l, strlen(l)) < 0 || !gps_take();
+    bad += GPS.seen != 2 || GPS.above != 0 || !GPS.have || GPS.lat != 20.5 || GPS.acc != 8;
+    place_at -= 300000;
+    place_tick();
+    bad += !TOLD(""); /* it knows better now */
+    found = place_tried = 0;
+    place_tick();
+    bad += !TOLD("pos\t20.5000\t78.2500\t10000\n"); /* the next time from there */
+    GPS.seen = 0;
+    place_at -= 300000;
+    place_tick();
+    bad += !TOLD("pos\t0.0000\t0.0000\t0\n");
+    place_at -= 300000;
+    place_tick();
+    bad += !TOLD("pos\t20.0000\t78.0000\t50000\n"); /* it was not there: what the map shows */
+    gps_hint(22, 79);
+    place_tick();
+    bad += !TOLD("pos\t22.0000\t79.0000\t30000\n"); /* said by the person, before what was found */
+#undef TOLD
+    printf("map: the receiver is told about the place: %s\n", bad ? "WRONG" : "ok");
+    close(p[0]);
+    close(p[1]);
+    unlink(f);
+    gfd = -1;
+    found = place_tried = hint.there = 0;
+    saved_at = 0;
+    wrong = 0;
+    GPS = keep;
+    MAP = mk;
+    str_copy(M.dir, sizeof M.dir, dk);
+    return bad;
 }

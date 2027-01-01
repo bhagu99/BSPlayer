@@ -645,6 +645,13 @@ static int direct_ok(void)
            X.boff == 0 && X.pitch % 4 == 0 && X.dimq >= 256 && !X.cur_vis && !X.cur_drawn;
 }
 
+static int behind; /* the surface does not hold what is on the screen */
+
+int gfx_surface_behind(void)
+{
+    return behind;
+}
+
 /* the pixels of a picture have 255 in the alpha byte */
 int gfx_show_picture(const uint32_t *px, int w, int h, int all)
 {
@@ -678,6 +685,94 @@ int gfx_show_picture(const uint32_t *px, int w, int h, int all)
         for (int y = 0; y < h; y++)
             memcpy(m + (size_t)y * ds, px + (size_t)y * w, (size_t)w * 4);
     DIRECT.on = 1, DIRECT.w = w, DIRECT.h = h, DIRECT.deg = deg;
+    behind = 1;
+    fb_flush_later();
+    return 0;
+}
+
+/* n pixels of a picture under a line of the surface, whose colours are multiplied by their alpha already */
+static void over_line(const uint32_t *p, const uint32_t *o, int n, uint32_t *d)
+{
+    int i = 0;
+#ifdef TURN_NEON
+    for (; i + 8 <= n; i += 8) {
+        uint8x8x4_t v = vld4_u8((const uint8_t *)(o + i)), b = vld4_u8((const uint8_t *)(p + i));
+        uint8x8_t k = vmvn_u8(v.val[3]);
+        for (int c = 0; c < 3; c++)
+            v.val[c] = vqadd_u8(v.val[c], vshrn_n_u16(vaddw_u8(vmull_u8(b.val[c], k), b.val[c]), 8));
+        v.val[3] = vdup_n_u8(255);
+        vst4_u8((uint8_t *)(d + i), v);
+    }
+#endif
+    for (; i < n; i++) {
+        uint32_t k = 256 - (o[i] >> 24), v = 0xFF000000u;
+        for (int c = 0; c < 24; c += 8) {
+            uint32_t a = ((o[i] >> c) & 255) + ((((p[i] >> c) & 255) * k) >> 8);
+            v |= MIN(a, 255u) << c;
+        }
+        d[i] = v;
+    }
+}
+
+int gfx_can_show_over(int w, int h)
+{
+    const surface_t *s = gfx_surface();
+    return s && direct_ok() && w > 0 && h > 0 && w <= s->w && h <= s->h;
+}
+
+int gfx_show_picture_over(const uint32_t *px, int w, int h, int changed)
+{
+    enum { B = 8 }; /* lines at a time: they stay in the processor's first cache until they are turned */
+    static struct {
+        int w, h;
+        uint8_t *any; /* is there something on this line of the surface? */
+        uint32_t *band;
+    } O;
+    const surface_t *s = gfx_surface();
+    int deg = TURN.deg;
+    if (!px || !gfx_can_show_over(w, h))
+        return -1;
+    int sw = s->w, sh = s->h, ds = X.pitch / 4, lx = (sw - w) / 2, ly = (sh - h) / 2;
+    if (O.w != sw || O.h != sh) {
+        free(O.any);
+        free(O.band);
+        O.any = xcalloc((size_t)sh, 1);
+        O.band = xcalloc((size_t)sw * B, 4);
+        O.w = sw, O.h = sh;
+        changed = 1;
+    }
+    if (changed)
+        for (int y = 0; y < sh; y++) {
+            const uint32_t *o = s->px + (size_t)y * s->stride;
+            uint32_t a = 0;
+            for (int x = 0; x < sw; x++)
+                a |= o[x];
+            O.any[y] = a != 0;
+        }
+    uint32_t *m = (uint32_t *)(void *)X.map;
+    for (int y0 = 0; y0 < sh; y0 += B) {
+        int n = MIN(B, sh - y0), whole = deg && w == sw && y0 >= ly && y0 + n <= ly + h; /* nothing but the picture */
+        for (int y = y0; y < y0 + n && whole; y++)
+            whole = !O.any[y];
+        for (int y = y0; y < y0 + n && !whole; y++) {
+            const uint32_t *o = s->px + (size_t)y * s->stride, *p = px + (ptrdiff_t)(y - ly) * w;
+            uint32_t *d = deg ? O.band + (size_t)(y - y0) * sw : m + (size_t)y * ds;
+            int l = y >= ly && y < ly + h ? lx : sw, r = l == sw && lx != sw ? sw : lx + w;
+            for (int x = 0; x < l; x++)
+                d[x] = o[x] | 0xFF000000u; /* over black */
+            if (l < sw && O.any[y])
+                over_line(p, o + l, w, d + l);
+            else if (l < sw)
+                memcpy(d + l, p, (size_t)w * 4);
+            for (int x = r; x < sw; x++)
+                d[x] = o[x] | 0xFF000000u;
+        }
+        if (deg)
+            turn_px(whole ? px + (ptrdiff_t)(y0 - ly) * w : O.band, sw, sw, n, deg,
+                    deg == 90 ? m + (sh - y0 - n) : deg == 270 ? m + y0 : m + (ptrdiff_t)(sh - y0 - n) * ds, ds);
+    }
+    DIRECT.on = 0; /* what is over it has to go again */
+    behind = 1;
     fb_flush_later();
     return 0;
 }
@@ -685,8 +780,10 @@ int gfx_show_picture(const uint32_t *px, int w, int h, int all)
 void gfx_present(int x, int y, int w, int h)
 {
     DIRECT.on = 0;
+    behind = 0;
     if (TURN.deg && !X.mtk && direct_ok()) { /* onto the screen at once; the alpha byte has to be right on the others */
         turn_px(TURN.s.px, TURN.s.stride, TURN.s.w, TURN.s.h, TURN.deg, (uint32_t *)(void *)X.map, X.pitch / 4);
+        behind = 1; /* X.s has not got it */
         fb_flush();
         return;
     }
@@ -743,6 +840,24 @@ int gfx_turn_test(void)
                     copy_rect(0, 0, X.s.w, X.s.h);
                 bad += memcmp(m[0], m[1], (size_t)pitch * X.s.h) != 0;
             }
+            /* with something over it: shading, a button, an edge; against the sum done pixel by pixel */
+            draw_clear(s, 0, 0, s->w, s->h);
+            draw_rect(s, 0, 0, s->w, s->h / 4, 0x80000000u);
+            draw_circle(s, s->w / 2.0f, s->h / 2.0f, 40, 0x90FF8040u);
+            draw_circle(s, 5, s->h - 9.0f, 30, 0xFFFFFFFFu);
+            memset(m[0], 0x55, (size_t)pitch * X.s.h);
+            memset(m[1], 0x55, (size_t)pitch * X.s.h);
+            X.map = (uint8_t *)m[0];
+            bad += gfx_show_picture_over(p, w, h, 1) < 0 || !gfx_surface_behind();
+            for (int y = 0; y < s->h; y++)
+                for (int x = 0; x < s->w; x++) {
+                    int ix = x - (s->w - w) / 2, iy = y - (s->h - h) / 2, in = ix >= 0 && iy >= 0 && ix < w && iy < h;
+                    uint32_t o = s->px[y * s->stride + x], b = in ? p[iy * w + ix] : 0, v = 0xFF000000u;
+                    for (int c = 0; c < 24; c += 8)
+                        v |= MIN(((o >> c) & 255) + ((((b >> c) & 255) * (256 - (o >> 24))) >> 8), 255u) << c;
+                    *turn_at(m[1], pitch / 4, s->w, s->h, deg, x, y) = v;
+                }
+            bad += memcmp(m[0], m[1], (size_t)pitch * X.s.h) != 0;
             free(p);
         }
     gfx_set_turn(0);

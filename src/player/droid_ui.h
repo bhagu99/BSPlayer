@@ -2344,9 +2344,7 @@ static void d_settings(surface_t *s)
         memset(&u, 0, sizeof u);
         uname(&u);
         sample_cpu();
-        long tot = read_meminfo("MemTotal:"), av = read_meminfo("MemAvailable:");
-        if (av < 0)
-            av = read_meminfo("MemFree:") + read_meminfo("Cached:");
+        long tot = read_meminfo("MemTotal:");
         double up = 0;
         char ub[64];
         if (read_small_file("/proc/uptime", ub, sizeof ub) > 0)
@@ -2356,7 +2354,7 @@ static void d_settings(surface_t *s)
         item(s, (it_t){ .title = "Device", .right = b[0] ? b : G.phone ? "GT-I9082" : "BSPlayer" }, 0, 0);
         snprintf(a, sizeof a, "%s %s", u.sysname, u.release);
         item(s, (it_t){ .title = "Kernel", .sub = a }, 0, 0);
-        snprintf(b, sizeof b, "%ld of %ld MB used", (tot - av) / 1024, tot / 1024);
+        snprintf(b, sizeof b, "%ld of %ld MB used", mem_used() / 1024, tot / 1024);
         item(s, (it_t){ .title = "Memory", .right = b }, 0, 0);
         snprintf(a, sizeof a, "%d%%", G.cpu_pct);
         item(s, (it_t){ .title = "Processor used by BSPlayer", .right = a }, 0, 0);

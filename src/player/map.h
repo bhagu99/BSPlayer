@@ -46,13 +46,16 @@ typedef struct {
     int64_t at;                 /* now_ms() of the newest position */
     int64_t since;              /* of the switching on */
     int seen, used, best;       /* satellites; the best signal, dB */
+    int above;                  /* so many should be there, heard or not; 0 = unknown */
     int fails;
 } gps_t;
 extern gps_t GPS;
 int gps_there(void);
 void gps_on(int on);
 int gps_tick(void); /* gets the satellites' ways for the receiver when they are old. 1 = call it again soon */
+void gps_hint(double lat, double lon); /* it is somewhere here, as the person says: helps the receiver to begin */
 int gps_fd(void);
 int gps_take(void); /* 1 = something new */
+int gps_selftest(const char *dir);
 
 #endif

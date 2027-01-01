@@ -3,7 +3,11 @@
  * Runs Android's driver library for it. The receiver is only on while somebody
  * is connected to the abstract socket "bspgps", which then gets lines:
  *   fix LAT LON ALT SPEED BEARING ACCURACY TIME   degrees, metres, m/s, seconds since 1970; -1 = unknown
- *   sat SEEN USED BEST                            BEST: the strongest signal, dB
+ *   sat SEEN USED BEST ABOVE                      BEST: the strongest signal, dB; ABOVE: how many should be there
+ * and sends:
+ *   lto SIZE, then so many bytes                  the satellites' ways for the next days
+ *   pos LAT LON METRES                            about where it is, so far off at most; 0 0 0 = that was wrong, forget it
+ * Without a place the receiver looks for every satellite at every speed and hears only strong ones.
  * Positions go nowhere else, and never into the log. */
 #define BSP_MAIN
 #include "android.h"
@@ -25,8 +29,10 @@ typedef struct {
     uint32_t eph, alm, used;
 } sv_t;
 
-static int fd = -1, nfix, most;
+static int fd = -1, nfix, most, above;
 static lock_t lk;
+static double at_lat, at_lon; /* about where it is, under lk */
+static float at_m; /* metres it may be off; 0 = not known */
 
 static void out(const char *b, int n)
 {
@@ -42,6 +48,9 @@ static void cb_loc(loc_t *l)
         return;
     if (!nfix++)
         say("gps: first position");
+    LOCK(lk); /* for a service that starts again on the way */
+    at_lat = l->lat, at_lon = l->lon, at_m = 10000;
+    UNLOCK(lk);
     int n = snprintf(b, sizeof b, "fix\t%.7f\t%.7f\t%.1f\t%.2f\t%.1f\t%.1f\t%ld\n", l->lat, l->lon, l->fl & 2 ? l->alt : -1,
                      l->fl & 4 ? (double)l->speed : -1, l->fl & 8 ? (double)l->bearing : -1, l->fl & 16 ? (double)l->acc : -1,
                      (long)(l->t / 1000));
@@ -61,11 +70,11 @@ static void cb_sv(sv_t *s)
         most = seen;
         say("gps: %d satellites, best signal %d dB", seen, (int)best);
     }
-    out(b, snprintf(b, sizeof b, "sat\t%d\t%d\t%d\n", seen, used, (int)best));
+    out(b, snprintf(b, sizeof b, "sat\t%d\t%d\t%d\t%d\n", seen, used, (int)best, above));
 }
 static void cb_status(uint16_t *s) { say("gps: state %d", s[2]); }
-static int nmea, above, clock_ok;
-static int64_t told_at; /* satellites that should be above, heard or not */
+static int nmea, clock_ok;
+static int64_t told_at;
 static void cb_nmea(int64_t t, const char *s, int n)
 {
     (void)t;
@@ -99,16 +108,25 @@ typedef struct { size_t size; int (*init)(void *), (*inject)(char *, int); } xtr
 static const xtra_t *xtra;
 static char aid[300000];
 static int aidn;
-static volatile int want_time, want_aid; /* asked for in the driver's own thread: given from main() */
+static volatile int want_time, want_aid, want_place; /* asked for in the driver's own thread: given from main() */
 static void cb_want(void) { want_aid = 1; }
-static void cb_time(void) { want_time = 1; }
+static void cb_time(void) { want_place = want_time = 1; }
 static void cb_cap(uint32_t c) /* also when its service has started again and knows nothing */
 {
     say("gps: can do %x", c);
-    want_time = want_aid = 1;
+    want_place = want_time = want_aid = 1;
 }
 static void give(const gps_t *g)
 {
+    if (want_place) {
+        want_place = 0;
+        LOCK(lk);
+        double la = at_lat, lo = at_lon;
+        float m = at_m;
+        UNLOCK(lk);
+        if (m > 0)
+            say("gps: place given, within %d km: %d", (int)(m / 1000), g->location(la, lo, m));
+    }
     if (want_time) {
         int32_t t[2] = { 0, 0 }, b[2] = { 0, 0 };
         want_time = 0;
@@ -180,19 +198,20 @@ int main(int c, char **v)
         }
         LOCK(lk);
         fd = n;
+        at_m = 0;
         UNLOCK(lk);
         nfix = most = nmea = above = 0;
         told_at = ms();
         int r1 = g->mode(0, 0, 1000, 0, 0), r2 = g->start();
         say("gps: on %d %d", r1, r2);
-        char x[32];
+        char x[80];
         int k = 0; /* "lto SIZE" and so many bytes */
         /* Without the time the satellites' data is worth nothing. What is given before the driver has reached its
          * service gets lost, so it is given after the start, and once more a little later. */
         int64_t again = ms() + 300, started = ms();
         for (;;) {
             if (again && ms() >= again) {
-                want_time = want_aid = 1;
+                want_place = want_time = want_aid = 1;
                 again = ms() - started < 2000 ? started + 3000 : 0;
             }
             give(g);
@@ -209,9 +228,27 @@ int main(int c, char **v)
             x[k] = 0;
             k = 0;
             int size = 0, at = 0;
-            aidn = 0;
+            if (!memcmp(x, "pos\t", 4)) {
+                char *e = x + 4;
+                double la = strtod(e, &e), lo = strtod(e, &e);
+                float m = (float)strtod(e, &e);
+                LOCK(lk);
+                at_lat = la, at_lon = lo, at_m = m;
+                UNLOCK(lk);
+                if (m <= 0) {
+                    g->stop();
+                    g->del(0x0004); /* the position alone */
+                    above = 0;
+                    say("gps: looks without a place: %d", g->start());
+                    again = ms() + 300;
+                } else {
+                    want_place = !again;
+                }
+                continue;
+            }
             if (memcmp(x, "lto\t", 4))
                 continue;
+            aidn = 0;
             for (char *q = x + 4; *q >= '0' && *q <= '9' && size < (int)sizeof aid; q++)
                 size = size * 10 + *q - '0';
             if (size < 1 || size > (int)sizeof aid)

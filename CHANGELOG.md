@@ -26,12 +26,12 @@ were tried with a test server only.**
 - Wi-Fi with the networks saved in Android, and mobile data of either SIM (off until it is
   switched on; the access point can be changed).
 - **Videos use the phone's decoder chip** and go straight to the screen, turned or not.
-  In the first three seconds of a 1080p video, while the controls are shown over it, about one picture in
-  three is missing; after that, and in smaller videos, none.
+  No picture was missing in the first 20 s of a 1080p video, nor in a whole 480p video.
 - **Camera** (back and front, flash, self-timer, volume key as shutter) and **Photos**.
 - **Map** with your position, moved with one finger and made larger with two. Map pictures come from
-  OpenStreetMap over the internet and are kept on the phone (up to 150 MB). The position itself was
-  not found yet: untested outdoors.
+  OpenStreetMap over the internet and are kept on the phone (up to 150 MB). The receiver is told
+  about where the phone is (the position found last, kept on the phone; else the place the way begins at or the map shows)
+  and then hears satellites even in a room, where it heard none before. A position was not found yet: untested outdoors.
 - **Search and navigation on the map:** places and streets by name, a place chosen with a finger that
   rests on the map, the way by car, bicycle or on foot with its steps, and guidance with the next turn,
   the time of arrival and a new way when you leave it. No voice: a banner and the vibrator. It needs
@@ -64,7 +64,10 @@ were tried with a test server only.**
   A turned picture is drawn by the processor, without the video layer.
 - Videos on a plain framebuffer (the phone): a picture with nothing over it goes to the screen
   in one step, turned or not, which took 4 ms instead of 17 to 20 ms on the phone, and the
-  decoder gives way to the thread that shows the pictures.
+  decoder gives way to the thread that shows the pictures. The controls over a video are drawn only when they
+  change, not with every picture (60 to 90 ms each), and their shading has no stripes any more.
+- The memory figure in the system statistics was wrong on kernels before 3.14, as on the phone: all memory
+  looked used. It now agrees with *Storage and memory*.
 - **All boards:** the Android layout can be chosen in *Settings > Layout*.
 - Android layout: a button pressed for longer than half a second works like a short tap; it did nothing before.
 - **All boards:** the screen no longer stands still for two seconds when the Wi-Fi service ends, as it does
