@@ -2,7 +2,7 @@
  * what the buttons do, and the phone's events. A part of main.c, which
  * includes it once. The screens themselves are in droid_ui.h. */
 
-enum { DM_NONE, DM_PRESS, DM_SCROLL, DM_STRIP, DM_SLIDER, DM_SHADE, DM_SWIPED, DM_KEY };
+enum { DM_NONE, DM_PRESS, DM_SCROLL, DM_STRIP, DM_SLIDER, DM_SHADE, DM_SWIPED, DM_KEY, DM_PAN };
 
 static int backs[8], nbacks; /* the views to go back to */
 
@@ -97,6 +97,9 @@ static void droid_show(int v, int anim)
     droid_anim_set(anim);
 }
 
+static void droid_push(int v);
+#include "droid_apps_logic.h"
+
 /* from the launcher, the shade or a notification: the app from its first page */
 static void droid_launch(int v)
 {
@@ -118,6 +121,7 @@ static void droid_launch(int v)
         G.dr.thread[0] = 0;
         G.dr.newmsg = 0;
         break;
+    case V_PHOTOS: photo_close(); break;
     }
     droid_show(v, DA_OPEN);
 }
@@ -206,6 +210,9 @@ static void droid_back(void)
         else
             d->mu_page = MU_HOME;
         droid_anim_set(DA_CLOSE);
+    } else if (G.view == V_PHOTOS && d->ph_path[0]) {
+        photo_close();
+        droid_anim_set(DA_CLOSE);
     } else if (G.view == V_FOLDERS && G.cwd) {
         folder_up();
         droid_top();
@@ -271,7 +278,11 @@ static void droid_airplane(void)
     if (!PHN.there)
         toast("The phone service is not ready");
     else
-        phone_radio(PHN.sim[0].radio == 0);
+    {
+        G.set.airplane = PHN.sim[0].radio != 0;
+        phone_radio(!G.set.airplane);
+        mark_settings();
+    }
 }
 
 static void droid_opt(int o)
@@ -294,6 +305,19 @@ static void droid_opt(int o)
     case OPT_MUTE: toggle_mute(); return;
     case OPT_LOCK: droid_screen_off(); return;
     case OPT_WIFI: wifi_switch(G.wifi_off); return;
+    case OPT_DATA: case OPT_ROAM:
+        if (o == OPT_DATA)
+            G.set.data_on = !G.set.data_on;
+        else
+            G.set.data_roam = !G.set.data_roam;
+        phone_data(G.set.data_on, G.set.data_roam, G.set.apn);
+        G.dirty |= DIRTY_FULL;
+        break;
+    case OPT_APN:
+        str_copy(G.dr.text[FD_APN], sizeof G.dr.text[0], G.set.apn);
+        open_dialog(DLG_APN, NULL);
+        droid_type(FD_APN);
+        return;
     case OPT_ANDROID: open_dialog(DLG_ANDROID, NULL); return;
     case OPT_UPDATE:
         if (G.sysup_state == SU_READY)
@@ -311,7 +335,7 @@ static void droid_tile(int t)
     case QT_NET: droid_launch(V_NETWORK); break;
     case QT_BT:
         if (G.bt_ok && BT.available)
-            bt_set_powered(!BT.powered);
+            bt_switch();
         else
             droid_launch(V_BT);
         break;
@@ -629,6 +653,22 @@ static void droid_action(hit_t h)
         d->mu_lyrics = !d->mu_lyrics;
         droid_top();
         return;
+    case A_D_CAM: camera_button(a, G.mouse_x, G.mouse_y); return;
+    case A_D_PHOTO:
+        photo_open(a);
+        d->ph_bars = 1;
+        droid_anim_set(DA_OPEN);
+        return;
+    case A_D_PHOTOV: photo_tap(G.mouse_x, G.mouse_y); return;
+    case A_D_PHBTN: open_dialog(DLG_PHOTO_DELETE, NULL); return;
+    case A_D_MAP:
+        if (second_tap(G.mouse_x, G.mouse_y)) {
+            surface_t *s = gfx_surface();
+            if (s)
+                map_zoom(1, G.mouse_x - s->w / 2, G.mouse_y - s->h / 2, ui_map_square());
+        }
+        return;
+    case A_D_MAPBTN: map_button(a); return;
     case A_D_CALLBTN:
         switch (a) {
         case 0:
@@ -636,7 +676,19 @@ static void droid_action(hit_t h)
             d->dial[0] = 0;
             break;
         case 1: phone_mute(!PHN.mute); break;
-        case 2: phone_route(PHN.route == PH_SPEAKER ? (PHN.headset ? PH_HEADSET : PH_EARPIECE) : PH_SPEAKER); break;
+        case 2: { /* with a Bluetooth headset: headset, speaker, phone, round and round */
+            int ear = PHN.headset ? PH_HEADSET : PH_EARPIECE;
+            if (!BT.headset) {
+                phone_route(PHN.route == PH_SPEAKER ? ear : PH_SPEAKER);
+            } else if (PHN.route == PH_BLUETOOTH) {
+                phone_route(PH_SPEAKER);
+                bt_call_sound(0);
+            } else if (PHN.route == PH_SPEAKER)
+                phone_route(ear);
+            else
+                bt_call_sound(1); /* the route follows when the headset has it */
+            break;
+        }
         case 3: phone_hold(); break;
         case 4: phone_merge(); break;
         }
@@ -838,6 +890,10 @@ static void droid_move(void)
         G.dirty |= DIRTY_FULL;
         return;
     }
+    if (d->mode == DM_PAN) {
+        apps_drag();
+        return;
+    }
     if (d->mode == DM_SCROLL) {
         droid_scroll_to(d->s0 + (d->supside ? dy : -dy));
         return;
@@ -865,6 +921,8 @@ static void droid_move(void)
         droid_back();
         return;
     }
+    if (d->y0 > droid_dp(28) && d->y0 < h - droid_dp(24) && apps_drag_begin())
+        return;
     if (!vert) { /* rows that go off the side */
         for (int k = 0; k < 2 && !d->shade && !d->lock && !d->recents && !d->drawer; k++)
             if (d->y0 >= d->strip[k].y0 && d->y0 < d->strip[k].y1 && d->strip[k].max > 0) {
@@ -958,6 +1016,7 @@ static void droid_end(void)
             d->fling_t = now;
         }
         break;
+    case DM_PAN: apps_drag_end(now - d->t0); break;
     case DM_SHADE: {
         int from = d->shade ? h + MIN(dy, 0) : G.mouse_y;
         int open = d->vy > 0.25f ? 1 : d->vy < -0.25f ? 0 : d->shade ? from > h * 2 / 3 : from > h / 3;
@@ -1099,7 +1158,7 @@ static void droid_enter(void)
 {
     switch (G.dr.field) {
     case FD_DRAFT: droid_action((hit_t){ .action = A_D_SEND }); break;
-    case FD_NAME: case FD_PIN:
+    case FD_NAME: case FD_PIN: case FD_APN:
         dialog_confirm();
         if (!G.dialog)
             droid_unfocus();
@@ -1173,6 +1232,29 @@ static struct {
     int64_t batt_at;
 } DP = { .pfd = -1 };
 
+/* Bluetooth's switch; a phone remembers it */
+static void bt_switch(void)
+{
+    int on = !BT.powered;
+    bt_set_powered(on);
+    if (G.phone && G.set.bt_on != on) {
+        G.set.bt_on = on;
+        mark_settings();
+    }
+}
+
+/* once a second: what plays for the headphones' display, calls for a headset */
+static void bt_tell(void)
+{
+    if (!G.phone || !BT.powered)
+        return;
+    audio_get_status(&G.as);
+    const char *t = G.as.title[0] ? G.as.title : path_basename(G.as.path);
+    bt_now(&(bt_now_t){ .state = G.as.state == AS_PLAYING || G.as.state == AS_LOADING ? 1 : G.as.state == AS_PAUSED ? 2 : 0,
+                        .pos = G.as.pos, .dur = G.as.dur, .title = t, .artist = G.as.artist, .album = G.as.album });
+    bt_call_state(G.dr.batt);
+}
+
 static void droid_read_battery(void)
 {
     static const char *const dir[] = { "/sys/class/power_supply/battery", "/sys/class/power_supply/axp20-battery" };
@@ -1194,7 +1276,8 @@ static void droid_speaker(void)
 {
     char t[16] = "";
     int plugged = read_small_file("/sys/class/switch/h2w/state", t, sizeof t) > 0 && atoi(t) != 0;
-    audio_set_speaker_boost(G.phone && !plugged && !strcmp(G.set.output, "analog") ? 1.585f : 1.0f);
+    int out = !strcmp(G.set.output, "analog") || (str_starts_with(G.set.output, "bt:") && !find_output(G.set.output));
+    audio_set_speaker_boost(G.phone && !plugged && out ? 1.585f : 1.0f);
 }
 
 /* near the ear the screen goes off: the sensor is switched on only for a call */
@@ -1294,9 +1377,13 @@ static void droid_phone_events(void)
     unsigned ev = phone_take_events();
     if (!ev)
         return;
+    if (ev & (PHEV_CALLS | PHEV_SMS | PHEV_NOTE))
+        standby_stay(12000); /* the tone, and a look at it */
     G.dirty |= DIRTY_FULL;
-    if (ev & PHEV_CALLS)
+    if (ev & PHEV_CALLS) {
+        bt_call_state(G.dr.batt); /* the headset rings at once */
         droid_calls_changed();
+    }
     if (ev & PHEV_SMS) {
         int n;
         const ph_msg_t *m = phone_msgs(&n);
@@ -1331,6 +1418,27 @@ static void droid_phone_events(void)
 }
 
 /* every time the main loop goes round; returns how long it may wait */
+/* every 5 s; the battery's own protection would switch the phone off in the middle of everything */
+static void droid_battery_low(void)
+{
+    static int told = 100, empty;
+    int b = G.dr.batt, at = b <= 5 ? 5 : b <= 15 ? 15 : 100;
+    if (b < 0 || G.dr.charging) {
+        told = 100;
+        empty = 0;
+        return;
+    }
+    if (at < told && !PH.dark) {
+        toast("Battery at %d %% \xE2\x80\x94 connect the charger", b);
+        told = at;
+    }
+    empty = b <= 1 ? empty + 1 : 0;
+    if (empty == 12 && !phone_front()) {
+        LOG("main: battery empty, switching off");
+        power_action(0);
+    }
+}
+
 static int droid_periodic(int timeout)
 {
     static int last_min = -1;
@@ -1344,6 +1452,8 @@ static int droid_periodic(int timeout)
         int b = G.dr.batt, c = G.dr.charging;
         DP.batt_at = now + 5000;
         droid_read_battery();
+        if (G.phone && G.appliance)
+            droid_battery_low();
         if (droid_on() && (b != G.dr.batt || c != G.dr.charging))
             G.dirty |= DIRTY_FULL;
     }
@@ -1355,6 +1465,7 @@ static int droid_periodic(int timeout)
     }
     if (!G.phone)
         return droid_tick(timeout);
+    timeout = apps_tick(timeout);
     phone_tick();
     droid_phone_events();
     const ph_call_t *c = phone_front();
@@ -1373,6 +1484,19 @@ static int droid_periodic(int timeout)
             droid_screen_off();
         else
             timeout = MIN(timeout, (int)MIN(left + 1, 60000));
+    }
+    /* Menu and Back are lit while the screen is, but not beside a video or a game */
+    static int lit = -1;
+    int keys = !PH.dark && !((G.vp.active && now >= G.vp.controls_until) || G.game_full || G.dc_full);
+    if (keys != lit)
+        gfx_keylight(lit = keys);
+    if (!PH.dark || DP.near_ || c)
+        standby_tick(0, 1);
+    else {
+        int busy = G.as.state == AS_PLAYING || G.as.state == AS_LOADING || G.sysup_state == SU_RUNNING || CAM.shooting || lib_busy();
+        for (int i = 0; i < BT.ndev && !busy; i++)
+            busy = BT.dev[i].connected;
+        timeout = MIN(timeout, standby_tick(1, busy));
     }
     return droid_tick(timeout);
 }
@@ -1409,6 +1533,7 @@ static int droid_confirm(int d)
         G.dr.sheet = 0;
         return 1;
     }
+    case DLG_PHOTO_DELETE: photo_delete(); return 1;
     case DLG_PIN:
         if (strlen(G.dr.text[FD_PIN]) < 4) {
             G.dialog = d;
@@ -1418,6 +1543,13 @@ static int droid_confirm(int d)
         phone_pin(G.dr.text[FD_PIN]);
         memset(G.dr.text[FD_PIN], 0, sizeof G.dr.text[FD_PIN]);
         return 1;
+    case DLG_APN: {
+        char *t = G.dr.text[FD_APN];
+        str_copy(G.set.apn, sizeof G.set.apn, t + strspn(t, " "));
+        phone_data(G.set.data_on, G.set.data_roam, G.set.apn);
+        mark_settings();
+        return 1;
+    }
     case DLG_USSD: return 1;
     case DLG_ANDROID: power_action(2); return 1;
     }
@@ -1604,6 +1736,55 @@ static int droid_selftest(void)
         dt_tap(A_OSK, 1 * 32 + 1, 0);
         CK("contact saved", dt_tap(A_DLG_YES, 0, 0) && (phone_contacts(&n), n == n0 + 1) && !strcmp(phone_name("5551234"), "W") && !G.dialog &&
                                 !osk_visible());
+        const photo_t *pv;
+        int pn = photos_list(&pv);
+        if (pn > 3) {
+            char del[600];
+            droid_launch(V_PHOTOS);
+            droid_top();
+            ui_render(1);
+            CK("a photo opens", dt_tap(A_D_PHOTO, 1, 0) && G.dr.ph_path[0] && G.dr.ph_idx == 1);
+            for (int i = 0; i < 400 && !G.dr.ph_w; i++)
+                ui_render(1), usleep(10000);
+            dt_swipe(w * 3 / 4, h / 2, w / 4, h / 2, 100);
+            CK("swipe = the next one", G.dr.ph_idx == 2 && !G.dr.ph_dx);
+            dt_swipe(w / 4, h / 2, w * 3 / 4, h / 2, 100);
+            CK("and back", G.dr.ph_idx == 1);
+            for (int i = 0; i < 400 && !G.dr.ph_w; i++)
+                ui_render(1), usleep(10000);
+            dt_tap(A_D_PHOTOV, 0, 0);
+            dt_tap(A_D_PHOTOV, 0, 0);
+            CK("two taps make it larger", G.dr.ph_zoom > 1);
+            dt_swipe(w / 2, h / 2, w / 2 + 60, h / 2, 100);
+            CK("the finger moves it", G.dr.ph_x > 20 && G.dr.ph_idx == 1);
+            G.dr.tap_at = 0;
+            dt_tap(A_D_PHOTOV, 0, 0);
+            dt_tap(A_D_PHOTOV, 0, 0);
+            G.dr.ph_bars = 1;
+            ui_render(1);
+            str_copy(del, sizeof del, G.dr.ph_path);
+            CK("a photo is deleted", dt_tap(A_D_PHBTN, 0, 0) && G.dialog == DLG_PHOTO_DELETE && dt_tap(A_DLG_YES, 0, 0) && access(del, F_OK) < 0 &&
+                                     photos_list(&pv) == pn - 1 && G.dr.ph_path[0] && strcmp(del, G.dr.ph_path));
+            droid_back();
+            CK("back to all photos", G.view == V_PHOTOS && !G.dr.ph_path[0]);
+        }
+        droid_launch(V_MAP);
+        MAP.z = 10;
+        ui_render(1);
+        double lo = MAP.lon;
+        dt_swipe(w / 2, h / 3, w / 2 - 100, h / 3, 100);
+        CK("the map moves", MAP.lon > lo && G.view == V_MAP);
+        CK("the map's buttons", dt_tap(A_D_MAPBTN, 1, 0) && MAP.z == 11 && dt_tap(A_D_MAPBTN, 2, 0) && MAP.z == 10);
+        cam_demo(1);
+        droid_launch(V_CAMERA);
+        ui_render(1);
+        CAM.flash = 0;
+        CK("the camera's buttons", dt_tap(A_D_CAM, 2, 0) && CAM.flash == 1 && dt_tap(A_D_CAM, 3, 0) && G.dr.cam_timer == 1 && dt_tap(A_D_CAM, 0, 0) && G.dr.cam_at);
+        CK("a second tap stops its clock", dt_tap(A_D_CAM, 0, 0) && !G.dr.cam_at);
+        CAM.flash = G.dr.cam_timer = 0;
+        cam_demo(0);
+        cam_close();
+        droid_home();
         PHN.ncalls = 1;
         PHN.call[0] = (ph_call_t){ 0, 1, PH_INCOMING, 1, "5551234", 0 };
         int was = G.as.state == AS_PLAYING;
@@ -1732,6 +1913,56 @@ static int droid_shots(const char *prefix)
     G.dr.vol_until = 0;
     G.view = V_HOME;
     if (G.phone) {
+        MAP.offline = 1;
+        cam_demo(1);
+        G.view = V_CAMERA;
+        SHOT("camera");
+        cam_demo(0);
+        cam_close();
+        CAM.state = CAM_FAILED;
+        str_copy(CAM.err, sizeof CAM.err, "the camera program does not answer");
+        SHOT("camera-error");
+        cam_close();
+        const photo_t *pv;
+        int pn = 0, wait = 0;
+        photos_refresh();
+        for (; wait < 300 && !(pn = (photos_take(), photos_list(&pv))); wait++)
+            usleep(10000);
+        G.view = V_PHOTOS;
+        for (wait = 0; wait < 150; wait++) { /* until the pictures are loaded */
+            ui_render(1);
+            usleep(10000);
+            if (photos_take())
+                wait = MAX(wait - 20, 0);
+        }
+        SHOT("photos");
+        photo_open(MIN(9, pn - 1));
+        G.dr.ph_bars = 1;
+        for (wait = 0; wait < 400 && !G.dr.ph_w; wait++)
+            ui_render(1), usleep(10000);
+        SHOT("photo");
+        photo_close();
+        G.view = V_MAP;
+        MAP.lat = 20.0005;
+        MAP.lon = 78.0005;
+        MAP.z = 16;
+        ui_render(1); /* says how large a square is */
+        uint32_t *sq = xmalloc(256 * 256 * 4);
+        for (int i = 0; i < 256 * 256; i++) { /* made-up streets and a park */
+            int x = i % 256, y = i / 256;
+            sq[i] = (x > 60 && x < 74) || (y > 150 && y < 164) ? 0xFFFFFFFFu : (x > 170 && x < 176) || (y > 40 && y < 46) ? 0xFFF7F3E8u : x > 80 && x < 165 && y > 50 && y < 146 ? 0xFFC8E6B8u : 0xFFEDEAE2u;
+        }
+        for (int y = -3; y <= 3; y++)
+            for (int x = -3; x <= 3; x++)
+                map_put_tile(16, 46967 + x, 29050 + y, sq);
+        free(sq);
+        GPS = (gps_t){ .have = 1, .lat = 20.0007, .lon = 78.0003, .alt = 312, .speed = 4, .bearing = 40, .acc = 24, .at = now_ms() };
+        G.dr.map_follow = 1;
+        SHOT("map");
+        GPS = (gps_t){ .seen = 5, .best = 31 };
+        G.dr.map_follow = 0;
+        SHOT("map-looking");
+        G.view = V_HOME;
         PHN.ncalls = 1;
         PHN.call[0] = (ph_call_t){ 0, 1, PH_INCOMING, 1, "9876500001", 0 };
         SHOT("call-incoming");

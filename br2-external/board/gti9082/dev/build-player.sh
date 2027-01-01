@@ -28,6 +28,9 @@ cp "$W"/src/dejavu-fonts-ttf-*/ttf/DejaVuSans{,-Bold}.ttf "$R/usr/share/fonts/de
 cp -r "$P"/alsa/usr/share/alsa/. "$R/usr/share/alsa/"
 arm-cc -O2 -static -s -o "$R/sbin/bsp-tool" "$B/src/bsp-tool.c"
 arm-cc -D_GNU_SOURCE -O2 -static -s -o "$R/sbin/bsp-phone" "$B/src/bsp-phone.c"
+# Android's own drivers need Android's C library: these programs run outside of BSPlayer's folder
+tr -d '\r' < "$B/dev/bionic.sh" > "$W/bionic.sh"
+for p in bsp-bt bsp-codec bsp-gps bsp-cam; do B="$B" bash "$W/bionic.sh" "$B/src/$p.c" "$R/sbin/$p"; done
 cp "$REPO"/assets/android/*.ttf "$REPO/assets/android/OFL-text.txt" "$REPO/assets/android/LICENSE-icons.txt" "$R/usr/share/fonts/android/"
 arm-cc -O2 -static -s -I"$P/include" -L"$P/lib" -o "$R/sbin/mkboot" "$B/src/mkboot.c" -lz
 cp "$P/curl" "$R/usr/bin/curl"

@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 enum { PH_ACTIVE, PH_HOLDING, PH_DIALING, PH_ALERTING, PH_INCOMING, PH_WAITING };
-enum { PH_EARPIECE = 0, PH_HEADSET = 1, PH_SPEAKER = 4 };
+enum { PH_EARPIECE = 0, PH_HEADSET = 1, PH_BLUETOOTH = 3, PH_SPEAKER = 4 };
 enum { PHSIM_NONE, PHSIM_READY, PHSIM_PIN, PHSIM_PUK, PHSIM_STARTING };
 
 typedef struct {
@@ -34,6 +34,9 @@ typedef struct {
     ph_call_t call[8];
     int ncalls;
     int mute, route, headset;
+    int data;          /* mobile data: 0 off, 1 waits, 2 connecting, 3 connected */
+    char data_kind[8]; /* "3G", "H+", ... */
+    char data_apn[64], data_why[96];
     int use;       /* the SIM for new calls and messages */
     unsigned gen;  /* changes when anything shown changed */
 } ph_state_t;
@@ -83,6 +86,10 @@ void phone_mute(int on);
 void phone_route(int r);
 void phone_call_volume(int v); /* 0..5 */
 void phone_radio(int on);
+void phone_screen_state(int on); /* off: the modem reports only what matters */
+/* mobile data, for the SIM in use; apn = "NAME USER PASSWORD", "" = from Android's list. Said again to a
+ * phone service that is started later, like the radio's switch. */
+void phone_data(int on, int roaming, const char *apn);
 void phone_pin(const char *pin);
 const ph_call_t *phone_front(void);   /* the call to show, NULL = none */
 const ph_call_t *phone_ringing(void); /* somebody calls */

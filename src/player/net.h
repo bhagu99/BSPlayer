@@ -16,6 +16,7 @@ typedef struct {
     char name[16];
     char driver[24]; /* kernel driver of the adapter, "" = unknown */
     int wifi;
+    int mobile;    /* the phone's modem */
     int carrier;   /* cable plugged in / Wi-Fi associated */
     char ip[16];   /* "" = no address */
 } net_if_t;
@@ -41,6 +42,7 @@ typedef struct {
     int naps;
     int scanning;
     int online;           /* some interface has an address and a default route */
+    int mobile;           /* online over the mobile network only: it may cost money */
     char online_ip[16];
     char connecting[64];  /* network asked for, until it is joined or fails */
     long long connect_since;

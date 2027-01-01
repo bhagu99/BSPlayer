@@ -26,7 +26,8 @@ developer_mode hd high_quality subtitles aspect_ratio fast_forward replay closed
 space_bar language sim_card sms mark_chat_unread done_all error warning stay_current_portrait screen_rotation gamepad videogame_asset
 location_on photo_camera image map mobile_off dock_to_bottom tv queue clear_all sort filter_list pin password visibility visibility_off
 link_off delete_forever save system_update auto_awesome nightlight battery_alert battery_charging_full thermostat speed accessibility
-videocam album artist select_all check_circle radio_button_checked radio_button_unchecked contact_phone dialer_sip forum circle""".split()
+videocam album artist select_all check_circle radio_button_checked radio_button_unchecked contact_phone dialer_sip forum circle
+cameraswitch flash_on flash_off flash_auto timer timer_3 timer_10 photo_library my_location satellite_alt navigation""".split()
 
 def main(text, sym, codes):
     cp = dict(l.split() for l in open(codes) if l.strip())

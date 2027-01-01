@@ -42,6 +42,9 @@ int media_stream_rotation(struct AVStream *st);
 int media_decode_image(const uint8_t *data, size_t size, int maxdim, uint32_t **px, int *w,
                        int *h);
 int media_load_image_file(const char *path, int maxdim, uint32_t **px, int *w, int *h);
+/* A photo the right way up, its shorter side at least ATLEAST pixels where it has them, none longer
+ * than MAXDIM. thumb: the small picture inside the file will do when it is large enough. */
+int media_load_photo(const char *path, int atleast, int maxdim, int thumb, uint32_t **px, int *w, int *h);
 
 /* Embedded picture first, then cover.jpg / folder.jpg / ... next to the file. */
 int media_load_art(struct AVFormatContext *fmt, const char *path, int maxdim, uint32_t **px,

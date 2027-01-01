@@ -7,6 +7,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 W="${W:-$HOME/gt9082}"
 ZIG="$W/zig/ziglang/zig"
 P="$W/out"
+FRAGMENT="${FRAGMENT:-$HERE/../../../configs/tinymusicos.fragment}" # the formats that the other boards read
 J="${J:-$(nproc)}"
 mkdir -p "$W/bin" "$P"
 T="-target arm-linux-musleabihf -mcpu=cortex_a9+neon"
@@ -69,8 +70,10 @@ for t in ${*:-zlib freetype alsa busybox ffmpeg mbedtls curl openssl quickjs pyt
 		./configure --prefix="$P" --enable-cross-compile --target-os=linux --arch=arm --cpu=cortex-a9 --cc=arm-cc --ar=arm-ar \
 			--ranlib=arm-ranlib --nm=nm --host-cc=gcc --disable-stripping --enable-static --disable-shared --disable-everything \
 			--disable-programs --disable-doc --disable-debug --disable-avdevice --disable-avfilter --disable-postproc --disable-autodetect \
+			--enable-zlib --extra-cflags="-I$P/include" --extra-ldflags="-L$P/lib" \
 			--enable-swresample --enable-swscale --enable-neon --disable-thumb --enable-encoder=mjpeg --enable-protocol=file,http,tcp \
 			"${o[@]}"
+		grep -q 'CONFIG_PNG_DECODER 1\|CONFIG_PNG_DECODER=yes' config_components.h ffbuild/config.mak # needs zlib: pictures and the map
 		make -j"$J"; make install ;;
 	mbedtls) # HTTPS for updates over the air
 		cd "$W"/src/mbedtls-*

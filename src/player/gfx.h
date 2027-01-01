@@ -29,6 +29,11 @@ void gfx_turn_point(int *x, int *y);
 
 /* Copies a region of the shadow buffer to the screen. */
 void gfx_present(int x, int y, int w, int h);
+int gfx_turn_test(void); /* pixels that turning puts in the wrong place: 0 */
+/* a video's picture (no space between its lines) in the middle of the screen, black around it, without the
+ * surface: -1 = not possible on this screen, draw it there. The surface does not hold what is shown then. all: the black too,
+ * which is otherwise only drawn when it is not there yet. */
+int gfx_show_picture(const uint32_t *px, int w, int h, int all);
 void gfx_set_cursor(int x, int y, int visible);
 int gfx_save_ppm(const char *path);
 /* hands the display to another program (Flycast): the DRM master is dropped
@@ -42,6 +47,7 @@ int gfx_card(void); /* DRM card index of the display (0 = /dev/dri/card0; 0 with
 int gfx_set_brightness(int pct);
 /* a phone's screen: 0 = its backlight off, 1 = back to the brightness set */
 void gfx_backlight(int on);
+void gfx_keylight(int on); /* the light behind a phone's touch buttons */
 int gfx_brightness(void);
 int gfx_dim_check(void); /* render test */
 

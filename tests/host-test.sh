@@ -133,7 +133,12 @@ ${CC:-cc} -D_GNU_SOURCE -Wall -Wextra -O1 -g -fsanitize=address,undefined -o "$O
 	"$ROOT/br2-external/board/gti9082/src/bsp-phone.c"
 "$OUT/phone/bsp-phone" --selftest
 python3 "$ROOT/tests/bsp-phone-test.py" "$OUT/phone/bsp-phone" | tee "$OUT/phone/service.txt"
+${CC:-cc} -D_GNU_SOURCE -std=gnu11 -Wall -Wextra -O1 -g -fsanitize=address,undefined -o "$OUT/phone/bt-phone-test" \
+	"$ROOT/tests/bt-phone-test.c" "$ROOT/src/player/util.c" -lm -lpthread
+"$OUT/phone/bt-phone-test" | tee "$OUT/phone/bluetooth.txt"
 "$PLAYER" --phone-test "$OUT/phone/stores"
+python3 "$ROOT/tests/make-photos.py" "$MUSIC/DCIM/Camera"
+"$PLAYER" --photo-test "$MUSIC/DCIM/Camera" | tee "$OUT/phone/photos.txt"
 TINYMUSIC_BOARD=gti9082 TM_ANDROID_SHOTS=1 "$PLAYER" --data "$OUT/phone/data" --media "$MUSIC" \
 	--render-test "$OUT/screens/phone/p" --size 480x800 2> "$OUT/phone/layout.log" | tee "$OUT/phone/layout.txt" | grep "android layout"
 
@@ -197,6 +202,15 @@ mapfile -d '' FILES < <(find "$MUSIC" -type f \( -name '*.mp3' -o -name '*.flac'
 echo "==> video test"
 mapfile -d '' VIDEOS < <(find "$MUSIC" -type f \( -name '*.mp4' -o -name '*.mkv' \) -print0 | sort -z)
 "$PLAYER" --video-test "${VIDEOS[@]}" | tee "$OUT/video-test.txt"
+
+echo "==> video test with the decoder of a phone's chip (a stand-in for bsp-codec): every picture comes, as with FFmpeg's"
+${CC:-cc} -Wall -Wextra -O1 -g -o "$OUT/codec-stand-in" "$ROOT/tests/codec-stand-in.c" $(${PKG_CONFIG:-pkg-config} --cflags --libs libavcodec libavutil)
+"$OUT/codec-stand-in" > "$OUT/codec-stand-in.txt" 2>&1 & standin=$!
+for i in 1 2 3 4 5 6 7 8 9 10; do grep -q ready "$OUT/codec-stand-in.txt" && break; sleep 0.2; done
+BSP_CODEC=1 "$PLAYER" --video-test "${VIDEOS[@]}" | tee "$OUT/video-test-phone.txt" || { kill $standin; exit 1; }
+kill $standin
+grep -q "h264 (phone)" "$OUT/video-test-phone.txt" || { echo "the phone's decoder was not used"; exit 1; }
+[ "$(grep -o 'frames=[0-9]*' "$OUT/video-test.txt")" = "$(grep -o 'frames=[0-9]*' "$OUT/video-test-phone.txt")" ] || { echo "pictures are missing"; exit 1; }
 
 echo "==> equalizer test"
 "$PLAYER" --eq-test | tee "$OUT/eq-test.txt"

@@ -17,6 +17,7 @@
 #include "audio.h"
 #include "gfx.h"
 #include "media.h"
+#include "phdec.h"
 #include "util.h"
 
 #include <ctype.h>
@@ -31,7 +32,9 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/eventfd.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <libavcodec/avcodec.h>
@@ -527,7 +530,7 @@ fail:
 
 int video_hw_h264_available(void)
 {
-    if (video_hw_stateless())
+    if (video_hw_stateless() || phdec_available())
         return 1;
     return avcodec_find_decoder_by_name("h264_v4l2m2m") != NULL && access("/dev/video10", F_OK) == 0;
 }
@@ -872,6 +875,7 @@ static int render_yuv(conv_t *cv, const AVFrame *f, slot_t *s, int sw, int sh, i
 
 typedef struct {
     AVCodecContext *cc;
+    phdec_t *ph; /* the phone's decoder in its place */
     conv_t cv;
     int yuv_failed; /* the video layer buffers could not be made: pixels */
     int hw;         /* 1 = V4L2 M2M decoder, 2 = stateless decoder (DRM pictures) */
@@ -1127,9 +1131,37 @@ static void handle_frame(vdec_t *d, AVFrame *f, uint32_t gen)
     pthread_mutex_unlock(&V.lk);
 }
 
+/* FFmpeg's decoder, or the one of a phone's chip (then cc is only there to be filled) */
+static int dec_send(vdec_t *d, const AVPacket *p) { return d->ph ? phdec_send(d->ph, p) : avcodec_send_packet(d->cc, p); }
+static int dec_receive(vdec_t *d, AVFrame *f) { return d->ph ? phdec_receive(d->ph, f) : avcodec_receive_frame(d->cc, f); }
+static void dec_flush(vdec_t *d)
+{
+    if (d->ph)
+        phdec_flush(d->ph);
+    else
+        avcodec_flush_buffers(d->cc);
+}
+static void dec_close(vdec_t *d)
+{
+    phdec_close(&d->ph);
+    avcodec_free_context(&d->cc);
+}
+static int dec_open_phone(vdec_t *d, const AVCodecParameters *par, AVRational tb, char *name, size_t nn)
+{
+    pthread_mutex_lock(&V.lk);
+    int longest = MAX(V.scr_w, V.scr_h);
+    pthread_mutex_unlock(&V.lk);
+    if (!phdec_available() || !(d->ph = phdec_open(par, tb, longest)))
+        return 0;
+    d->cc = avcodec_alloc_context3(NULL);
+    d->hw = 1;
+    str_copy(name, nn, "h264 (phone)");
+    return 1;
+}
+
 static void receive_all(vdec_t *d, AVFrame *f, uint32_t gen)
 {
-    while (avcodec_receive_frame(d->cc, f) == 0) {
+    while (dec_receive(d, f) == 0) {
         d->frames++;
         const AVPixFmtDescriptor *pd = av_pix_fmt_desc_get((enum AVPixelFormat)f->format);
         if (f->width > 0 && f->height > 0 && pd &&
@@ -1142,6 +1174,11 @@ static void receive_all(vdec_t *d, AVFrame *f, uint32_t gen)
 static void *video_main(void *arg)
 {
     (void)arg;
+    /* after the thread that shows the pictures: this one and the threads the
+     * decoder starts have up to NSLOT pictures in hand, that one has none. With
+     * equal shares of two slow cores it lost one picture in eight (GT-I9082). */
+    if (setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 5) < 0)
+        LOG("video: cannot set the decoder's priority: %s", strerror(errno));
     vdec_t d;
     memset(&d, 0, sizeof d);
     AVCodecParameters *par = NULL; /* this thread's copy (for the software fallback) */
@@ -1162,12 +1199,13 @@ static void *video_main(void *arg)
             live = V.live;
             pthread_mutex_unlock(&V.lk);
             slots_drop_hw();
-            avcodec_free_context(&d.cc);
+            dec_close(&d);
             conv_free(&d.cv);
             char name[40] = "";
             d.hw = d.hw_refused = d.no_import = d.told = 0;
             if (par) {
-                d.cc = open_decoder(par, tb, want_hw, live, &d.hw, name, sizeof name, &d.hw_refused);
+                if (!want_hw || live || !dec_open_phone(&d, par, tb, name, sizeof name))
+                    d.cc = open_decoder(par, tb, want_hw, live, &d.hw, name, sizeof name, &d.hw_refused);
                 if (d.cc)
                     LOG("video: %s %dx%d, decoder %s%s", avcodec_get_name(par->codec_id), par->width, par->height,
                         name, d.hw == 2 ? " (hardware, tried with the first picture)" : d.hw ? " (hardware)" : "");
@@ -1199,10 +1237,10 @@ static void *video_main(void *arg)
                 sent_eof = 1;
                 pthread_mutex_unlock(&V.lk);
                 if (cur_gen != g) {
-                    avcodec_flush_buffers(d.cc);
+                    dec_flush(&d);
                     cur_gen = g;
                 }
-                avcodec_send_packet(d.cc, NULL);
+                dec_send(&d, NULL);
                 receive_all(&d, f, g);
                 pthread_mutex_lock(&V.lk);
                 continue;
@@ -1230,7 +1268,7 @@ static void *video_main(void *arg)
         pthread_mutex_unlock(&V.lk);
 
         if (cur_gen != g || sent_eof) { /* after a seek */
-            avcodec_flush_buffers(d.cc);
+            dec_flush(&d);
             cur_gen = g;
             sent_eof = 0;
             d.last_conv = 0;
@@ -1241,7 +1279,7 @@ static void *video_main(void *arg)
         d.waited = 0;
         for (int pass = 0; d.cc; pass++) {
             for (int tries = 0;; tries++) {
-                r = avcodec_send_packet(d.cc, n->pkt);
+                r = dec_send(&d, n->pkt);
                 if (r != AVERROR(EAGAIN) || tries > 200)
                     break;
                 receive_all(&d, f, g);
@@ -1255,7 +1293,7 @@ static void *video_main(void *arg)
              * first picture): the software decoder gets the same packet */
             LOG("video: the hardware decoder does not take this video, decoding in software");
             slots_drop_hw();
-            avcodec_free_context(&d.cc);
+            dec_close(&d);
             char name[40] = "";
             d.cc = open_decoder(par, tb, 0, live, &d.hw, name, sizeof name, NULL);
             d.hw_refused = 0;
@@ -1282,7 +1320,7 @@ static void *video_main(void *arg)
             /* the hardware decoder does not cope with this stream */
             LOG("video: hardware decoder failed (%d), switching to software", r);
             slots_drop_hw();
-            avcodec_free_context(&d.cc);
+            dec_close(&d);
             char name[40] = "";
             d.cc = open_decoder(par, tb, 0, live, &d.hw, name, sizeof name, NULL);
             no_frames = 0;
@@ -1297,7 +1335,7 @@ static void *video_main(void *arg)
     }
     pthread_mutex_unlock(&V.lk);
     slots_drop_hw();
-    avcodec_free_context(&d.cc);
+    dec_close(&d);
     avcodec_parameters_free(&par);
     conv_free(&d.cv);
     av_frame_free(&d.swf);
@@ -1975,7 +2013,12 @@ int video_decode_test(const char *path)
     }
     AVStream *st = fmt->streams[vi];
     char name[40] = "";
-    d.cc = open_decoder(st->codecpar, st->time_base, 0, 0, &d.hw, name, sizeof name, NULL);
+    /* TM_VIDEO_TEST_SECS=N: only N seconds, and every picture as a phone's screen on its side needs it */
+    const char *lim = getenv("TM_VIDEO_TEST_SECS");
+    if (lim)
+        V.scr_w = 800, V.scr_h = 480;
+    if (!dec_open_phone(&d, st->codecpar, st->time_base, name, sizeof name))
+        d.cc = open_decoder(st->codecpar, st->time_base, 0, 0, &d.hw, name, sizeof name, NULL);
     if (!d.cc) {
         printf("FAIL %s: no decoder (%s)\n", path, name);
         goto out;
@@ -1987,41 +2030,45 @@ int video_decode_test(const char *path)
     long frames = 0, apkts = 0, converted = 0;
     int64_t c0 = now_ms();
     for (;;) {
-        int r = av_read_frame(fmt, pkt);
-        if (r < 0)
-            avcodec_send_packet(d.cc, NULL);
-        else if (pkt->stream_index == vi)
-            avcodec_send_packet(d.cc, pkt);
-        else if (pkt->stream_index == ai)
+        int r = av_read_frame(fmt, pkt), e;
+        if (r >= 0 && pkt->stream_index == ai)
             apkts++;
-        if (r >= 0)
-            av_packet_unref(pkt);
-        while (avcodec_receive_frame(d.cc, f) == 0) {
-            if (frames++ % 10 == 0) { /* every conversion path: fit, fill, stretch */
+    again:
+        e = r < 0 ? dec_send(&d, NULL) : pkt->stream_index == vi ? dec_send(&d, pkt) : 0;
+        while (dec_receive(&d, f) == 0) {
+            if (lim) {
+                int w, h;
+                frames++;
+                converted += render_frame(&d.cv, f, rot, 800, 480, VFIT_FIT, &px, &cap, &w, &h) == 0;
+            } else if (frames++ % 10 == 0) { /* every conversion path: fit, fill, stretch */
                 int w, h;
                 if (render_frame(&d.cv, f, rot, 640, 360, (int)(frames / 10 % VFIT_COUNT), &px, &cap, &w, &h) == 0)
                     converted++;
             }
             av_frame_unref(f);
         }
-        if (r < 0)
+        if (e == AVERROR(EAGAIN))
+            goto again;
+        if (r >= 0)
+            av_packet_unref(pkt);
+        if (r < 0 || (lim && now_ms() - c0 > atoi(lim) * 1000))
             break;
     }
     double secs = (now_ms() - c0) / 1000.0;
+    if (lim)
+        printf("%s: %ld pictures of %dx%d decoded and scaled in %.1f s: %.1f/s\n", name, frames, st->codecpar->width, st->codecpar->height,
+               secs, (double)frames / secs);
     /* seek to the middle: decode from the keyframe before it up to the target */
     double target = dur > 2 ? dur / 2 : 0, landed = -1;
     int64_t ts = (int64_t)((target + t0) * AV_TIME_BASE);
     avformat_seek_file(fmt, -1, INT64_MIN, ts, ts, 0);
-    avcodec_flush_buffers(d.cc);
+    dec_flush(&d);
     for (int i = 0; i < 2000 && landed < 0; i++) {
         int r = av_read_frame(fmt, pkt);
-        if (r < 0)
-            avcodec_send_packet(d.cc, NULL);
-        else if (pkt->stream_index == vi)
-            avcodec_send_packet(d.cc, pkt);
-        if (r >= 0)
-            av_packet_unref(pkt);
-        while (landed < 0 && avcodec_receive_frame(d.cc, f) == 0) {
+        int e;
+    more:
+        e = r < 0 ? dec_send(&d, NULL) : pkt->stream_index == vi ? dec_send(&d, pkt) : 0;
+        while (landed < 0 && dec_receive(&d, f) == 0) {
             double t = f->best_effort_timestamp != AV_NOPTS_VALUE
                            ? f->best_effort_timestamp * av_q2d(st->time_base) - t0
                            : -1;
@@ -2029,6 +2076,10 @@ int video_decode_test(const char *path)
                 landed = t;
             av_frame_unref(f);
         }
+        if (e == AVERROR(EAGAIN) && landed < 0)
+            goto more;
+        if (r >= 0)
+            av_packet_unref(pkt);
         if (r < 0)
             break;
     }
@@ -2060,7 +2111,7 @@ int video_decode_test(const char *path)
 out:
     free(px);
     conv_free(&d.cv);
-    avcodec_free_context(&d.cc);
+    dec_close(&d);
     av_frame_free(&f);
     av_packet_free(&pkt);
     avformat_close_input(&fmt);

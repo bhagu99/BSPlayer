@@ -26,8 +26,8 @@ TM_CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-
               $(shell $(PKG_CONFIG) --cflags $(PKGS))
 TM_LDLIBS  := $(shell $(PKG_CONFIG) --libs $(PKGS)) -lpthread -lm
 
-SRCS := main.c ui.c theme.c aa.c audio.c eq.c loud.c bt.c media.c library.c gfx.c font.c input.c settings.c util.c video.c videopos.c net.c yt.c osk.c \
-        games.c gbapu.c taxi.c touchdrv.c dc.c phone.c
+SRCS := main.c ui.c theme.c aa.c audio.c eq.c loud.c bt.c bt_phone.c media.c library.c gfx.c font.c input.c settings.c util.c video.c phdec.c videopos.c net.c yt.c osk.c \
+        games.c gbapu.c taxi.c touchdrv.c dc.c phone.c camera.c photos.c map.c standby.c
 OBJS := $(SRCS:.c=.o)
 
 all: tinymusic

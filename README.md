@@ -18,7 +18,7 @@ It opens on a **Home** dashboard with a tile for every menu.
 | Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | since v1.3.0; in use by the user, no test report yet |
 | H96 Max+ and other RK3328 TV boxes | `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` | since v1.12.0; confirmed from the box's own reports: starts from the card, built-in Wi-Fi (5 GHz), YouTube, hardware video decoding. Bluetooth: the chip answers, pairing not yet confirmed |
 | Datawind UbiSlate 7DC Star tablet (MediaTek MT8312C) | none in the releases yet; built on request, `BSPlayer-<version>-UbiSlate7DCStar.zip` | **experimental, untested on hardware** (1.15.0: start, screen, touch, keys). See its section below |
-| Samsung Galaxy Grand Duos GT-I9082 phone | `BSPlayer-<version>-GT-I9082.zip` | **test, tried on one phone** (since 1.16.0: music, videos, calls, messages, Wi-Fi). See its section below |
+| Samsung Galaxy Grand Duos GT-I9082 phone | `BSPlayer-<version>-GT-I9082.zip` | **test, tried on one phone** (since 1.16.0: music, videos, calls, messages, Wi-Fi, mobile data, camera, map). See its section below |
 
 The current version is **1.15.0** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
 *Downloads* below for the files of a release).
@@ -276,7 +276,8 @@ PC and a data cable.
 
 Android stays on the phone: *Settings → System → Start Android* for one time, *Remove* in the Windows menu for good.
 An installed recovery (CWM, TWRP) is replaced while BSPlayer is installed; the Windows file saves it first.
-Not working yet: mobile data, Bluetooth, cameras, GPS, standby. Do not rely on it for emergency calls.
+Works on the test phone: music, YouTube, videos with the decoder chip, Wi-Fi, mobile data, camera, photos, map.
+Not confirmed yet: music and calls over Bluetooth, the position on the map, battery life in standby. Do not rely on it for emergency calls.
 How it works: [PORTING.md](br2-external/board/gti9082/PORTING.md).
 
 ### Datawind UbiSlate 7DC Star (experimental)

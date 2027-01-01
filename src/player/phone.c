@@ -570,6 +570,34 @@ static void lost(void)
     changed(PHEV_CALLS | PHEV_STATE);
 }
 
+static struct {
+    int set, on, roam, slot, radio_off;
+    char apn[200];
+} dw;
+
+static void data_tell(void)
+{
+    char a[3][64] = { "", "", "" };
+    if (!dw.set)
+        return;
+    sscanf(dw.apn, "%63s %63s %63s", a[0], a[1], a[2]);
+    dw.slot = PHN.use;
+    cmd("apn\t%s\t%s\t%s", a[0], a[1], a[2]);
+    cmd("data\t%d\t%d\t%d", dw.on, dw.roam, dw.slot);
+}
+
+void phone_data(int on, int roaming, const char *apn)
+{
+    dw.set = 1;
+    dw.on = on;
+    dw.roam = roaming;
+    str_copy(dw.apn, sizeof dw.apn, apn);
+    for (char *p = dw.apn; *p; p++)
+        if ((unsigned char)*p < ' ')
+            *p = ' ';
+    data_tell();
+}
+
 static void try_connect(void)
 {
     const char *p = getenv("TM_PHONE_SOCK");
@@ -585,6 +613,9 @@ static void try_connect(void)
     fd = s;
     PHN.there = 1;
     LOG("phone: connected to the phone service");
+    if (dw.radio_off)
+        cmd("radio\t0");
+    data_tell();
     changed(PHEV_STATE);
 }
 
@@ -695,6 +726,14 @@ static void line(char *l)
         if (PHN.sim[PHN.use].sim != PHSIM_READY && m->sim == PHSIM_READY)
             PHN.use = s;
         changed(PHEV_STATE);
+    } else if (!strcmp(f[0], "data") && n >= 4) {
+        if (atoi(f[1]) == PHN.use) {
+            PHN.data = CLAMP(atoi(f[2]), 0, 3);
+            str_copy(PHN.data_kind, sizeof PHN.data_kind, f[3]);
+            str_copy(PHN.data_apn, sizeof PHN.data_apn, n > 4 ? f[4] : "");
+            str_copy(PHN.data_why, sizeof PHN.data_why, n > 5 ? f[5] : "");
+            changed(PHEV_STATE);
+        }
     } else if (!strcmp(f[0], "calls") && n >= 2) {
         want_calls = CLAMP(atoi(f[1]), 0, 8);
         nfresh = 0;
@@ -777,6 +816,8 @@ void phone_tick(void)
     }
     if (msgs_dirty)
         msgs_save();
+    if (dw.set && fd >= 0 && dw.slot != PHN.use)
+        data_tell();
 }
 
 /* ---------------- calls ---------------- */
@@ -888,7 +929,13 @@ void phone_call_volume(int v)
 
 void phone_radio(int on)
 {
+    dw.radio_off = !on;
     cmd("radio\t%d", on);
+}
+
+void phone_screen_state(int on)
+{
+    cmd("screen\t%d", on);
 }
 
 void phone_pin(const char *pin)

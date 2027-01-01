@@ -21,6 +21,11 @@
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stddef.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1185,6 +1190,126 @@ static void *dec_main(void *arg)
 /* output thread                                                      */
 /* ------------------------------------------------------------------ */
 
+/* Bluetooth headphones on a phone: its helper (bsp-bt) takes 16 bit stereo at
+ * 44.1 kHz on a socket, as fast as it plays. Used in place of an ALSA PCM: the
+ * po_ functions go to one or the other. */
+static struct { int fd; struct SwrContext *swr; int rate; int16_t *b; int cap; int64_t at; } bto = { .fd = -1 };
+#define BTP ((snd_pcm_t *)(void *)&bto)
+#define BT_OUT "bspbt"
+#define BT_RATE 44100
+#define BT_DELAY 0.22 /* seconds from the helper to the ear: about what the headphones keep */
+
+static int bto_connect(void)
+{
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    memcpy(a.sun_path + 1, "bspbt-pcm", 9);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0), sz = 8192;
+    struct timeval tv = { 2, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, sizeof sz);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&a, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 10)) < 0) {
+        if (fd >= 0)
+            close(fd);
+        return -1;
+    }
+    bto.fd = fd;
+    return 0;
+}
+
+static snd_pcm_t *bto_open(int rate)
+{
+    AVChannelLayout st = AV_CHANNEL_LAYOUT_STEREO;
+    bto.rate = rate;
+    swr_free(&bto.swr);
+    if (rate != BT_RATE && (swr_alloc_set_opts2(&bto.swr, &st, AV_SAMPLE_FMT_S16, BT_RATE, &st, AV_SAMPLE_FMT_S16, rate, 0, NULL) < 0 ||
+                            swr_init(bto.swr) < 0))
+        return NULL;
+    return bto_connect() == 0 ? BTP : NULL;
+}
+
+static snd_pcm_sframes_t bto_write(const int16_t *p, snd_pcm_uframes_t n)
+{
+    if (bto.fd < 0 && bto_connect() < 0)
+        return -EIO;
+    const uint8_t *b = (const uint8_t *)p;
+    size_t z = n * 4;
+    if (bto.swr) {
+        int out = (int)av_rescale_rnd(swr_get_delay(bto.swr, bto.rate) + (int64_t)n, BT_RATE, bto.rate, AV_ROUND_UP) + 8;
+        if (out > bto.cap)
+            bto.b = xrealloc(bto.b, (size_t)(bto.cap = out + 256) * 4);
+        uint8_t *o[1] = { (uint8_t *)bto.b };
+        const uint8_t *in[1] = { (const uint8_t *)p };
+        int k = swr_convert(bto.swr, o, bto.cap, in, (int)n);
+        if (k < 0)
+            return -EIO;
+        b = o[0];
+        z = (size_t)k * 4;
+    }
+    while (z > 0) {
+        ssize_t w = send(bto.fd, b, z, MSG_NOSIGNAL);
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w <= 0) {
+            close(bto.fd);
+            bto.fd = -1;
+            return -EIO;
+        }
+        b += w;
+        z -= (size_t)w;
+    }
+    bto.at = now_ms();
+    return (snd_pcm_sframes_t)n;
+}
+
+static int po_close(snd_pcm_t *p)
+{
+    if (p != BTP)
+        return snd_pcm_close(p);
+    if (bto.fd >= 0)
+        close(bto.fd);
+    bto.fd = -1;
+    swr_free(&bto.swr);
+    return 0;
+}
+static int po_drop(snd_pcm_t *p) /* what is on its way there is forgotten with the connection */
+{
+    if (p != BTP)
+        return snd_pcm_drop(p);
+    if (bto.fd >= 0)
+        close(bto.fd);
+    bto.fd = -1;
+    bto.at = 0;
+    return 0;
+}
+static int po_prepare(snd_pcm_t *p) { return p == BTP ? 0 : snd_pcm_prepare(p); }
+static int po_drain(snd_pcm_t *p)
+{
+    if (p != BTP)
+        return snd_pcm_drain(p);
+    usleep((unsigned)((BT_DELAY + 0.1) * 1e6));
+    return 0;
+}
+static int po_pause(snd_pcm_t *p, int on) { return p == BTP ? -ENOSYS : snd_pcm_pause(p, on); }
+static snd_pcm_sframes_t po_writei(snd_pcm_t *p, const void *b, snd_pcm_uframes_t n)
+{
+    return p == BTP ? bto_write(b, n) : snd_pcm_writei(p, b, n);
+}
+static snd_pcm_state_t po_state(snd_pcm_t *p)
+{
+    return p != BTP ? snd_pcm_state(p) : bto.at ? SND_PCM_STATE_RUNNING : SND_PCM_STATE_PREPARED;
+}
+static int po_recover(snd_pcm_t *p, int e, int quiet) { return p == BTP ? e : snd_pcm_recover(p, e, quiet); }
+static int po_delay(snd_pcm_t *p, snd_pcm_sframes_t *d)
+{
+    if (p != BTP)
+        return snd_pcm_delay(p, d);
+    int q = 0;
+    if (bto.fd < 0 || ioctl(bto.fd, TIOCOUTQ, &q) < 0)
+        q = 0;
+    *d = (snd_pcm_sframes_t)((q / 4.0 / BT_RATE + BT_DELAY) * bto.rate);
+    return 0;
+}
+
 static snd_pcm_t *pcm_open_output(const audio_output_t *o, int rate, int latency_us, char *used, size_t usedn)
 {
     const char *cands[4];
@@ -1195,6 +1320,12 @@ static snd_pcm_t *pcm_open_output(const audio_output_t *o, int rate, int latency
     cands[nc++] = "default";
     for (int i = 0; i < nc; i++) {
         snd_pcm_t *p = NULL;
+        if (!strcmp(cands[i], BT_OUT)) {
+            if (!(p = bto_open(rate)))
+                continue;
+            str_copy(used, usedn, cands[i]);
+            return p;
+        }
         if (snd_pcm_open(&p, cands[i], SND_PCM_STREAM_PLAYBACK, 0) < 0)
             continue;
         if (snd_pcm_set_params(p, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2,
@@ -1214,6 +1345,8 @@ static snd_pcm_t *pcm_open_output(const audio_output_t *o, int rate, int latency
  * 0 = any size will do. */
 static size_t pcm_whole_blocks(snd_pcm_t *p)
 {
+    if (p == BTP)
+        return 0;
     snd_pcm_info_t *info;
     snd_pcm_info_alloca(&info);
     char *name = NULL;
@@ -1252,7 +1385,7 @@ static void *out_main(void *arg)
         if (A.out_changed) {
             A.out_changed = 0;
             if (pcm) {
-                snd_pcm_close(pcm);
+                po_close(pcm);
                 pcm = NULL;
             }
             retry_at = 0;
@@ -1260,7 +1393,7 @@ static void *out_main(void *arg)
         }
         if (A.release) { /* another program has the sound card */
             if (pcm) {
-                snd_pcm_close(pcm);
+                po_close(pcm);
                 pcm = NULL;
                 pcm_paused = 0;
             }
@@ -1270,8 +1403,8 @@ static void *out_main(void *arg)
         if (seen_gen != A.gen) {
             seen_gen = A.gen;
             if (pcm) {
-                snd_pcm_drop(pcm);
-                snd_pcm_prepare(pcm);
+                po_drop(pcm);
+                po_prepare(pcm);
             }
             pcm_paused = 0;
             eq_reset(&eq); /* no ringing from the previous position */
@@ -1289,13 +1422,13 @@ static void *out_main(void *arg)
                     if (block) { /* draining never ends there: silence pushes the rest out */
                         memset(buf, 0, block * 2 * sizeof(int16_t));
                         for (int i = 0; i < 2; i++)
-                            if (snd_pcm_writei(pcm, buf, block) < 0)
+                            if (po_writei(pcm, buf, block) < 0)
                                 break;
-                        snd_pcm_drop(pcm);
+                        po_drop(pcm);
                     } else {
-                        snd_pcm_drain(pcm);
+                        po_drain(pcm);
                     }
-                    snd_pcm_prepare(pcm);
+                    po_prepare(pcm);
                 }
                 pthread_mutex_lock(&A.lk);
                 if (g == A.gen && A.st.state == AS_PLAYING) {
@@ -1304,12 +1437,12 @@ static void *out_main(void *arg)
                 }
                 continue;
             }
-            if (!playing && pcm && !pcm_paused && snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING) {
-                if (!block && snd_pcm_pause(pcm, 1) == 0) { /* that driver does not go on after a pause */
+            if (!playing && pcm && !pcm_paused && po_state(pcm) == SND_PCM_STATE_RUNNING) {
+                if (!block && po_pause(pcm, 1) == 0) { /* that driver does not go on after a pause */
                     pcm_paused = 1;
                 } else {
-                    snd_pcm_drop(pcm);
-                    snd_pcm_prepare(pcm);
+                    po_drop(pcm);
+                    po_prepare(pcm);
                 }
             }
             pthread_cond_wait(&A.cv, &A.lk);
@@ -1319,7 +1452,7 @@ static void *out_main(void *arg)
         int game = A.st.live == LIVE_GAME;
         if (!pcm || pcm_rate != A.rate || pcm_game != game) {
             if (pcm) {
-                snd_pcm_close(pcm);
+                po_close(pcm);
                 pcm = NULL;
             }
             int64_t now = now_ms();
@@ -1364,8 +1497,8 @@ static void *out_main(void *arg)
         }
 
         if (pcm_paused) {
-            if (snd_pcm_pause(pcm, 0) < 0)
-                snd_pcm_prepare(pcm);
+            if (po_pause(pcm, 0) < 0)
+                po_prepare(pcm);
             pcm_paused = 0;
         }
 
@@ -1409,11 +1542,11 @@ static void *out_main(void *arg)
         int16_t *p = buf;
         snd_pcm_sframes_t left = (snd_pcm_sframes_t)out;
         while (left > 0) {
-            snd_pcm_sframes_t w = snd_pcm_writei(pcm, p, (snd_pcm_uframes_t)left);
+            snd_pcm_sframes_t w = po_writei(pcm, p, (snd_pcm_uframes_t)left);
             if (w == -EAGAIN)
                 continue;
             if (w < 0) {
-                if (snd_pcm_recover(pcm, (int)w, 1) < 0) {
+                if (po_recover(pcm, (int)w, 1) < 0) {
                     fatal = 1;
                     break;
                 }
@@ -1423,13 +1556,13 @@ static void *out_main(void *arg)
             left -= w;
         }
         snd_pcm_sframes_t d = 0;
-        if (!fatal && snd_pcm_delay(pcm, &d) < 0)
+        if (!fatal && po_delay(pcm, &d) < 0)
             d = 0;
 
         pthread_mutex_lock(&A.lk);
         if (fatal) { /* e.g. USB DAC unplugged: reopen (falls back to default) */
             LOG("audio: output failed, reopening");
-            snd_pcm_close(pcm);
+            po_close(pcm);
             pcm = NULL;
             retry_at = now_ms() + 1000;
             A.st.device_ok = 0;
@@ -1443,8 +1576,8 @@ static void *out_main(void *arg)
     }
     pthread_mutex_unlock(&A.lk);
     if (pcm) {
-        snd_pcm_drop(pcm);
-        snd_pcm_close(pcm);
+        po_drop(pcm);
+        po_close(pcm);
     }
     free(buf);
     return NULL;

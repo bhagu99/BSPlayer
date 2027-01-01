@@ -36,6 +36,12 @@ $B mkdir -p $R/tmp/log $R/run/tinymusic
 echo bsplayer > /sys/power/wake_lock
 echo on > /sys/power/state
 echo interactive > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+# the kernel allows sleep only once it has been told that the start is over, as Android does.
+# Without this the processor never rests properly and the battery is empty in a few hours.
+P=/sys/module/capri_pwr_mgr/parameters/pm_late_init
+if [ -f $P ] && ! $B grep -q mem /sys/power/state; then
+	($B sleep 20; $B printf 1 > $P) > /dev/null 2>&1 < /dev/null &
+fi
 # keep the log of the start before
 [ -f $L/player.log ] && $B mv $L/player.log $L/player.old.log
 export TINYMUSIC_APPLIANCE=1 TINYMUSIC_DATA=/data/tinymusic HOME=/data PATH=/sbin:/bin:/usr/sbin:/usr/bin
@@ -50,6 +56,13 @@ esac
 [ -n "$s" ] && export TZ="<$z>$s$(echo "$z" | $B cut -c2-3):$(echo "$z" | $B cut -c4-5)"
 # calls and messages: a service of its own, it goes on when the player is started again
 [ -x $R/sbin/bsp-phone ] && $T setprop ctl.start bspphone
+# Bluetooth and the video decoder: Android's libraries in programs of their own, outside of
+# this folder. They go on when the player is started again.
+for p in bsp-bt bsp-codec bsp-gps bsp-cam; do
+	[ -x $R/sbin/$p ] || continue
+	[ -f $R/run/$p.pid ] && [ -d "/proc/$($B cat $R/run/$p.pid)" ] && continue
+	$B setsid $B sh -c "echo \$\$ > $R/run/$p.pid; while [ -x $R/sbin/$p ]; do $R/sbin/$p; $B sleep 5; done" > /dev/null 2>&1 < /dev/null &
+done
 # Wi-Fi: goes on as well
 if ! { [ -f $R/run/network.pid ] && [ -d "/proc/$($B cat $R/run/network.pid)" ]; }; then
 	# the networks saved in Android, for the first time

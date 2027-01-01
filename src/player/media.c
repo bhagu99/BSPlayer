@@ -351,8 +351,8 @@ done:
     return ret;
 }
 
-int media_decode_image(const uint8_t *data, size_t size, int maxdim, uint32_t **px, int *w,
-                       int *h)
+/* lowres: a JPEG is decoded at 1/2, 1/4 or 1/8 of its size, which is much faster */
+static int decode_image(const uint8_t *data, size_t size, int maxdim, int lowres, uint32_t **px, int *w, int *h)
 {
     enum AVCodecID id;
     if (size > 4 && data[0] == 0xFF && data[1] == 0xD8)
@@ -361,7 +361,7 @@ int media_decode_image(const uint8_t *data, size_t size, int maxdim, uint32_t **
         id = AV_CODEC_ID_PNG;
     else
         return -1;
-    if (size > 16 * 1024 * 1024)
+    if (size > 32 * 1024 * 1024)
         return -1;
 
     const AVCodec *codec = avcodec_find_decoder(id);
@@ -375,6 +375,7 @@ int media_decode_image(const uint8_t *data, size_t size, int maxdim, uint32_t **
     uint32_t *out = NULL;
     if (!cc || !pkt || !f)
         goto done;
+    cc->lowres = id == AV_CODEC_ID_MJPEG ? MIN(lowres, codec->max_lowres) : 0;
     if (avcodec_open2(cc, codec, NULL) < 0)
         goto done;
     if (av_new_packet(pkt, (int)size) < 0) /* allocates the required zero padding */
@@ -405,7 +406,7 @@ int media_decode_image(const uint8_t *data, size_t size, int maxdim, uint32_t **
                          SWS_AREA, NULL, NULL, NULL);
     if (!sws)
         goto done;
-    out = malloc((size_t)dw * dh * 4);
+    out = malloc((size_t)dw * dh * 4 + 256); /* swscale writes whole blocks: past the end of the last line */
     if (!out)
         goto done;
     uint8_t *dst[4] = { (uint8_t *)out, NULL, NULL, NULL };
@@ -437,13 +438,18 @@ done:
     return ret;
 }
 
-static int load_file(const char *path, uint8_t **data, size_t *size)
+int media_decode_image(const uint8_t *data, size_t size, int maxdim, uint32_t **px, int *w, int *h)
 {
-    FILE *f = fopen(path, "rb");
+    return decode_image(data, size, maxdim, 0, px, w, h);
+}
+
+static int load_file_max(const char *path, uint8_t **data, size_t *size, long long most)
+{
+    FILE *f = fopen(path, "rbe");
     if (!f)
         return -1;
     struct stat st;
-    if (fstat(fileno(f), &st) < 0 || st.st_size <= 0 || st.st_size > 12 * 1024 * 1024) {
+    if (fstat(fileno(f), &st) < 0 || st.st_size <= 0 || st.st_size > most) {
         fclose(f);
         return -1;
     }
@@ -461,6 +467,110 @@ static int load_file(const char *path, uint8_t **data, size_t *size)
     *data = buf;
     *size = n;
     return 0;
+}
+
+static int load_file(const char *path, uint8_t **data, size_t *size)
+{
+    return load_file_max(path, data, size, 12 * 1024 * 1024);
+}
+
+/* what a JPEG says about itself: its size, how a viewer must turn it, the small picture inside */
+typedef struct {
+    int w, h, turn, mirror;
+    const uint8_t *thumb;
+    size_t thumb_n;
+} jpeg_t;
+static void exif_read(const uint8_t *t, size_t n, jpeg_t *j)
+{
+    int le = n > 8 && t[0] == 'I';
+#define E16(o) ((size_t)(o) + 2 > n ? 0u : le ? t[o] | (unsigned)t[(o) + 1] << 8 : (unsigned)t[o] << 8 | t[(o) + 1])
+#define E32(o) (le ? E16(o) | E16((o) + 2) << 16 : E16(o) << 16 | E16((o) + 2))
+    size_t d = E32(4), to = 0, tn = 0;
+    for (int k = 0; k < 2 && d && d < n; k++) {
+        unsigned c = E16(d);
+        for (unsigned i = 0; i < c && d + 2 + 12 * (i + 1) <= n; i++) {
+            size_t e = d + 2 + 12 * i;
+            unsigned tag = E16(e), v = E16(e + 8);
+            if (!k && tag == 0x112 && v >= 1 && v <= 8) {
+                static const int turn[9] = { 0, 0, 0, 180, 180, 90, 90, 270, 270 };
+                j->turn = turn[v];
+                j->mirror = v == 2 || v == 4 || v == 5 || v == 7;
+            } else if (k && tag == 0x201)
+                to = E32(e + 8);
+            else if (k && tag == 0x202)
+                tn = E32(e + 8);
+        }
+        d = E32(d + 2 + 12 * (size_t)c);
+    }
+    if (to && tn > 100 && to < n && tn <= n - to)
+        j->thumb = t + to, j->thumb_n = tn;
+#undef E16
+#undef E32
+}
+static int jpeg_read(const uint8_t *p, size_t n, jpeg_t *j)
+{
+    memset(j, 0, sizeof *j);
+    if (n < 4 || p[0] != 0xFF || p[1] != 0xD8)
+        return -1;
+    for (size_t i = 2; i + 9 < n && p[i] == 0xFF;) {
+        int m = p[i + 1];
+        size_t l = (size_t)p[i + 2] << 8 | p[i + 3];
+        if (m == 0xFF) {
+            i++;
+            continue;
+        }
+        if (l < 2 || i + 2 + l > n)
+            break;
+        if (m == 0xE1 && l > 16 && !memcmp(p + i + 4, "Exif\0", 6) && !j->thumb)
+            exif_read(p + i + 10, l - 8, j);
+        if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+            j->h = p[i + 5] << 8 | p[i + 6];
+            j->w = p[i + 7] << 8 | p[i + 8];
+            return 0;
+        }
+        i += 2 + l;
+    }
+    return -1;
+}
+
+int media_load_photo(const char *path, int atleast, int maxdim, int thumb, uint32_t **px, int *w, int *h)
+{
+    uint8_t *data;
+    size_t size;
+    if (load_file_max(path, &data, &size, 32 * 1024 * 1024) < 0)
+        return -1;
+    jpeg_t j, t;
+    int low = 0, r = -1;
+    if (jpeg_read(data, size, &j) == 0) {
+        if (thumb && j.thumb && jpeg_read(j.thumb, j.thumb_n, &t) == 0 && MIN(t.w, t.h) >= atleast &&
+            abs(t.w * 100 / t.h - j.w * 100 / MAX(j.h, 1)) < 4) /* not one with black borders */
+            r = decode_image(j.thumb, j.thumb_n, maxdim, 0, px, w, h);
+        while (low < 3 && MIN(j.w, j.h) >> (low + 1) >= atleast)
+            low++;
+    }
+    if (r < 0)
+        r = decode_image(data, size, maxdim, low, px, w, h);
+    free(data);
+    if (r == 0 && j.turn) {
+        uint32_t *o = malloc((size_t)*w * (size_t)*h * 4);
+        if (o) {
+            px_rotate(*px, *w, *h, j.turn, o);
+            free(*px);
+            *px = o;
+            if (j.turn % 180) {
+                int k = *w;
+                *w = *h;
+                *h = k;
+            }
+        }
+    }
+    for (int y = 0; r == 0 && j.mirror && y < *h; y++)
+        for (uint32_t *a = *px + (size_t)y * (size_t)*w, *b = a + *w - 1; a < b; a++, b--) {
+            uint32_t k = *a;
+            *a = *b;
+            *b = k;
+        }
+    return r;
 }
 
 int media_load_image_file(const char *path, int maxdim, uint32_t **px, int *w, int *h)

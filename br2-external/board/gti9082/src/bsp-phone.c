@@ -9,15 +9,17 @@
  * events (S = SIM 0 or 1, state numbers as in phone.h):
  *   sim S RADIO SIMSTATE REG LEVEL DBM OPERATOR
  *   calls N, then N times: call S INDEX STATE INCOMING NUMBER
- *   sound MUTE ROUTE HEADSET        route: 0 earpiece, 1 headset, 4 speaker
+ *   sound MUTE ROUTE HEADSET        route: 0 earpiece, 1 headset, 3 Bluetooth, 4 speaker
  *   sms ID S TIME NUMBER TEXT       kept until the player answers: got ID
  *   sent REF OK TEXT                a message went out, or why it did not
  *   fail CAUSE                      why the last call ended (3GPP 24.008)
  *   ussd S TEXT                     answer to a code like *123#
+ *   data S STATE KIND APN WHY      mobile data: 0 off, 1 waits (WHY: why), 2 connecting, 3 connected
  *   note TEXT
  * commands:
  *   dial S NUMBER | answer S | hangup S INDEX | reject S | swap S | merge S
  *   dtmf S C | mute 0/1 | route N | vol 0..5 | radio 0/1 | pin S PIN
+ *   data ON ROAMING S | apn NAME USER PASSWORD   (an empty NAME = from Android's list)
  *   sms REF S NUMBER TEXT | got ID | ussd S CODE | near 0/1 (nothing to do here)
  *
  *   bsp-phone --selftest   checks the message coding without a modem */
@@ -37,6 +39,7 @@
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -48,8 +51,8 @@
 
 enum { R_SIM = 1, R_PIN = 2, R_CALLS = 9, R_DIAL = 10, R_HANGUP = 12, R_SWAP = 15, R_CONF = 16, R_UDUB = 17,
        R_CAUSE = 18, R_SIGNAL = 19, R_VREG = 20, R_OPER = 22, R_POWER = 23, R_DTMF = 24, R_SMS = 25, R_USSD = 29,
-       R_SMSACK = 37, R_ANSWER = 40, R_MUTE = 53, R_SCREEN = 61, R_SMSMEM = 102 };
-enum { U_RADIO = 1000, U_CALLS = 1001, U_NET = 1002, U_SMS = 1003, U_USSD = 1006, U_SIGNAL = 1009, U_RING = 1018,
+       R_IMSI = 11, R_DREG = 21, R_DATA = 27, R_SMSACK = 37, R_NODATA = 41, R_RAW = 59, R_DLIST = 57, R_ANSWER = 40, R_MUTE = 53, R_SCREEN = 61, R_SMSMEM = 102 };
+enum { U_RADIO = 1000, U_CALLS = 1001, U_NET = 1002, U_SMS = 1003, U_USSD = 1006, U_SIGNAL = 1009, U_DLIST = 1010, U_RING = 1018,
        U_SIM = 1019 };
 enum { ACTIVE, HOLDING, DIALING, ALERTING, INCOMING, WAITING };
 
@@ -673,7 +676,20 @@ static void rq(int s, int req, int n, ...) /* n integers as the arguments */
     va_end(a);
     out_send(s, &o, 0);
 }
+static int screen_off;
 #define rq1(s, req, v) rq(s, req, 2, 1, v) /* an array with one number */
+
+static void rq_nodata(int s, int cid)
+{
+    out_t o;
+    char t[12];
+    snprintf(t, sizeof t, "%d", cid);
+    out_start(&o, R_NODATA);
+    pi(&o, 2);
+    ps(&o, t);
+    ps(&o, "0");
+    out_send(s, &o, 0);
+}
 
 typedef struct { const uint8_t *b; size_t n, p; } in_t;
 static int gi(in_t *i)
@@ -698,6 +714,182 @@ static void gs(in_t *i, char *o, size_t on)
     snprintf(o, on, "%s", t);
 }
 
+/* ---------------- mobile data: what is known about the card ---------------- */
+
+typedef struct { char name[64], user[64], pass[64], proto[12]; int auth; } apn_t;
+static struct {
+    int on, roam, slot;           /* what the player asked for */
+    int state, tech, dreg;        /* as told to the player; radio technology and registration for data */
+    int cid, nlist, at, good;     /* the connection; access points that fit, the one in use, the one that worked */
+    int64_t retry, wifi_at, asked; /* when to try again; since when another network is (or is not) there */
+    int fails, wifi, cyc;         /* cyc: the radio is switched off (1) and on (2) to choose the card for data */
+    int64_t wait_at, cyc_at;
+    char ifn[16], addr[64], dns[128], home[8], why[80], aid[40], net[8]; /* net: the network the phone is in */
+    apn_t own, list[8];
+} D = { .cid = -1, .good = -1 };
+static const char *opt_apns = "/system/etc/apns-conf.xml", *opt_route = "/proc/net/route",
+                  *opt_root = "/data/bsplayer/root", *opt_mobile = "/usr/lib/tinymusic/mobile";
+
+static const char *kind_name(int t) /* enum RIL_RadioTechnology */
+{
+    return t == 1 ? "G" : t == 2 || t == 16 ? "E" : t == 3 ? "3G" : t >= 9 && t <= 11 ? "H" : t == 15 ? "H+" : t == 14 ? "4G" : "";
+}
+
+static void emit_data(void)
+{
+    emit("data\t%d\t%d\t%s\t%s\t%s", D.slot, D.state, kind_name(D.tech), D.at < D.nlist ? D.list[D.at].name : "", D.why);
+}
+
+static void data_state(int st, const char *why)
+{
+    if (st == D.state && !strcmp(why, D.why))
+        return;
+    D.state = st;
+    snprintf(D.why, sizeof D.why, "%s", why);
+    say("phone: mobile data: %s%s%s", st == 3 ? "connected" : st == 2 ? "connecting" : st ? "waiting" : "off", why[0] ? ", " : "", why);
+    emit_data();
+}
+
+/* one attribute of a tag that ends at e */
+static int attr(const char *t, const char *e, const char *name, char *o, size_t n)
+{
+    size_t l = strlen(name);
+    o[0] = 0;
+    for (const char *p = t; p + l + 2 < e; p++)
+        if (!memcmp(p, name, l) && p[l] == '=' && p[l + 1] == '"' && isspace((unsigned char)p[-1])) {
+            size_t k = 0;
+            for (p += l + 2; p < e && *p != '"' && k + 1 < n; p++)
+                o[k++] = *p;
+            o[k] = 0;
+            return 1;
+        }
+    return 0;
+}
+
+/* the access points for the internet of the card's network (home = country and network code) */
+static int apn_find(const char *home, apn_t *o, int max)
+{
+    FILE *f = fopen(opt_apns, "r");
+    if (!f)
+        return 0;
+    fseek(f, 0, SEEK_END);
+    long z = ftell(f);
+    rewind(f);
+    char *b = z > 0 && z < 4 << 20 ? malloc((size_t)z + 1) : NULL;
+    z = b ? (long)fread(b, 1, (size_t)z, f) : 0;
+    fclose(f);
+    int n = 0;
+    if (b)
+        b[z] = 0;
+    for (const char *p = b; p && n < max && (p = strstr(p, "<apn")); p++) {
+        const char *c = strstr(p, "-->"), *q = strstr(p, "<!--"), *e = strchr(p, '>');
+        if (c && (!q || c < q)) { /* inside a comment */
+            p = c;
+            continue;
+        }
+        if (!isspace((unsigned char)p[4]) || !e)
+            continue;
+        char mcc[8], mnc[8], t[160], a[12];
+        attr(p, e, "mcc", mcc, sizeof mcc);
+        attr(p, e, "mnc", mnc, sizeof mnc);
+        size_t l = strlen(mcc);
+        if (l != 3 || strncmp(home, mcc, 3) || strcmp(home + 3, mnc))
+            continue;
+        if (attr(p, e, "type", t, sizeof t) && t[0] && !strstr(t, "default") && !strchr(t, '*'))
+            continue;
+        if (attr(p, e, "mvno_type", t, sizeof t) && t[0])
+            continue;
+        memset(&o[n], 0, sizeof o[n]);
+        attr(p, e, "apn", o[n].name, sizeof o[n].name);
+        attr(p, e, "user", o[n].user, sizeof o[n].user);
+        attr(p, e, "password", o[n].pass, sizeof o[n].pass);
+        o[n].auth = attr(p, e, "authtype", a, sizeof a) ? atoi(a) : o[n].user[0] ? 3 : 0;
+        int same = 0;
+        for (int k = 0; k < n; k++)
+            same |= !strcmp(o[k].name, o[n].name) && !strcmp(o[k].user, o[n].user);
+        n += o[n].name[0] && !same;
+    }
+    free(b);
+    return n;
+}
+
+static void apn_list(void)
+{
+    D.at = 0;
+    D.good = -1;
+    if (D.own.name[0]) {
+        D.list[0] = D.own;
+        D.nlist = 1;
+    } else
+        D.nlist = D.home[0] ? apn_find(D.home, D.list, 8) : 0;
+}
+
+/* the card's own network from its number: the country has 3 digits, the network 2 or 3 */
+static void home_network(const char *imsi)
+{
+    static apn_t t[1];
+    D.home[0] = 0;
+    if (strlen(imsi) < 6)
+        return;
+    size_t k = strlen(D.net);
+    if (k >= 5 && !strncmp(D.net, imsi, k) && apn_find(D.net, t, 1)) /* at home: that says how long it is */
+        snprintf(D.home, sizeof D.home, "%s", D.net);
+    for (int l = 6; l >= 5 && !D.home[0]; l--) {
+        char h[8];
+        snprintf(h, sizeof h, "%.*s", l, imsi);
+        if (apn_find(h, t, 1))
+            snprintf(D.home, sizeof D.home, "%s", h);
+    }
+    apn_list();
+    say("phone: mobile data: %d access points for this card", D.nlist);
+}
+
+/* another network has the way to the internet */
+static int other_network(void)
+{
+    char l[256], i[32], to[16];
+    FILE *f = fopen(opt_route, "r");
+    int yes = 0;
+    while (f && fgets(l, sizeof l, f))
+        yes |= sscanf(l, "%31s %15s", i, to) == 2 && !strcmp(to, "00000000") && strncmp(i, "rmnet", 5);
+    if (f)
+        fclose(f);
+    return yes;
+}
+
+static int mobile(const char *what) /* the script sets the address, the way and the name servers */
+{
+    char c[500];
+    for (const char *p = D.ifn; *p; p++)
+        if (!isalnum((unsigned char)*p))
+            return -1;
+    for (const char *p = D.addr; *p; p++)
+        if (!isxdigit((unsigned char)*p) && !strchr(".:/", *p))
+            return -1;
+    for (const char *p = D.dns; *p; p++)
+        if (!isxdigit((unsigned char)*p) && !strchr(".: ", *p))
+            return -1;
+    if (!D.ifn[0])
+        return -1;
+    snprintf(c, sizeof c, "%s %s %s %s %s", opt_mobile, what, D.ifn, what[0] == 'u' ? D.addr : "", what[0] == 'u' ? D.dns : "");
+    pid_t p = fork();
+    if (p == 0) {
+        if (opt_root[0] && (chroot(opt_root) < 0 || chdir("/") < 0))
+            _exit(127);
+        execl("/bin/sh", "sh", "-c", c, (char *)NULL);
+        _exit(127);
+    }
+    int st = -1;
+    return p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1;
+}
+
+static void data_ended(void)
+{
+    if (D.cid >= 0)
+        mobile("down");
+    D.cid = -1;
+}
+
 static void emit_sim(int s)
 {
     slot_t *m = &M[s];
@@ -718,6 +910,11 @@ static void ask_net(int s)
     rq(s, R_VREG, 0);
     rq(s, R_OPER, 0);
     rq(s, R_SIGNAL, 0);
+    if (s == D.slot) {
+        rq(s, R_DREG, 0);
+        if (D.state == 3)
+            rq(s, R_DLIST, 0);
+    }
     M[s].poll_at = ms() + 30000;
 }
 
@@ -729,14 +926,14 @@ static void radio_state(int s, int st) /* 0 off, 1 unavailable, 10 on */
     m->radio = on;
     if (on) {
         rq(s, R_SIM, 0);
-        rq1(s, R_SCREEN, 1);
+        rq1(s, R_SCREEN, !screen_off);
         rq1(s, R_SMSMEM, 1);
         rq(s, R_CALLS, 0);
         ask_net(s);
     } else {
         m->reg = m->level = 0;
         m->oper[0] = 0;
-        if (st == 0 && radio_wanted)
+        if (st == 0 && radio_wanted && !(D.cyc && s == D.slot))
             rq1(s, R_POWER, 1);
     }
     emit_sim(s);
@@ -937,6 +1134,203 @@ static const char *send_error(int e)
 
 static struct { int ref, left, ok; } smsq[16];
 
+/* ---------------- mobile data: the connection ---------------- */
+
+typedef struct { int status, retry, cid, active; char type[16], ifn[32], addr[128], dns[128], gw[128]; } dcall_t;
+static void data_call(in_t *i, int ver, dcall_t *d)
+{
+    char t[256];
+    d->status = gi(i);
+    d->retry = gi(i);
+    d->cid = gi(i);
+    d->active = gi(i);
+    gs(i, d->type, sizeof d->type);
+    gs(i, d->ifn, sizeof d->ifn);
+    gs(i, d->addr, sizeof d->addr);
+    gs(i, d->dns, sizeof d->dns);
+    gs(i, d->gw, sizeof d->gw);
+    if (ver >= 10)
+        gs(i, t, sizeof t);
+    if (ver >= 11)
+        gi(i);
+}
+
+static void data_failed(const char *why, int cause)
+{
+    say("phone: mobile data: access point %d of %d: %s (%d)", D.at + 1, D.nlist, why, cause);
+    data_ended();
+    D.fails++;
+    if (D.good < 0 && D.nlist > 1)
+        D.at = (D.at + 1) % D.nlist;
+    /* quickly through the list once, then slower and slower */
+    D.retry = ms() + (D.fails < D.nlist ? 2000 : D.fails < 6 + D.nlist ? 15000 : 120000);
+    data_state(1, why);
+}
+
+static void got_data(int s, int err, in_t *i)
+{
+    dcall_t d;
+    memset(&d, 0, sizeof d);
+    if (D.state != 2 || s != D.slot)
+        return;
+    if (err == 9) { /* not registered for data yet: no fault of the access point */
+        say("phone: mobile data: the modem is not ready for it yet");
+        data_ended();
+        D.dreg = 0;
+        D.retry = ms() + 3000;
+        data_state(1, "Waiting for the network");
+        rq(s, R_DREG, 0);
+        return;
+    }
+    if (err) {
+        data_failed("The network did not answer", err);
+        return;
+    }
+    int ver = gi(i), n = gi(i);
+    if (ver < 6 || n < 1) {
+        data_failed("The modem answered in another language", ver);
+        return;
+    }
+    data_call(i, ver, &d);
+    if (d.status != 0 || !d.ifn[0] || !d.addr[0]) {
+        data_failed(d.status == 33 || d.status == 27 ? "The access point name is not right" : d.status == 29 ? "The network refused the user name"
+                    : d.status == 32 || d.status == 8 ? "This SIM card has no internet" : "The network refused", d.status);
+        return;
+    }
+    D.cid = d.cid;
+    snprintf(D.ifn, sizeof D.ifn, "%.15s", d.ifn);
+    snprintf(D.addr, sizeof D.addr, "%.*s", (int)strcspn(d.addr, " "), d.addr);
+    snprintf(D.dns, sizeof D.dns, "%s", d.dns);
+    if (mobile("up") < 0) {
+        rq_nodata(s, D.cid);
+        data_failed("The address could not be set", 0);
+        return;
+    }
+    D.good = D.at;
+    D.fails = 0;
+    data_state(3, "");
+}
+
+static void data_list(int s, in_t *i) /* the connections the modem has: is ours still there? */
+{
+    if (D.state != 3 || s != D.slot)
+        return;
+    int ver = gi(i), n = gi(i), there = 0;
+    for (int k = 0; ver >= 6 && k < n && k < 16; k++) {
+        dcall_t d;
+        data_call(i, ver, &d);
+        there |= d.cid == D.cid && d.active != 0;
+    }
+    if (ver >= 6 && !there) {
+        data_ended();
+        D.retry = ms() + 3000;
+        data_state(1, "The network ended the connection");
+    }
+}
+
+/* once a second */
+static void data_tick(int64_t now)
+{
+    slot_t *m = &M[D.slot];
+    int wifi = other_network();
+    if (wifi != D.wifi) {
+        D.wifi = wifi;
+        D.wifi_at = now;
+    }
+    /* off a little after Wi-Fi came, on a little after it went */
+    int steady = now - D.wifi_at > 6000, use = steady ? !wifi : D.state >= 2;
+    if (D.cyc) {
+        /* The modem serves two cards and has data for one of them. Broadcom's own request says for
+         * which ("BRCM", 0, '0' + card; Android sends the same), and is only obeyed with the radio off. */
+        if (D.cyc == 1 && (m->radio == 0 || now - D.cyc_at > 6000)) {
+            out_t o;
+            uint8_t w[8] = { 'B', 'R', 'C', 'M', 0, (uint8_t)('0' + D.slot), 0, 0 };
+            out_start(&o, R_RAW);
+            pi(&o, 6);
+            for (int k = 0; k < 2; k++) {
+                int32_t v;
+                memcpy(&v, w + 4 * k, 4);
+                pi(&o, v);
+            }
+            out_send(D.slot, &o, 0);
+            D.cyc = 2;
+        } else if (D.cyc == 2 && now - D.cyc_at > 3000) {
+            D.cyc = 0;
+            if (radio_wanted)
+                rq1(D.slot, R_POWER, 1);
+            D.retry = now + 5000;
+        }
+        return;
+    }
+    const char *why = !D.on ? "" : m->fd < 0 || m->radio != 1 ? "The phone radio is off" : m->sim != 1 ? "No SIM card"
+                      : m->reg == 5 && !D.roam ? "Off abroad and in other networks (roaming)"
+                      : m->reg != 1 && m->reg != 5 ? "No network" : !use ? "Wi-Fi is used" : NULL;
+    if (why) {
+        if (D.cid >= 0 || D.state == 2) {
+            if (D.cid >= 0 && m->fd >= 0)
+                rq_nodata(D.slot, D.cid);
+            data_ended();
+        }
+        D.fails = 0;
+        D.retry = 0;
+        D.wait_at = 0;
+        data_state(D.on ? 1 : 0, why);
+        return;
+    }
+    if (D.state == 2 && now - D.asked > 90000)
+        data_failed("The network did not answer", 0);
+    if (D.state >= 2 || now < D.retry)
+        return;
+    if (!D.own.name[0] && !D.home[0]) { /* which network is the card from? (the number stays here) */
+        out_t o;
+        out_start(&o, R_IMSI);
+        pi(&o, 1);
+        ps(&o, D.aid);
+        out_send(D.slot, &o, 0);
+        D.retry = now + 5000;
+        return;
+    }
+    if (!D.nlist)
+        apn_list();
+    if (!D.nlist) {
+        data_state(1, "No access point known: type its name");
+        D.retry = now + 60000;
+        return;
+    }
+    if (D.dreg != 1 && D.dreg != 5) { /* registered for calls, but not for data */
+        data_state(1, "Waiting for the network");
+        rq(D.slot, R_DREG, 0);
+        D.retry = now + 3000;
+        if (!D.wait_at)
+            D.wait_at = now;
+        if (now - D.wait_at > 8000 && (!D.cyc_at || now - D.cyc_at > 600000) && !M[0].ncalls && !M[1].ncalls) {
+            D.cyc = 1;
+            D.cyc_at = now;
+            say("phone: mobile data: no data for SIM %d yet, its radio is switched off and on for that", D.slot + 1);
+            rq1(D.slot, R_POWER, 0);
+        }
+        return;
+    }
+    D.wait_at = 0;
+    const apn_t *a = &D.list[D.at];
+    char t[12], au[12];
+    snprintf(t, sizeof t, "%d", 1); /* a GSM or UMTS network */
+    snprintf(au, sizeof au, "%d", a->auth);
+    out_t o;
+    out_start(&o, R_DATA);
+    pi(&o, 7);
+    ps(&o, t);
+    ps(&o, "0"); /* the ordinary internet */
+    ps(&o, a->name);
+    ps(&o, a->user);
+    ps(&o, a->pass);
+    ps(&o, au);
+    ps(&o, "IP");
+    D.asked = now;
+    data_state(2, "");
+    out_send(D.slot, &o, 0);
+}
+
 static void answer(int s, int req, int ref, int err, in_t *i)
 {
     slot_t *m = &M[s];
@@ -952,18 +1346,24 @@ static void answer(int s, int req, int ref, int err, in_t *i)
             gi(i);
             gi(i);
             int n = gi(i), st = 0;
+            char id[40] = "";
             for (int k = 0; k < n && k < 8; k++) {
                 gi(i); /* kind */
                 int a = gi(i);
                 gi(i);
+                int mine = k == (gsm >= 0 && gsm < n ? gsm : 0);
                 gs(i, b, sizeof b);
+                if (mine)
+                    snprintf(id, sizeof id, "%.39s", b);
                 gs(i, b, sizeof b);
                 gi(i);
                 gi(i);
                 gi(i);
-                if (k == (gsm >= 0 && gsm < n ? gsm : 0))
+                if (mine)
                     st = a;
             }
+            if (s == D.slot)
+                snprintf(D.aid, sizeof D.aid, "%s", id);
             m->sim = card != 1 ? 0 : st == 5 ? 1 : st == 2 ? 2 : st == 3 ? 3 : 4;
             say("phone: SIM %d: card %d, state %d", s + 1, card, st);
             emit_sim(s);
@@ -1005,9 +1405,12 @@ static void answer(int s, int req, int ref, int err, in_t *i)
         break;
     case R_OPER: {
         char l[48] = "", sh[48] = "";
-        if (!err && gi(i) >= 2) {
+        int n = err ? 0 : gi(i);
+        if (n >= 2) {
             gs(i, l, sizeof l);
             gs(i, sh, sizeof sh);
+            if (n > 2 && s == D.slot)
+                gs(i, D.net, sizeof D.net);
         }
         if (strcmp(m->oper, l[0] ? l : sh)) {
             snprintf(m->oper, sizeof m->oper, "%s", l[0] ? l : sh);
@@ -1033,6 +1436,36 @@ static void answer(int s, int req, int ref, int err, in_t *i)
                 break;
             }
         break;
+    case R_IMSI:
+        if (!err && s == D.slot) {
+            gs(i, b, sizeof b);
+            home_network(b);
+            memset(b, 0, sizeof b);
+        }
+        break;
+    case R_DREG:
+        if (!err && s == D.slot) {
+            int n = gi(i);
+            gs(i, b, sizeof b);
+            D.dreg = atoi(b) % 10;
+            gs(i, b, sizeof b);
+            gs(i, b, sizeof b);
+            if (n > 3)
+                gs(i, b, sizeof b);
+            int t = n > 3 ? atoi(b) : 0;
+            if (t != D.tech) {
+                D.tech = t;
+                emit_data();
+            }
+        }
+        break;
+    case R_DATA:
+        got_data(s, err, i);
+        break;
+    case R_DLIST:
+        if (!err)
+            data_list(s, i);
+        break;
     case R_USSD:
         if (err)
             emit("ussd\t%d\tThe network did not answer this code", s);
@@ -1040,13 +1473,26 @@ static void answer(int s, int req, int ref, int err, in_t *i)
     }
 }
 
+/* the phone may be asleep but for this: it stays awake until the player has had its turn */
+static void awake(void)
+{
+    int fd = open("/sys/power/wake_lock", O_WRONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        if (write(fd, "bspphone 5000000000", 19) < 0) {}
+        close(fd);
+    }
+}
+
 static void news(int s, int what, in_t *i)
 {
     static char t[4096], e[5000];
+    if (what == U_CALLS || what == U_RING || what == U_SMS || what == U_USSD)
+        awake();
     switch (what) {
     case U_RADIO: radio_state(s, gi(i)); break;
     case U_CALLS: case U_RING: rq(s, R_CALLS, 0); break;
     case U_NET: ask_net(s); break;
+    case U_DLIST: data_list(s, i); break;
     case U_SIGNAL: got_signal(s, i); break;
     case U_SIM: rq(s, R_SIM, 0); break;
     case U_SMS:
@@ -1208,16 +1654,56 @@ static void command(char *l)
         emit_sound();
     } else if (!strcmp(c, "route")) {
         int r = atoi(f[1]);
-        if (A.on && (r == 0 || r == 1 || r == 4))
+        if (A.on && (r == 0 || r == 1 || r == 3 || r == 4))
             voice(1, r);
     } else if (!strcmp(c, "vol")) {
         A.vol = atoi(f[1]) < 0 ? 0 : atoi(f[1]) > 5 ? 5 : atoi(f[1]);
         if (A.on)
             SET("VC-VOL-LEVEL", A.vol, A.vol);
+    } else if (!strcmp(c, "screen")) {
+        screen_off = atoi(f[1]) == 0; /* then the modem wakes the phone only for calls and messages */
+        for (int k = 0; k < NSLOT; k++) {
+            rq1(k, R_SCREEN, !screen_off);
+            if (!screen_off)
+                rq(k, R_SIGNAL, 0);
+        }
     } else if (!strcmp(c, "radio")) {
         radio_wanted = atoi(f[1]) != 0;
         for (int k = 0; k < NSLOT; k++)
             rq1(k, R_POWER, radio_wanted);
+    } else if (!strcmp(c, "data")) {
+        int k = atoi(f[3]) == 1;
+        if (k != D.slot) {
+            if (D.cid >= 0)
+                rq_nodata(D.slot, D.cid);
+            data_ended();
+            D.home[0] = D.aid[0] = 0;
+            D.nlist = D.state = D.dreg = D.tech = 0;
+            D.slot = k;
+            rq(k, R_SIM, 0);
+        }
+        D.on = atoi(f[1]) != 0;
+        D.roam = atoi(f[2]) != 0;
+        D.retry = 0;
+        rq(k, R_DREG, 0);
+        emit_data();
+    } else if (!strcmp(c, "apn")) {
+        apn_t a;
+        memset(&a, 0, sizeof a);
+        snprintf(a.name, sizeof a.name, "%s", f[1]);
+        snprintf(a.user, sizeof a.user, "%s", f[2]);
+        snprintf(a.pass, sizeof a.pass, "%s", f[3]);
+        a.auth = a.user[0] ? 3 : 0;
+        if (memcmp(&a, &D.own, sizeof a)) {
+            D.own = a;
+            if (D.cid >= 0)
+                rq_nodata(D.slot, D.cid);
+            data_ended();
+            D.state = D.state ? 1 : 0;
+            D.fails = 0;
+            D.retry = 0;
+            apn_list();
+        }
     } else if (!strcmp(c, "pin")) {
         out_start(&o, R_PIN);
         pi(&o, 2);
@@ -1304,6 +1790,14 @@ int main(int c, char **v)
             opt_spool = v[++i];
         else if (i + 1 < c && !strcmp(v[i], "--ctl"))
             opt_ctl = v[++i];
+        else if (i + 1 < c && !strcmp(v[i], "--apns"))
+            opt_apns = v[++i];
+        else if (i + 1 < c && !strcmp(v[i], "--route"))
+            opt_route = v[++i];
+        else if (i + 1 < c && !strcmp(v[i], "--root"))
+            opt_root = v[++i];
+        else if (i + 1 < c && !strcmp(v[i], "--mobile"))
+            opt_mobile = v[++i];
     }
     /* started by init: what it says goes to the disk, next to the player's log (never numbers or texts) */
     if (c == 1 && !isatty(2)) {
@@ -1337,6 +1831,7 @@ int main(int c, char **v)
             slow = now + 1000;
             headset_check();
             spool_flush(0);
+            data_tick(now);
             /* the player's folder for it is made new at every start of the player */
             if (lfd < 0 || stat(opt_sock, &st) < 0) {
                 if (lfd >= 0)
@@ -1360,6 +1855,7 @@ int main(int c, char **v)
                 emit_sim(1);
                 emit_sound();
                 emit_calls();
+                emit_data();
                 spool_flush(1);
             }
             continue; /* p[1] may be the old one */

@@ -504,13 +504,19 @@ static void d_status(surface_t *s, uint32_t fg)
                 continue;
             bars(s, r - S(15), cy, m->reg == 1 || m->reg == 5 ? m->level : 0, fg);
             r -= S(21);
+            if (k == PHN.use && PHN.data == 3) {
+                const char *kn = PHN.data_kind[0] ? PHN.data_kind : "D";
+                int w = text_w(1, 11, kn);
+                text(s, 1, 11, r - w + S(2), cy - text_h(1, 11) / 2, fg, kn, 0);
+                r -= w + S(3);
+            }
         }
         if (PHN.there && PHN.sim[0].radio == 0) {
             ic(s, IC_AIRPLANEMODE_ACTIVE, (float)(r - S(8)), (float)cy, 16, fg, 1);
             r -= S(20);
         }
     }
-    if (NET.online) {
+    if (NET.online && !NET.mobile) {
         ic(s, NET.ssid[0] ? IC_WIFI : IC_LAN, (float)(r - S(8)), (float)cy, 16, fg, 0);
         r -= S(20);
     }
@@ -559,7 +565,8 @@ static uint32_t app_icon(int v)
     static const uint32_t i[V_COUNT] = { IC_HOME,    IC_PLAY_ARROW,  IC_LIBRARY_MUSIC, IC_MOVIE,     IC_SPORTS_ESPORTS,
                                          IC_SMART_DISPLAY, IC_MUSIC_VIDEO, IC_DIRECTIONS_CAR, IC_FOLDER, IC_QUEUE_MUSIC,
                                          IC_PLAYLIST_PLAY, IC_SD_CARD, IC_BLUETOOTH,  IC_WIFI,      IC_EQUALIZER,
-                                         IC_PALETTE, IC_SETTINGS,    IC_CALL,          IC_CHAT };
+                                         IC_PALETTE, IC_SETTINGS,    IC_CALL,          IC_CHAT,      IC_PHOTO_CAMERA,
+                                         IC_PHOTO_LIBRARY, IC_MAP };
     return i[CLAMP(v, 0, V_COUNT - 1)];
 }
 static void app_tile(surface_t *s, int cx, int cy, int dp, int v)
@@ -792,7 +799,7 @@ static void home_icon(surface_t *s, int v, int cx, int y, int cw, int dp, int la
     hit_add(cx - cw / 2, y - S(4), cw, S(dp + (label ? 26 : 8)), A_D_APP, v, HIT_CONTENT);
 }
 
-static const int apps_phone[] = { V_LIBRARY, V_VIDEOS, V_YOUTUBE, V_YTMUSIC, V_GAMES, V_FOLDERS, V_PLAYLISTS, V_EQ, V_BT, V_NETWORK,
+static const int apps_phone[] = { V_LIBRARY, V_CAMERA, V_PHOTOS, V_MAP, V_VIDEOS, V_YOUTUBE, V_YTMUSIC, V_GAMES, V_FOLDERS, V_PLAYLISTS, V_EQ, V_BT, V_NETWORK,
                                   V_THEMES, V_DEVICES };
 static const int dock_phone[] = { V_PHONE, V_MESSAGES, V_NOW, V_SETTINGS };
 static const int dock_other[] = { V_LIBRARY, V_VIDEOS, V_NOW, V_SETTINGS };
@@ -967,8 +974,8 @@ static void d_shade(surface_t *s)
     hit_add(x - S(6), y - S(8), w + S(12), S(56), A_D_BRIGHT, 0, HIT_CONTENT);
     y += S(54);
     int half = (w - g) / 2, q = (w - 3 * g) / 4;
-    qtile(s, x, y, half, QT_NET, NET.online && !NET.ssid[0] ? IC_LAN : IC_WIFI, "Internet",
-          NET.ssid[0] ? NET.ssid : NET.online ? "Connected" : "Off", NET.online);
+    qtile(s, x, y, half, QT_NET, NET.mobile ? IC_NETWORK_CELL : NET.online && !NET.ssid[0] ? IC_LAN : IC_WIFI, "Internet",
+          NET.ssid[0] ? NET.ssid : NET.mobile ? "Mobile data" : NET.online ? "Connected" : "Off", NET.online);
     qtile(s, x + half + g, y, half, QT_BT, IC_BLUETOOTH, "Bluetooth", !G.bt_ok ? "Not ready yet" : BT.powered ? "On" : "Off",
           G.bt_ok && BT.powered);
     y += S(62) + g;
@@ -1398,7 +1405,9 @@ static void d_call(surface_t *s)
     const struct { uint32_t i; const char *n; int on, arg; } b[4] = {
         { IC_DIALPAD, "Keypad", G.dr.call_keys, 0 },
         { PHN.mute ? IC_MIC_OFF : IC_MIC, "Mute", PHN.mute, 1 },
-        { PHN.headset && PHN.route == PH_HEADSET ? IC_HEADPHONES : IC_VOLUME_UP, "Speaker", PHN.route == PH_SPEAKER, 2 },
+        { PHN.route == PH_BLUETOOTH ? IC_BLUETOOTH : PHN.headset && PHN.route == PH_HEADSET ? IC_HEADPHONES : IC_VOLUME_UP,
+          PHN.route == PH_BLUETOOTH ? "Bluetooth" : BT.headset && PHN.route != PH_SPEAKER ? "Phone" : "Speaker",
+          PHN.route == PH_SPEAKER || PHN.route == PH_BLUETOOTH, 2 },
         { held ? IC_SWAP_CALLS : c->state == PH_HOLDING ? IC_PLAY_ARROW : IC_PAUSE, held ? "Swap" : "Hold", c->state == PH_HOLDING, 3 },
     };
     for (int k = 0; k < 4; k++) {
@@ -1807,7 +1816,7 @@ static void d_bt(surface_t *s)
     pg_begin(s, 0, W, top, H - D_NAV);
     if (!G.bt_ok || !BT.available) {
         empty(s, IC_BLUETOOTH, G.bt_ok ? "Bluetooth is starting\xE2\x80\xA6" : "Bluetooth is not ready yet",
-              G.phone ? "On this phone it comes with step 4 of BSPlayer." : "This device has no Bluetooth.");
+              G.phone ? "Its service has not started. Switch the phone off and on." : "This device has no Bluetooth.");
         pg_end(s);
         return;
     }
@@ -1841,17 +1850,37 @@ static void d_network(surface_t *s)
     if (G.phone) {
         char t[100];
         sim_line(t, sizeof t, PHN.use);
-        item(s, (it_t){ .icon = IC_NETWORK_CELL, .ibg = P.scont, .ifg = P.onscont, .title = "Mobile network", .sub = t, .action = A_D_SIM, .arg = 9 }, 1, 1);
+        item(s, (it_t){ .icon = IC_NETWORK_CELL, .ibg = P.scont, .ifg = P.onscont, .title = "Mobile network", .sub = t, .action = A_D_SIM, .arg = 9 }, 1, 0);
+        char u[160], a[100];
+        str_copy(u, sizeof u, !G.set.data_on ? "Off" : PHN.data == 3 ? "Connected" : PHN.data == 2 ? "Connecting\xE2\x80\xA6" : PHN.data_why[0] ? PHN.data_why : "Waiting");
+        if (PHN.data == 3) {
+            long long v[2] = { 0, 0 };
+            static const char *const way[2] = { "rx", "tx" };
+            for (int i = 0; i < 2; i++)
+                for (int k = 0; k < 2; k++) {
+                    char p[80], b[32];
+                    snprintf(p, sizeof p, "/sys/class/net/rmnet%d/statistics/%s_bytes", k, way[i]);
+                    v[i] += read_small_file(p, b, sizeof b) > 0 ? atoll(b) : 0;
+                }
+            snprintf(u, sizeof u, "Connected%s%s \xC2\xB7 %.1f MB since the start", PHN.data_kind[0] ? " \xC2\xB7 " : "", PHN.data_kind, (double)(v[0] + v[1]) / 1e6);
+        }
+        item(s, (it_t){ .icon = IC_LANGUAGE, .title = "Mobile data", .sub = u, .sw = G.set.data_on ? 2 : 1, .action = A_D_OPT, .arg = OPT_DATA }, 0, 0);
+        item(s, (it_t){ .icon = IC_MAP, .title = "Mobile data when roaming", .sub = "Foreign networks can be expensive", .sw = G.set.data_roam ? 2 : 1, .action = A_D_OPT, .arg = OPT_ROAM }, 0, 0);
+        if (G.set.apn[0])
+            snprintf(a, sizeof a, "%.*s", (int)strcspn(G.set.apn, " "), G.set.apn);
+        else
+            snprintf(a, sizeof a, "Automatic%s%.64s%s", PHN.data_apn[0] ? " (" : "", PHN.data_apn, PHN.data_apn[0] ? ")" : "");
+        item(s, (it_t){ .icon = IC_SETTINGS, .title = "Access point", .sub = a, .action = A_D_OPT, .arg = OPT_APN }, 0, 1);
         pg.y += S(8);
         item(s, (it_t){ .icon = G.wifi_off ? IC_WIFI_OFF : IC_WIFI, .title = "Wi-Fi", .sw = G.wifi_off ? 1 : 2, .action = A_D_OPT, .arg = OPT_WIFI }, 1, 1);
         pg.y += S(8);
     }
     int n = 0;
     for (int i = 0; i < NET.nifs; i++)
-        n += !NET.ifs[i].wifi || NET.ifs[i].ip[0];
+        n += !NET.ifs[i].mobile && (!NET.ifs[i].wifi || NET.ifs[i].ip[0]);
     for (int i = 0, k = 0; i < NET.nifs; i++) {
         const net_if_t *f = &NET.ifs[i];
-        if (f->wifi && !f->ip[0])
+        if (f->mobile || (f->wifi && !f->ip[0]))
             continue;
         item(s, (it_t){ .icon = f->wifi ? IC_WIFI : IC_LAN, .title = f->wifi ? (NET.ssid[0] ? NET.ssid : "Wi-Fi") : "Network cable",
                         .sub = f->ip[0] ? f->ip : f->carrier ? "Getting an address\xE2\x80\xA6" : "Not plugged in", .on = f->ip[0] != 0 }, !k, k == n - 1);
@@ -2350,7 +2379,7 @@ static void d_dialog(surface_t *s)
     if (G.dialog == DLG_SHUTDOWN && G.phone)
         d.msg = "To start again: connect a charger and hold Home for 3 seconds.";
     const char *code = G.dialog == DLG_BT_PAIR ? BT.prompt.code : "";
-    int fld = G.dialog == DLG_CONTACT_ADD ? FD_NAME : G.dialog == DLG_PIN ? FD_PIN : 0, wifi = G.dialog == DLG_WIFI_PASS;
+    int fld = G.dialog == DLG_CONTACT_ADD ? FD_NAME : G.dialog == DLG_PIN ? FD_PIN : G.dialog == DLG_APN ? FD_APN : 0, wifi = G.dialog == DLG_WIFI_PASS;
     char about[500];
     if (G.dialog == DLG_ABOUT) {
         os_release("BSPLAYER_SUMMARY", m, sizeof m);
@@ -2388,7 +2417,7 @@ static void d_dialog(surface_t *s)
         field(s, x + in, ty + S(8), w - 2 * in, S(50), FD_PIN, "PIN", IC_PIN, P.highest);
         str_copy(G.dr.text[FD_PIN], sizeof G.dr.text[0], keep);
     } else if (fld)
-        field(s, x + in, ty + S(8), w - 2 * in, S(50), fld, "Name", IC_PERSON, P.highest);
+        field(s, x + in, ty + S(8), w - 2 * in, S(50), fld, fld == FD_APN ? "Automatic" : "Name", fld == FD_APN ? IC_LANGUAGE : IC_PERSON, P.highest);
     if (wifi) {
         int fy = ty + S(8), fw = w - 2 * in, k = 0;
         char t[420] = "";
@@ -2497,6 +2526,9 @@ static void droid_shot(surface_t *s)
     }
 }
 
+static void droid_scale(surface_t *s);
+#include "droid_apps.h"
+
 static void droid_view(surface_t *s)
 {
     for (int i = 0; i < 2; i++)
@@ -2525,6 +2557,9 @@ static void droid_view(surface_t *s)
     case V_SETTINGS: d_settings(s); break;
     case V_PHONE: d_phone(s); break;
     case V_MESSAGES: d_messages(s); break;
+    case V_CAMERA: d_camera(s); break;
+    case V_PHOTOS: d_photos(s); break;
+    case V_MAP: d_map(s); break;
     }
 }
 
@@ -2560,7 +2595,7 @@ static void droid_layers(surface_t *s)
     hits_clear(HIT_BAR);
     hits_clear(HIT_DIALOG);
     int call = PHN.ncalls > 0 && !G.dr.call_small, keys = osk_visible(), shade = G.dr.shade && !call && !G.dr.lock;
-    int music = mu_view(G.view) && !call && !G.dr.lock && !G.dr.recents && !G.dr.drawer, light = G.set.light;
+    int dark = dark_view(G.view), music = (dark || mu_view(G.view)) && !call && !G.dr.lock && !G.dr.recents && !G.dr.drawer, light = G.set.light;
     struct pal keep = P;
     if (!shade || haze_key != P.key)
         haze_key = -1;
@@ -2580,11 +2615,13 @@ static void droid_layers(surface_t *s)
         if (music) { /* its own colours, also of the two bars */
             P = MP;
             G.set.light = 0;
-            mu_ground(s, G.view == V_NOW);
+            if (!dark)
+                mu_ground(s, G.view == V_NOW);
         }
         droid_view(s);
         if (music && !shade) {
-            d_status(s, P.text);
+            if (G.view != V_PHOTOS || G.dr.ph_bars)
+                d_status(s, P.text);
             if (!keys)
                 d_navbar(s, 0xA0FFFFFFu);
         }

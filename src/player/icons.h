@@ -173,6 +173,17 @@ enum {
     IC_DIALER_SIP = 0xe0bb,
     IC_FORUM = 0xe8af,
     IC_CIRCLE = 0xef4a,
+    IC_CAMERASWITCH = 0xefeb,
+    IC_FLASH_ON = 0xe3e7,
+    IC_FLASH_OFF = 0xe3e6,
+    IC_FLASH_AUTO = 0xe3e5,
+    IC_TIMER = 0xe425,
+    IC_TIMER_3 = 0xe424,
+    IC_TIMER_10 = 0xe423,
+    IC_PHOTO_LIBRARY = 0xe413,
+    IC_MY_LOCATION = 0xe55c,
+    IC_SATELLITE_ALT = 0xeb3a,
+    IC_NAVIGATION = 0xe55d,
 };
 
 #endif

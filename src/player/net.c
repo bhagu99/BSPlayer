@@ -264,7 +264,8 @@ static void read_ifs(void)
         if (n[0] == '.' || !strcmp(n, "lo") || !strncmp(n, "p2p", 3) || strlen(n) >= 16)
             continue;
         /* a phone's kernel has these at all times: modem channels and tunnels */
-        if (!strncmp(n, "rmnet", 5) || !strncmp(n, "dummy", 5) || !strncmp(n, "sit", 3) || !strncmp(n, "ip6tnl", 6))
+        int modem = !strncmp(n, "rmnet", 5);
+        if (!strncmp(n, "dummy", 5) || !strncmp(n, "sit", 3) || !strncmp(n, "ip6tnl", 6))
             continue;
         net_if_t *f = &NET.ifs[NET.nifs++];
         memset(f, 0, sizeof *f);
@@ -299,6 +300,11 @@ static void read_ifs(void)
                 if (!strcmp(f->ip, "0.0.0.0"))
                     f->ip[0] = 0;
             }
+        }
+        f->mobile = modem;
+        if (modem && !f->ip[0]) { /* not connected: nothing to show */
+            NET.nifs--;
+            continue;
         }
         if (f->wifi && !NET.wifi_if[0]) {
             snprintf(p, sizeof p, WPA_DIR "/%s", n);
@@ -439,12 +445,13 @@ void net_tick(void)
                  NET.ifs[i].carrier, NET.ifs[i].ip);
 
     read_ifs();
-    NET.online = 0;
+    NET.online = NET.mobile = 0;
     NET.online_ip[0] = 0;
     int route = has_default_route();
     for (int i = 0; i < NET.nifs; i++)
-        if (NET.ifs[i].ip[0] && route && !NET.online) {
+        if (NET.ifs[i].ip[0] && route && (!NET.online || (NET.mobile && !NET.ifs[i].mobile))) {
             NET.online = 1;
+            NET.mobile = NET.ifs[i].mobile;
             str_copy(NET.online_ip, sizeof NET.online_ip, NET.ifs[i].ip);
         }
 

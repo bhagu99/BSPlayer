@@ -7,12 +7,15 @@
 #include "aa.h"
 #include "audio.h"
 #include "bt.h"
+#include "camera.h"
 #include "font.h"
 #include "games.h"
 #include "gfx.h"
 #include "input.h"
 #include "library.h"
+#include "map.h"
 #include "phone.h"
+#include "photos.h"
 #include "settings.h"
 #include "theme.h"
 #include "touchdrv.h"
@@ -28,7 +31,7 @@
 /* sidebar order; keys 1-9 select the first nine, 0 = Settings. Phone and Messages
  * are there on a phone only, and only the Android layout draws them. */
 enum { V_HOME, V_NOW, V_LIBRARY, V_VIDEOS, V_GAMES, V_YOUTUBE, V_YTMUSIC, V_AAUTO, V_FOLDERS, V_QUEUE, V_PLAYLISTS,
-       V_DEVICES, V_BT, V_NETWORK, V_EQ, V_THEMES, V_SETTINGS, V_MENUS, V_PHONE = V_MENUS, V_MESSAGES, V_COUNT };
+       V_DEVICES, V_BT, V_NETWORK, V_EQ, V_THEMES, V_SETTINGS, V_MENUS, V_PHONE = V_MENUS, V_MESSAGES, V_CAMERA, V_PHOTOS, V_MAP, V_COUNT };
 
 /* search boxes: the two YouTube views, then Retro Games */
 #define SEARCH_GAMES YT_KINDS
@@ -44,7 +47,7 @@ enum { FE_DIR, FE_AUDIO, FE_PLAYLIST, FE_VOLUME };
 
 enum { DLG_NONE, DLG_SHUTDOWN, DLG_REBOOT, DLG_DELETE_PLAYLIST, DLG_CLEAR_QUEUE, DLG_BT_FORGET, DLG_BT_RESET,
        DLG_BT_PAIR, DLG_RESUME, DLG_HEAVY, DLG_WIFI_PASS, DLG_WIFI_FORGET, DLG_ABOUT, DLG_PADMAP, DLG_BOX_BACKUP, DLG_BOX_INSTALL,
-       DLG_BOX_RESTORE, DLG_POWER, DLG_THREAD_DELETE, DLG_CONTACT_ADD, DLG_CONTACT_DELETE, DLG_PIN, DLG_USSD, DLG_ANDROID };
+       DLG_BOX_RESTORE, DLG_POWER, DLG_THREAD_DELETE, DLG_CONTACT_ADD, DLG_CONTACT_DELETE, DLG_PIN, DLG_USSD, DLG_ANDROID, DLG_APN, DLG_PHOTO_DELETE };
 
 /* clickable regions registered while drawing */
 enum {
@@ -69,16 +72,17 @@ enum {
     A_D_STAR, A_D_MESSAGE, A_D_THREAD, A_D_NEWMSG, A_D_SEND, A_D_RESEND, A_D_PICK, A_D_SIM, A_D_DIALOG, A_D_FOLDER_UP,
     A_D_SHEET, A_D_ADDNUM, A_D_SAVEQ,
     A_D_MUSIC, A_D_MUALBUM, A_D_MUPLAY, A_D_MUSHUFFLE, A_D_MUARTIST, A_D_MUSEARCH, A_D_MUHEART, A_D_MULYRICS,
+    A_D_CAM, A_D_PHOTO, A_D_PHOTOV, A_D_PHBTN, A_D_MAP, A_D_MAPBTN,
 };
 /* text fields of the Android layout */
-enum { FD_NONE, FD_APPS, FD_CONTACT, FD_TO, FD_DRAFT, FD_NAME, FD_PIN, FD_SONGS, FD_COUNT };
+enum { FD_NONE, FD_APPS, FD_CONTACT, FD_TO, FD_DRAFT, FD_NAME, FD_PIN, FD_SONGS, FD_APN, FD_COUNT };
 /* the pages of the Music app (A_D_MUSIC) */
 enum { MU_HOME, MU_SONGS, MU_ALBUMS };
 #define FAV_NAME "Favourites" /* the playlist of the heart in the player */
 /* pages of Settings in the Android layout */
 enum { SP_HOME, SP_CONNECTED, SP_SOUND, SP_DISPLAY, SP_STORAGE, SP_BATTERY, SP_SYSTEM, SP_VIDEO, SP_ONLINE, SP_ABOUT, SP_PHONE, SP_UPDATE, SP_COUNT };
 /* switches and choices that only the Android layout shows (A_D_OPT) */
-enum { OPT_VIBRATE, OPT_SCREENOFF, OPT_LIGHT, OPT_AIRPLANE, OPT_MUTE, OPT_LOCK, OPT_WIFI, OPT_ANDROID, OPT_UPDATE };
+enum { OPT_VIBRATE, OPT_SCREENOFF, OPT_LIGHT, OPT_AIRPLANE, OPT_MUTE, OPT_LOCK, OPT_WIFI, OPT_ANDROID, OPT_UPDATE, OPT_DATA, OPT_ROAM, OPT_APN };
 /* updates over the air: what usr/lib/tinymusic/sysupdate says */
 enum { SU_IDLE, SU_RUNNING, SU_NONE, SU_NEW, SU_READY, SU_FAILED };
 /* tiles of the quick settings */
@@ -199,6 +203,20 @@ typedef struct {
     int mu_page, mu_lyrics;
     char mu_album[256], mu_artist[256]; /* the open album, the chosen artist */
     struct { int x, max, y0, y1; } strip[2]; /* rows that move sideways */
+    /* camera */
+    int cam_timer;        /* 0, 1 = 3 s, 2 = 10 s */
+    int64_t cam_at;       /* the photo is taken then, 0 = no */
+    int cam_ring, cam_rx, cam_ry; /* where it was told to look */
+    int64_t cam_ring_until;
+    /* photos */
+    char ph_path[600];    /* the open one, "" = all of them */
+    int ph_idx, ph_bars, ph_w, ph_h;
+    float ph_zoom, ph_x, ph_y; /* 1 = the whole photo; where its middle is */
+    int ph_dx;            /* the finger moves to the next one */
+    int64_t tap_at;       /* the last tap on a photo or the map: two make it larger */
+    int tap_x, tap_y, pan_y;
+    /* map */
+    int map_follow;       /* the middle goes where the phone goes */
     int hk, hs0, lx;      /* the one under the finger */
     float vx, hfling;
     int64_t hfling_t;
@@ -420,6 +438,9 @@ void ui_render_game(int dirty);  /* fullscreen retro game */
 enum { SPLASH_START, SPLASH_OFF, SPLASH_RESTART, SPLASH_BYE };
 void ui_render_splash(int mode, double t, double out);
 int ui_bar_top(void);
+const char *ui_view_name(int v);
+int ui_render_camera(void);   /* only the camera's picture: 0 = all has to be drawn */
+int ui_map_square(void);
 /* the Android layout (droid_ui.h) */
 int droid_on(void);
 int *droid_scroll(void);

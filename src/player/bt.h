@@ -6,7 +6,8 @@
  * This module handles devices, pairing (it is the BlueZ agent), connecting,
  * stream detection and AVRCP track info/commands. All calls are asynchronous;
  * results arrive as events. Without libdbus (TM_BLUETOOTH unset) every
- * function is a no-op and bt_init() returns -1. */
+ * function goes to bt_phone.c instead: a phone with Android's Bluetooth library
+ * behind its helper bsp-bt, or nothing, and bt_init() returns -1. */
 #ifndef TM_BT_H
 #define TM_BT_H
 
@@ -60,6 +61,10 @@ typedef struct {
     char title[256], artist[256], album[256];
     int duration_ms, position_ms;
     int64_t position_at;
+    /* a phone with calls on a headset */
+    int headset;    /* a headset for calls is connected */
+    int call_sound; /* it has the sound of the call */
+    int key;        /* BTEV_KEY: KEY_ code of its button */
 } bt_state_t;
 
 extern bt_state_t BT;
@@ -71,6 +76,7 @@ enum {
     BTEV_TRACK = 8,        /* AVRCP track info changed */
     BTEV_SINK_CHANGED = 16, /* a speaker/headphone connected or disconnected */
     BTEV_MESSAGE = 32,     /* bt_take_message() has text for the user */
+    BTEV_KEY = 128,        /* a button on the headphones: BT.key */
     BTEV_PROMPT = 64,      /* BT.prompt appeared or went away */
 };
 
@@ -95,5 +101,15 @@ void bt_player(const char *method); /* AVRCP: Play, Pause, Next, Previous, Stop 
 int bt_position_ms(void);           /* extrapolated playback position */
 const bt_dev_t *bt_find(const char *addr);
 int bt_enabled(void); /* compiled with Bluetooth support */
+
+/* what plays, for the headphones' display; does nothing through BlueZ */
+typedef struct {
+    int state; /* 0 stopped, 1 plays, 2 pause */
+    double pos, dur;
+    const char *title, *artist, *album;
+} bt_now_t;
+void bt_now(const bt_now_t *n);
+void bt_call_state(int batt); /* calls, network or battery (percent) may have changed (see phone.h) */
+void bt_call_sound(int on);  /* the sound of the call to the headset, or back to the phone */
 
 #endif

@@ -65,12 +65,18 @@ static font_t *F(int bold, int size)
 static const char *view_names[V_COUNT] = { "Home",      "Now Playing", "Library",   "Videos",       "Retro Games",
                                             "YouTube",   "YouTube Music", "Android Auto", "Folders",   "Queue",
                                             "Playlists", "Devices",     "Bluetooth", "Network",      "Equalizer",
-                                            "Themes",    "Settings",     "Phone",         "Messages" };
+                                            "Themes",    "Settings",     "Phone",         "Messages", "Camera", "Photos", "Map" };
+
+const char *ui_view_name(int v)
+{
+    return view_names[CLAMP(v, 0, V_COUNT - 1)];
+}
 
 /* each menu's colour (icons on the sidebar and the Home tiles) */
 static const uint32_t view_hue[V_COUNT] = { 0x6C8CFF, 0x3DDC97, 0x5B9CFF, 0xFF7A59, 0xB36BFF, 0xFF4E45,
                                             0xFF5C8A, 0x34C3A0, 0xF2B544, 0x4FC3F7, 0x9C7CFF, 0x8FA3B8,
-                                            0x3D8BFF, 0x2EC4B6, 0xFF9F43, 0xE76BD6, 0x94A3B8, 0x34A853, 0x4285F4 };
+                                            0x3D8BFF, 0x2EC4B6, 0xFF9F43, 0xE76BD6, 0x94A3B8, 0x34A853, 0x4285F4,
+                                            0x5F7D95, 0xF4A03A, 0x2FA36B };
 
 /* ---------------- hit regions ---------------- */
 
@@ -3368,10 +3374,23 @@ static void dialog_texts(dlg_t *d, char *m)
         d->yes = "Delete";
         d->danger = 1;
         break;
+    case DLG_PHOTO_DELETE:
+        d->title = "Delete this photo?";
+        d->msg = "It is removed for good.";
+        d->yes = "Delete";
+        d->danger = 1;
+        break;
     case DLG_PIN:
         d->title = "SIM card locked";
         d->msg = "Type the PIN of the SIM card. After three wrong ones it is blocked.";
         d->yes = "Unlock";
+        break;
+    case DLG_APN:
+        d->title = "Access point";
+        snprintf(m, 700, "The name your mobile network gives for the internet, then a user name and password if it has them, with "
+                         "spaces between. Leave it empty to take it from the phone's list.");
+        d->msg = m;
+        d->yes = "Save";
         break;
     case DLG_USSD:
         d->title = "From the network";
@@ -3809,12 +3828,15 @@ static void draw_video_controls(surface_t *s)
         text(s, 1, 16, spx + S(12), cy - text_h(1, 16) / 2, 0xFFFF8A80u, "\xC3\x97", 0);
     hit_add(spx - S(22), cy - S(22), S(44), S(44), A_MUTE, 0, HIT_CONTENT);
     rx = spx - S(22);
+    int room = cx + 2 * st + bs / 2; /* not over the buttons (a turned picture is narrow); Options has both too */
     if (v->nsubch > 1 && W >= S(900)) {
         char cc[64];
         snprintf(cc, sizeof cc, "CC  %s", v->subch_label[v->subch]);
         int w2 = MIN(text_w(1, 15, cc) + S(32), S(200));
-        rx -= w2 + S(10);
-        vbutton(s, rx, cy - S(20), w2, S(40), cc, A_V_SUBS, 0, v->subch > 0);
+        if (rx - w2 - S(10) >= room) {
+            rx -= w2 + S(10);
+            vbutton(s, rx, cy - S(20), w2, S(40), cc, A_V_SUBS, 0, v->subch > 0);
+        }
     }
     if (v->tracks.n_audio > 1 && W >= S(900)) {
         const char *al = "Audio";
@@ -3822,8 +3844,10 @@ static void draw_video_controls(surface_t *s)
             if (v->tracks.audio_idx[k] == v->tracks.cur_audio)
                 al = v->tracks.audio_lang[k];
         int w2 = MIN(text_w(1, 15, al) + S(32), S(180));
-        rx -= w2 + S(10);
-        vbutton(s, rx, cy - S(20), w2, S(40), al, A_V_ATRACK, 0, 0);
+        if (rx - w2 - S(10) >= room) {
+            rx -= w2 + S(10);
+            vbutton(s, rx, cy - S(20), w2, S(40), al, A_V_ATRACK, 0, 0);
+        }
     }
 }
 
@@ -3856,6 +3880,13 @@ static void draw_video_osd(surface_t *s)
         draw_dialog(s);
 }
 
+static int osd_on(const char *sub)
+{
+    const vplay_t *v = &G.vp;
+    return v->controls || G.as.state == AS_PAUSED || v->upnext >= 0 || sub[0] || v->bubble[0] || v->sheet || G.dialog ||
+           (G.toast[0] && now_ms() <= G.toast_until);
+}
+
 /* video layer: the display controller shows and scales the picture; the
  * surface only holds what is drawn over it, on a transparent background, and
  * is redrawn only when that changes */
@@ -3867,12 +3898,9 @@ static struct {
 
 static int render_video_planes(surface_t *s, const vframe_t *f, int dirty)
 {
-    vplay_t *v = &G.vp;
     char sub[1024];
     sub_now(sub, sizeof sub);
-    int paused = G.as.state == AS_PAUSED;
-    int osd = v->controls || paused || v->upnext >= 0 || sub[0] || v->bubble[0] || v->sheet || G.dialog ||
-              (G.toast[0] && now_ms() <= G.toast_until);
+    int osd = osd_on(sub);
     int redraw = !VL.valid || !gfx_vlayer_active() || (dirty & (DIRTY_FULL | DIRTY_BAR)) || osd != VL.was_on ||
                  strcmp(sub, VL.sub);
     if (redraw) {
@@ -3947,6 +3975,18 @@ void ui_render_video(int dirty)
     hits_clear(HIT_CONTENT);
     hits_clear(HIT_BAR);
     hits_clear(HIT_DIALOG);
+    if (have && f.px) { /* nothing over the picture: straight to the screen */
+        char sub[1024];
+        sub_now(sub, sizeof sub);
+        int64_t t0 = now_ms();
+        if (!osd_on(sub) && !G.set.stats && gfx_show_picture(f.px, f.w, f.h, dirty & DIRTY_FULL) == 0) {
+            hit_add(0, 0, W, H, A_V_PICTURE, 0, HIT_CONTENT);
+            leave_video_planes();
+            video_note_show((double)(now_ms() - t0));
+            return;
+        }
+    }
+    int64_t t2 = now_ms();
     if (have && f.px && f.w > 0 && f.h > 0) {
         int dx = (W - f.w) / 2, dy = (H - f.h) / 2;
         if (dy > 0) { /* black bars only where the picture is not */
@@ -3972,6 +4012,7 @@ void ui_render_video(int dirty)
     draw_video_osd(s);
     leave_video_planes();
     gfx_present(0, 0, W, H);
+    video_note_step("drawing", (double)(now_ms() - t2));
 }
 
 #include "droid_ui.h"

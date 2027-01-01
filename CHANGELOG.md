@@ -23,8 +23,18 @@ were tried with a test server only.**
 - YouTube and YouTube Music, up to 480p.
 - The loudspeaker is louder: 4 dB more than the recording, with a limiter so that nothing
   clips, and the middle volume steps are no longer so quiet. Headphones are as before.
-- Wi-Fi with the networks saved in Android. Not yet: mobile data, Bluetooth,
-  cameras, GPS, standby.
+- Wi-Fi with the networks saved in Android, and mobile data of either SIM (off until it is
+  switched on; the access point can be changed).
+- **Videos use the phone's decoder chip** and go straight to the screen, turned or not.
+- **Camera** (back and front, flash, self-timer, volume key as shutter) and **Photos**.
+- **Map** with your position. Map pictures come from OpenStreetMap over the internet and are
+  kept on the phone (up to 150 MB). The position itself was not found yet: untested outdoors.
+- **Bluetooth** for headsets, speakers and cars: music with titles and keys, and calls. Switching on,
+  searching and pairing work; music and calls are not yet confirmed with a headset.
+- **Standby:** five seconds after the screen goes off the phone may sleep, when no music plays and
+  nothing is connected over Bluetooth. Calls, messages and the Home key wake it. Warnings at 15 and
+  5 % battery, and a clean power-off when it is empty. How long the battery lasts is not measured yet.
+- The Menu and Back buttons are lit while the screen is on, except beside a video or a game.
 - **New music player in the Android layout:** a first page with the newest albums and songs,
   song list with search, albums, queue, playlists, covers in every list, lyrics (from the song
   or from a `.lrc` file next to it, in time with the music) and a heart that fills the playlist
@@ -32,6 +42,9 @@ were tried with a test server only.**
 - **All boards: a video can be turned** to either side or upside down: the round button next to
   *Options* in the video player, *Options > Turn the picture*, or the key R. The choice is kept.
   A turned picture is drawn by the processor, without the video layer.
+- Videos on a plain framebuffer (the phone): a picture with nothing over it goes to the screen
+  in one step, turned or not, which took 4 ms instead of 17 to 20 ms on the phone, and the
+  decoder gives way to the thread that shows the pictures.
 - **All boards:** the Android layout can be chosen in *Settings > Layout*.
 - **All boards:** files copied to or deleted from a drive show up by themselves, without
   "Search for new music and videos".

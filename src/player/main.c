@@ -4,6 +4,7 @@
  * audio engine's eventfd and a signalfd). Decoding, output, scanning and
  * metadata probing run in their own threads (audio.c, library.c). */
 #include "app.h"
+#include "standby.h"
 #include "dc.h"
 #include "taxi.h"
 #include "input.h"
@@ -475,6 +476,10 @@ static void list_outputs(void)
         memset(o, 0, sizeof *o);
         snprintf(o->id, sizeof o->id, "bt:%s", d->addr);
         snprintf(o->label, sizeof o->label, "Bluetooth: %s", d->name[0] ? d->name : d->addr);
+        if (G.phone) {
+            str_copy(o->pcm[0], sizeof o->pcm[0], "bspbt");
+            continue;
+        }
         snprintf(o->pcm[0], sizeof o->pcm[0], "bluealsa:DEV=%s,PROFILE=a2dp", d->addr);
         snprintf(o->pcm[1], sizeof o->pcm[1], "bluealsa:DEV=%s", d->addr);
     }
@@ -1145,6 +1150,8 @@ static int yt_quality(void)
         return G.set.yt_maxh;
     if (!strcmp(board, "opi5plus") || !board[0])
         return 1080;
+    if (G.phone)
+        return 480; /* as many rows as its screen has */
     return G.set.v_hw && video_hw_h264_available() ? 720 : 480;
 }
 
@@ -2150,11 +2157,17 @@ static void bt_sinks_changed(void)
     }
     if (str_starts_with(G.set.output, "bt:") && !find_output(G.set.output)) {
         apply_output(); /* falls back to the default output until it reconnects */
+        audio_get_status(&G.as);
+        if (G.phone && !PHN.ncalls && G.as.state == AS_PLAYING)
+            toggle_play(); /* not suddenly out loud */
         toast("Bluetooth audio device disconnected \xE2\x80\x94 using the default output");
     }
     memcpy(prev, now, sizeof now);
     nprev = nnow;
 }
+
+static void on_key(int code, int val);
+static void bt_switch(void);
 
 static void handle_bt(void)
 {
@@ -2172,6 +2185,8 @@ static void handle_bt(void)
             bt_connect(G.set.output + 3);
         }
     }
+    if (ev & BTEV_KEY)
+        on_key(BT.key, 1), on_key(BT.key, 0);
     if (ev & BTEV_SINK_CHANGED)
         bt_sinks_changed();
     if (ev & BTEV_STREAM_START)
@@ -2358,7 +2373,7 @@ static void sysup_tick(void)
             G.sysup_state = SU_IDLE;
         if (G.sysup_state == SU_READY)
             toast(TM_PLAYER_NAME " %s is ready: restart to use it", G.sysup_ver);
-    } else if (now > sysup_next && NET.online && G.sysup_state != SU_READY && G.sysup_state != SU_NEW) {
+    } else if (now > sysup_next && NET.online && !NET.mobile && G.sysup_state != SU_READY && G.sysup_state != SU_NEW) {
         sysup_next = now + 24 * 3600 * 1000LL;
         sysup_start(0);
         sysup_asked = 0;
@@ -4269,7 +4284,7 @@ static void mouse_down(void)
             video_show_controls(2500);
         break;
     case A_THEME: theme_set(h.arg, 0); break;
-    case A_BT_POWER: bt_set_powered(!BT.powered); break;
+    case A_BT_POWER: bt_switch(); break;
     case A_BT_VISIBLE: bt_set_visible(!BT.discoverable); break;
     case A_BT_SCAN: bt_scan(!BT.discovering); break;
     case A_BT_FORGET:
@@ -4425,6 +4440,8 @@ static struct {
 
 static void phone_volume(int dir)
 {
+    if (!PHN.ncalls && camera_key())
+        return;
     if (phone_ringing()) { /* somebody calls: quiet, please */
         phone_ring_stop();
         return;
@@ -4452,7 +4469,9 @@ static void phone_screen(int on)
     if (PH.dark == !on)
         return;
     PH.dark = !on;
+    phone_screen_state(on);
     if (on) { /* draw first: the old picture is not seen */
+        standby_wake();
         G.dr.idle = now_ms();
         G.dirty |= DIRTY_FULL;
         if (gfx_ready() && !G.vp.active && !G.game_full && !G.dc_full)
@@ -4873,7 +4892,7 @@ static int periodic(void)
     }
     if (G.bt_ok && now - last_bt_tick >= 1000) {
         last_bt_tick = now;
-        STEP("bluetooth", bt_tick(); handle_bt());
+        STEP("bluetooth", bt_tick(); handle_bt(); bt_tell());
         if (live_now()) /* AVRCP position moves every second */
             G.dirty |= DIRTY_BAR;
     }
@@ -5046,6 +5065,9 @@ static int video_turn_test(const char *prefix)
         video_exit();
     }
     G.set.v_turn = 0;
+    int bad = gfx_turn_test();
+    printf("video turned: %d pixels in the wrong place\n", bad);
+    rc |= bad != 0;
     rc |= gfx_turn() != 0 || gfx_surface()->w != pw;
     G.view = V_HOME;
     free(vp);
@@ -5613,6 +5635,8 @@ static void usage(void)
            "  --data DIR          settings/playlists directory (default /data/tinymusic)\n"
            "  --media DIR         treat DIR as connected storage (desktop testing; repeatable)\n"
            "  --no-display        run without a screen (keyboard control only)\n"
+           "  --open WHAT         start with a view (\"Map\") or a video file\n"
+           "  --silent            without sound; the volume set stays as it is\n"
            "  --render-test PFX   render every view off-screen to PFX-<view>.ppm and exit\n"
            "  --size WxH          resolution for --render-test (default 1920x1080)\n"
            "  --decode-test F...  decode files without audio output and report\n"
@@ -5621,6 +5645,7 @@ static void usage(void)
            "  --game-test ROM N [PPM]  run a Game Boy ROM for N frames without a screen\n"
            "  --library-test DIR  check that files copied into DIR show up by themselves\n"
            "  --phone-test DIR    check the message, call and contact stores in an empty DIR\n"
+           "  --photo-test DIR    read the pictures of tests/make-photos.py; places and pixels of the map\n"
            "  --ring-test VOL     play the message tone on a phone, VOL 0..100\n"
            "  --taxi-test [PPM]   run the built-in Cab Rush game without a screen and report\n"
            "  --touch-driver-test DIR  switch touch drivers in the fake sysfs of TM_SYSFS\n"
@@ -5641,7 +5666,8 @@ int main(int argc, char **argv)
     setvbuf(stderr, NULL, _IOLBF, 0);
 
     const char *data = getenv("TINYMUSIC_DATA") ? getenv("TINYMUSIC_DATA") : "/data/tinymusic";
-    const char *render_prefix = NULL;
+    const char *render_prefix = NULL, *open_what = NULL;
+    int silent = 0;
     int rw = 1920, rh = 1080, decode_from = 0, video_test = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--data") && i + 1 < argc)
@@ -5672,6 +5698,12 @@ int main(int argc, char **argv)
             return lib_selftest(argv[i + 1]);
         } else if (!strcmp(argv[i], "--phone-test") && i + 1 < argc) {
             return phone_selftest(argv[i + 1]);
+        } else if (!strcmp(argv[i], "--open") && i + 1 < argc) {
+            open_what = argv[++i];
+        } else if (!strcmp(argv[i], "--silent")) {
+            silent = 1;
+        } else if (!strcmp(argv[i], "--photo-test") && i + 1 < argc) {
+            return photos_selftest(argv[i + 1]) + map_selftest() > 0;
         } else if (!strcmp(argv[i], "--ring-test") && i + 1 < argc) {
             phone_ring(TONE_MESSAGE, CLAMP(atoi(argv[i + 1]), 0, 100), 0);
             usleep(2500000);
@@ -5743,6 +5775,15 @@ int main(int argc, char **argv)
         G.set.layout = LAYOUT_ANDROID;
     }
     phone_init(G.data_ok ? G.data_dir : NULL, G.phone);
+    if (G.phone && G.data_ok) {
+        char md[600];
+        snprintf(md, sizeof md, "%s/map", G.data_dir);
+        map_init(md);
+    }
+    if (G.phone) {
+        phone_radio(!G.set.airplane);
+        phone_data(G.set.data_on, G.set.data_roam, G.set.apn);
+    }
     net_keep_looking = G.phone;
     G.theme_idx = theme_find(G.set.theme);
     yt_set_audio_quality(G.set.yt_aq);
@@ -5767,7 +5808,7 @@ int main(int argc, char **argv)
     video_init();
     audio_init();
     apply_output();
-    audio_set_volume(G.set.volume, G.set.muted);
+    audio_set_volume(G.set.volume, G.set.muted || silent);
     if (render_prefix) { /* show a non-flat curve in the screenshot */
         eq_select_preset(4);
         G.settings_due = 0;
@@ -5782,6 +5823,8 @@ int main(int argc, char **argv)
         }
         input_init(G.appliance);
         G.bt_ok = bt_init(TM_PLAYER_NAME) >= 0;
+        if (G.phone && G.bt_ok && G.set.bt_on)
+            bt_set_powered(1);
         handle_bt();
     }
 
@@ -5806,8 +5849,16 @@ int main(int argc, char **argv)
     G.running = 1;
     G.dirty = DIRTY_FULL;
     fprintf(stderr, "tinymusic: started\n");
+    if (G.phone && G.appliance)
+        standby_init();
+    if (open_what && open_what[0] == '/')
+        video_start(open_what, 0);
+    else if (open_what)
+        for (int v = 1; v < V_COUNT; v++)
+            if (!strcasecmp(ui_view_name(v), open_what))
+                set_view(v);
 
-    struct pollfd pfd[26];
+    struct pollfd pfd[32];
     while (G.running) {
         int timeout = periodic();
         int phone_wait = phone_keys_tick(timeout);
@@ -5839,8 +5890,8 @@ int main(int argc, char **argv)
                 ui_render_aa(G.dirty);
             else if (G.vp.active)
                 ui_render_video(G.dirty);
-            else
-                ui_render(G.dirty & DIRTY_FULL);
+            else if (G.view != V_CAMERA || !(G.dirty & DIRTY_VIDEO) || (G.dirty & DIRTY_FULL) || !ui_render_camera())
+                ui_render(G.dirty & (DIRTY_FULL | (G.view == V_CAMERA ? DIRTY_VIDEO : 0)));
             G.dirty = 0;
         }
         if (G.vp.active && G.as.state == AS_PLAYING) {
@@ -5871,6 +5922,11 @@ int main(int argc, char **argv)
         pfd[n++] = (struct pollfd){ .fd = games_event_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = dc_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = phone_fd(), .events = POLLIN };
+        int apps0 = n;
+        pfd[n++] = (struct pollfd){ .fd = cam_fd(), .events = POLLIN };
+        pfd[n++] = (struct pollfd){ .fd = photos_fd(), .events = POLLIN };
+        pfd[n++] = (struct pollfd){ .fd = map_fd(), .events = POLLIN };
+        pfd[n++] = (struct pollfd){ .fd = gps_fd(), .events = POLLIN };
         int in0 = n;
         n += input_pollfds(pfd + n, (int)ARRAY_LEN(pfd) - n);
 
@@ -5907,6 +5963,8 @@ int main(int argc, char **argv)
             dc_finish();
         if (pfd[9].revents)
             STEP("phone", phone_dispatch());
+        if (pfd[apps0].revents || pfd[apps0 + 1].revents || pfd[apps0 + 2].revents || pfd[apps0 + 3].revents)
+            STEP("apps", apps_events());
         STEP("input", input_dispatch(pfd + in0, n - in0, on_input, NULL));
     }
 

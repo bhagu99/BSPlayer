@@ -10,28 +10,12 @@
 
 bt_state_t BT;
 
-#ifndef TM_BLUETOOTH
+#ifdef TM_BLUETOOTH /* without D-Bus: bt_phone.c */
 
-int bt_init(const char *alias) { (void)alias; return -1; }
-int bt_fd(void) { return -1; }
-void bt_dispatch(void) {}
-void bt_tick(void) {}
-unsigned bt_take_events(void) { return 0; }
-const char *bt_take_message(void) { return ""; }
-void bt_set_powered(int on) { (void)on; }
-void bt_set_visible(int on) { (void)on; }
-void bt_scan(int on) { (void)on; }
-void bt_activate(const char *addr) { (void)addr; }
-void bt_connect(const char *addr) { (void)addr; }
-void bt_remove(const char *addr) { (void)addr; }
-int bt_forget_all(void) { return 0; }
-void bt_player(const char *method) { (void)method; }
-void bt_prompt_answer(int accept) { (void)accept; }
-int bt_position_ms(void) { return 0; }
-const bt_dev_t *bt_find(const char *addr) { (void)addr; return NULL; }
-int bt_enabled(void) { return 0; }
+void bt_now(const bt_now_t *n) { (void)n; }
+void bt_call_state(int batt) { (void)batt; }
+void bt_call_sound(int on) { (void)on; }
 
-#else /* TM_BLUETOOTH */
 
 #include <dbus/dbus.h>
 

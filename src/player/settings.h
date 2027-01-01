@@ -39,6 +39,9 @@ typedef struct {
     int light;      /* light colours */
     int screen_off; /* seconds without a touch until the screen goes off (phones), 0 = never */
     int ring_vol, vibrate;
+    int bt_on; /* a phone: Bluetooth is switched on (elsewhere BlueZ remembers it) */
+    int data_on, data_roam, airplane; /* mobile data; data in foreign networks; the phone's radio off */
+    char apn[200];     /* access point "NAME USER PASSWORD", "" = from Android's list */
     int android_once; /* a phone was switched to the Android layout (once; the user may leave it) */
 } settings_t;
 

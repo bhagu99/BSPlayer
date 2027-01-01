@@ -84,6 +84,16 @@ int settings_load(settings_t *s, const char *file)
             s->ring_vol = CLAMP(atoi(v), 0, 100);
         else if (!strcmp(k, "vibrate"))
             s->vibrate = atoi(v) != 0;
+        else if (!strcmp(k, "bt_on"))
+            s->bt_on = atoi(v) != 0;
+        else if (!strcmp(k, "data_on"))
+            s->data_on = atoi(v) != 0;
+        else if (!strcmp(k, "data_roam"))
+            s->data_roam = atoi(v) != 0;
+        else if (!strcmp(k, "airplane"))
+            s->airplane = atoi(v) != 0;
+        else if (!strcmp(k, "apn"))
+            str_copy(s->apn, sizeof s->apn, v);
         else if (!strcmp(k, "android_once"))
             s->android_once = atoi(v) != 0;
         else if (!strcmp(k, "layout"))
@@ -140,6 +150,7 @@ int settings_save(const settings_t *s, const char *file)
     sb_printf(&sb, "brightness=%d\nlayout=%d\n", s->brightness, s->layout);
     sb_printf(&sb, "light=%d\nscreen_off=%d\nring_vol=%d\nvibrate=%d\nandroid_once=%d\n", s->light, s->screen_off, s->ring_vol, s->vibrate,
               s->android_once);
+    sb_printf(&sb, "bt_on=%d\ndata_on=%d\ndata_roam=%d\nairplane=%d\napn=%s\n", s->bt_on, s->data_on, s->data_roam, s->airplane, s->apn);
     sb_printf(&sb, "eq_on=%d\neq_preset=%d\neq_gains=", s->eq_on, s->eq_preset);
     for (int b = 0; b < EQ_BANDS; b++)
         sb_printf(&sb, b ? ",%d" : "%d", s->eq_gains[b]);

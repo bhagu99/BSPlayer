@@ -1,0 +1,37 @@
+#!/bin/sh
+# The mobile network's address, from bsp-phone:
+#   mobile up INTERFACE ADDRESS [DNS...]    |    mobile down INTERFACE
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+IF=$2
+resolv() {
+	cat /tmp/resolv.conf.* > /tmp/resolv.conf.new 2>/dev/null
+	mv /tmp/resolv.conf.new /tmp/resolv.conf
+}
+case "$1" in
+up)
+	ip=${3%%/*}
+	shift 3
+	ifconfig "$IF" "$ip" netmask 255.255.255.255 up || exit 1
+	while route del default dev "$IF" 2>/dev/null; do :; done
+	# after the cable (10) and Wi-Fi (20)
+	route add default dev "$IF" metric 30 || exit 1
+	: > "/tmp/resolv.conf.$IF"
+	n=0
+	for d in "$@"; do
+		case "$d" in '' | 0.0.0.0 | ::) continue ;; esac
+		echo "nameserver $d" >> "/tmp/resolv.conf.$IF"
+		n=1
+	done
+	# some networks give none (BSNL: 0.0.0.0)
+	[ $n = 1 ] || printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' >> "/tmp/resolv.conf.$IF"
+	resolv
+	pidof ntpd > /dev/null || ntpd -p pool.ntp.org -p time.google.com -p time.cloudflare.com
+	;;
+down)
+	while route del default dev "$IF" 2>/dev/null; do :; done
+	ifconfig "$IF" 0.0.0.0 down 2>/dev/null
+	rm -f "/tmp/resolv.conf.$IF"
+	resolv
+	;;
+esac
+exit 0

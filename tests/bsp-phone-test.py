@@ -32,7 +32,7 @@ class Modem:
 
     def __init__(s, name, card):
         s.card, s.calls, s.got, s.c, s.buf = card, [], [], None, b""
-        s.fail = {}
+        s.fail, s.reg, s.up, s.datasim, s.radio, s.later = {}, "1", 0, None, 1, []
         s.l = socket.socket(socket.AF_UNIX)
         s.l.bind(f"{D}/{name}")
         s.l.listen(1)
@@ -42,6 +42,9 @@ class Modem:
         m = struct.pack(">I", len(b)) + b
         s.c.sendall(m[:7])
         s.c.sendall(m[7:])
+
+    def dcall(s):
+        return struct.pack("<4i", 0, -1, 1, 2) + ps("IP") + ps("rmnet0") + ps("10.20.30.40/32") + ps("10.0.0.1 10.0.0.2") + ps("10.20.30.41")
 
     def news(s, what, data=b""):
         s.send(struct.pack("<ii", 1, what) + data)
@@ -70,9 +73,30 @@ class Modem:
         elif req == 19:
             return i(9, 0, -1, -1, -1, -1, -1)
         elif req == 20:
-            return i(4) + ps("1" if s.card else "2") + ps("00A1") + ps("0000BEEF") + ps("3")
+            return i(4) + ps(s.reg if s.card else "2") + ps("00A1") + ps("0000BEEF") + ps("3")
         elif req == 22:
             return i(3) + ps("BSNL Mobile" if s.card else "") + ps("BSNL") + ps("40455")
+        elif req == 11:
+            return ps("404550123456789")
+        elif req == 21:
+            return i(4) + ps(s.reg if s.datasim == b"BRCM\x000" else "0") + ps("00A1") + ps("0000BEEF") + ps("3")
+        elif req == 27:
+            p, v = 4, []
+            for _ in range(7):
+                t, p = gs(a, p)
+                v.append(t)
+            s.asked_data = v
+            if v[2] != "internet.good":
+                return i(6, 1, 33, -1, 0, 0) + ps("IP") + ps("") * 4
+            s.up = 1
+            return i(6, 1) + s.dcall()
+        elif req == 23:
+            s.radio = struct.unpack_from("<2i", a)[1]
+            s.later.append((1000, struct.pack("<i", 10 if s.radio else 0)))
+        elif req == 59: # which card has data: taken only while the radio is off
+            s.datasim = a[4:10] if not s.radio and struct.unpack_from("<i", a)[0] == 6 else s.datasim
+        elif req == 57:
+            return i(6, s.up) + (s.dcall() if s.up else b"")
         elif req == 25:
             return i(7) + ps(None) + i(0)
         return b""
@@ -90,12 +114,25 @@ class Modem:
             b, s.buf = s.buf[4:4 + n], s.buf[4 + n:]
             req, ser = struct.unpack_from("<2i", b)
             s.got.append((req, b[8:]))
-            e = s.fail.pop(req, 0)
+            e = s.fail.pop(req, 0) or (9 if req == 27 and s.datasim != b"BRCM\x000" else 0)
             s.send(struct.pack("<3i", 0, ser, e) + (b"" if e else s.reply(req, b[8:])))
+            while s.later:
+                s.news(*s.later.pop())
 
 
 m0, m1 = Modem("rild", 1), Modem("rild1", 0)
-args = [sys.argv[1], "--dir", D, "--sock", f"{D}/s", "--spool", f"{D}/spool", "--ctl", f"{D}/none"]
+open(f"{D}/apns", "w").write("""<?xml version="1.0"?><apns version="8">
+<!-- <apn carrier="x" mcc="404" mnc="55" apn="commented.out" type="default"/> -->
+<apn carrier="A MMS" mcc="404" mnc="55" apn="mms.only" type="mms" />
+<apn carrier="B" mcc="404" mnc="550" apn="other.network" type="default"/>
+<apn carrier="C old" mcc="404" mnc="55" apn="internet.old" type="default,supl" />
+<apn carrier="D" mcc="404"
+     mnc="55" apn="internet.good" user="u1" password="p1" authtype="1" type="default" /></apns>""")
+HEAD = "Iface\tDestination\tGateway\n"
+open(f"{D}/route", "w").write(HEAD + "wlan0\t00000000\t0101A8C0\n")
+open(f"{D}/mobile", "w").write(f'#!/bin/sh\necho "$@" >> {D}/mobile.log\n')
+os.chmod(f"{D}/mobile", 0o755)
+args = [sys.argv[1], "--apns", f"{D}/apns", "--route", f"{D}/route", "--root", "", "--mobile", f"{D}/mobile", "--dir", D, "--sock", f"{D}/s", "--spool", f"{D}/spool", "--ctl", f"{D}/none"]
 err = open(f"{D}/err", "w")
 p = subprocess.Popen(args, stderr=err)
 cl, lines, cbuf = None, [], b""
@@ -103,8 +140,8 @@ cl, lines, cbuf = None, [], b""
 
 def turn(t):
     global cl, cbuf
-    end = time.time() + t
-    while time.time() < end:
+    end = time.monotonic() + t
+    while time.monotonic() < end:
         if cl is None and os.path.exists(f"{D}/s"):
             try:
                 cl = socket.socket(socket.AF_UNIX)
@@ -123,8 +160,8 @@ def turn(t):
 
 def want(start, t=3.0):
     """waits for a line that begins like this; takes the lines up to it"""
-    end = time.time() + t
-    while time.time() < end:
+    end = time.monotonic() + t
+    while time.monotonic() < end:
         for k, l in enumerate(lines):
             if l.startswith(start):
                 del lines[:k + 1]
@@ -142,8 +179,8 @@ def asked(req):
     return [a for r, a in m0.got if r == req]
 
 
-end = time.time() + 5
-while cl is None and time.time() < end:
+end = time.monotonic() + 5
+while cl is None and time.monotonic() < end:
     turn(0.1)
 turn(1.0)
 s0 = [l for l in lines if l.startswith("sim\t0")]
@@ -220,6 +257,51 @@ check("code sent", asked(29) and gs(asked(29)[0], 0)[0] == "*123#")
 m0.news(1006, struct.pack("<i", 2) + ps("0") + ps("Balance\nRs 10"))
 l = want("ussd\t")
 check("answer to the code", l == "ussd\t0\tBalance\\nRs 10", l)
+
+cmd("screen", 0)
+check("the modem knows that the screen is off", asked(61) and struct.unpack("<2i", asked(61)[-1]) == (1, 0))
+cmd("screen", 1)
+check("and on again", struct.unpack("<2i", asked(61)[-1]) == (1, 1))
+
+# mobile data
+def mob():
+    return open(f"{D}/mobile.log").read().splitlines() if os.path.exists(f"{D}/mobile.log") else []
+
+
+lines.clear()
+turn(1.2)
+check("no data unless switched on", not asked(27) and not asked(11))
+cmd("data", 1, 0, 0)
+check("not while Wi-Fi is there", want("data\t0\t1\t3G\t\tWi-Fi is used", 9) is not None and not asked(27), lines)
+open(f"{D}/route", "w").write(HEAD)
+check("connected", want("data\t0\t3\t3G\tinternet.good", 50) is not None, lines)
+check("the list's access points, one after the other", [gs(a, gs(a, gs(a, 4)[1])[1])[0] for a in asked(27)] == ["internet.old", "internet.good"])
+check("the radio off, the card for data, the radio on", [(r, a[4:8] if r == 23 else a[4:10]) for r, a in m0.got if r in (23, 59)][-3:] == [(23, b"\0" * 4), (59, b"BRCM\x000"), (23, b"\1\0\0\0")], [x for x in m0.got if x[0] in (23, 59)])
+check("user name, password and kind", m0.asked_data[2:] == ["internet.good", "u1", "p1", "1", "IP"], m0.asked_data)
+check("address and name servers", mob() == ["up rmnet0 10.20.30.40/32 10.0.0.1 10.0.0.2"], mob())
+m0.up = 0
+m0.news(1010, struct.pack("<2i", 6, 0))
+check("ended by the network", want("data\t0\t1\t3G", 3) is not None and mob()[-1] == "down rmnet0", lines)
+check("and connected again", want("data\t0\t3", 8) is not None, lines)
+m0.reg = "5"
+m0.news(1002)
+check("off when roaming", want("data\t0\t1\t3G\tinternet.good\tOff abroad", 4) is not None and asked(41) and gs(asked(41)[-1], 4)[0] == "1", lines)
+cmd("data", 1, 1, 0)
+check("roaming allowed", want("data\t0\t3", 5) is not None, lines)
+m0.reg = "1"
+open(f"{D}/route", "w").write(HEAD + "wlan0\t00000000\t0101A8C0\n")
+check("off a little after Wi-Fi comes", want("data\t0\t1\t3G\tinternet.good\tWi-Fi is used", 10) is not None, lines)
+open(f"{D}/route", "w").write(HEAD)
+cmd("apn", "typed.in", "", "")
+check("an access point typed in", want("data\t0\t1\t3G\ttyped.in\tThe access point name is not right", 10) is not None, lines)
+cmd("data", 0, 0, 0)
+check("switched off", want("data\t0\t0", 3) is not None, lines)
+n = len(asked(27))
+turn(1.5)
+check("stays off", len(asked(27)) == n)
+e = open(f"{D}/err").read()
+check("the card's number is not in the log", "0123456789" not in e and "40455" not in e)
+
 m0.c.close()  # the modem service restarts
 m0.c = None
 l = want("sim\t0\t-1")

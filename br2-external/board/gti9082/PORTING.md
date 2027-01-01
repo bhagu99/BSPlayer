@@ -5,7 +5,9 @@ calls, messages, Android layout) confirmed by the owner. Since 1.16.0 BSPlayer i
 start partition.** Tested on the phone: installing and updating with the Windows file, Wi-Fi (joined 10 s after it is
 switched on), an update over the air from a test server, going back by itself after an update that does not run,
 Android once and back. Not tried: *Remove* and *online* in the Windows file, an update from a real release, starting
-with Home while charging (the files for it are the same as Android's). YouTube search, streams and decoding work on it; no mobile data or Bluetooth yet. The
+with Home while charging (the files for it are the same as Android's). YouTube search, streams and decoding work on it, and so do mobile data,
+the decoder chip, both cameras, the map and switching the screen's power off and on. **Open:** music and calls over
+Bluetooth, a position from GPS, deep sleep without the cable, a real call and a real message. The
 UbiSlate kit must not be used on this phone.
 
 **Goal (2027-01-01):** BSPlayer is the system. Android's interface and apps are gone, and Bluetooth, calls,
@@ -125,6 +127,39 @@ rild, rild1  <--Android's modem protocol-->  bsp-phone  <--text lines, /run/phon
 every board. Look: Android 17, Material 3 Expressive. Fonts and icons are Google's free ones (`assets/android`, OFL and
 Apache 2.0). Most screens are drawn in 4 to 16 ms on this phone, quick settings in 90 ms the first time (the blur).
 
+## Phases 3 to 5: helpers for Android's closed libraries
+
+| Program | Library | Socket (abstract) |
+|---|---|---|
+| `bsp-codec` | `libmediandk.so`: H.264 decoder of the chip | `bspcodec`, player: `phdec.c` |
+| `bsp-bt` | `bluetooth.default.so` | `bspbt`, player: `bt_phone.c` |
+| `bsp-cam` | Android's `camera` module; starts `/system/bin/tvserver` itself, without it there is no picture | `bspcam`, player: `camera.c` |
+| `bsp-gps` | Android's `gps` module, `glgps` | `bspgps`, player: `map.c` |
+
+- They are built against Android's C library (`dev/bionic.sh`, `src/android.h`) and run outside of BSPlayer's folder.
+  `start` keeps them running; only root may connect.
+- **Mobile data** is made by `bsp-phone` and `/usr/lib/tinymusic/mobile`. Which card has data is chosen with the
+  closed request 59, and the modem takes it only while the radio is off.
+- **Screen:** `fb0` needs `FBIOPAN_DISPLAY` after every change. It takes 6.4 ms, so pictures of a video have it done
+  by a thread of its own. 45 s of a 1080p video: 13 pictures dropped in the first second, then none.
+- **Map:** OpenStreetMap's tiles, four at a time, fetched again after 60 days, 150 MB at most. `dev/build-deps.sh` builds FFmpeg with zlib:
+  without it there is no PNG and the map stays empty.
+- The light of Menu and Back is `backlight/touchkey-led`. Screen sleep does not change it: the player does.
+
+## Phase 6: standby
+
+- The kernel (`CONFIG_CAPRI_DELAYED_PM_INIT`) does not save any power until `1` is written to
+  `/sys/module/capri_pwr_mgr/parameters/pm_late_init`. Android does it after its start; here `start` does, 20 s later.
+  Before that `/sys/power/state` is empty.
+- `mem` in `/sys/power/state` switches screen and touch panel off (180 ms), `on` brings them back (20 ms). In between
+  the kernel waits up to a second for whoever draws to stop: reading `wait_for_fb_sleep` is the answer. `standby.c`.
+- Deep sleep comes when nobody holds a wake lock. `bsplayer` (the player) is released while the screen is dark, nothing
+  plays, no call is on and no Bluetooth device is connected. `bspphone` is held for 5 s when a call or message comes.
+- **With the data cable connected the kernel holds `usb_accy` and `spa_charge`**, so deep sleep can only be tried
+  without it. `player.log` then says at the next waking: `standby: ... it was off for 600 s, 590 s of that in deep sleep`.
+- The modem is told when the screen is off (request 61) and then reports no signal changes.
+- Two taps do not wake the phone from standby: the touch panel is off. Home and the volume keys do.
+
 ## What was tried without Android's interface
 
 On the phone, 2027-01-01, with `zygote` and `surfaceflinger` stopped. AICP 10, Android 5.1.1, Linux
@@ -196,7 +231,7 @@ power button is broken; not tried after a battery pull). Try both Volume keys fo
 
 ## Phases
 
-Each ends with a test on the phone. Android stays installed.
+All are written; what is open is listed at the top. Each ends with a test on the phone. Android stays installed.
 
 1. Start from recovery without Android's interface: screen, touch, keys, speaker and headphones, music, adb
 2. **Calls and SMS**, early because calls are the biggest risk. One real call and one real SMS
@@ -208,6 +243,10 @@ Each ends with a test on the phone. Android stays installed.
 ## Smaller facts
 
 - `fb0` reports 0x0 until a program opens it.
+- Videos turned to the side lost 9 to 13 % of their pictures (480p, 24 and 25 a second): drawing, turning and
+  copying one picture took 17 to 20 ms, next to about 23 ms decoding and 18 ms scaling and colours on two cores. Turned
+  with NEON straight into `fb0` (`src/player/turn.h`) it is 4 ms. Measured in the hidden half of `fb0`
+  (480x1600, only the first 800 lines are shown).
 - `rild` accepts only user `radio` (1001); Bluetooth runs as 1002 with group 3008. CyanogenMod changed the
   Bluetooth interface: use the `bluetooth.h` of CyanogenMod 12.1, not Android's.
 - The player's screens fit at 480x800. Home (102) goes to the home screen, Menu (139) shows the recent apps.

@@ -6,6 +6,7 @@
  * normal RAM; only changed regions are copied to the (write-combined) scanout
  * buffer, which keeps CPU use low on the Pi 3. */
 #include "gfx.h"
+#include "turn.h"
 #include "util.h"
 
 #include <dirent.h>
@@ -281,11 +282,8 @@ static void fb_mtk_mode(int fd, struct fb_var_screeninfo *v)
         LOG("gfx: mtkfb refuses 32 bpp: %s", strerror(errno));
 }
 
-/* shows what was written to the framebuffer */
-static void fb_flush(void)
+static void fb_pan(void)
 {
-    if (!X.mtk)
-        return;
     int64_t t0 = now_ms();
     X.var.xoffset = X.var.yoffset = 0;
     X.var.activate = FB_ACTIVATE_NOW;
@@ -296,6 +294,69 @@ static void fb_flush(void)
         LOG("gfx: FBIOPAN_DISPLAY: %s", strerror(errno));
     if (X.npan == 100)
         LOG("gfx: FBIOPAN_DISPLAY takes %.1f ms on average", X.pan_ms / X.npan);
+}
+
+/* a thread that waits for the screen while the next picture of a video is made ready */
+static struct {
+    pthread_mutex_t lk;
+    pthread_cond_t cv;
+    int started, want, busy;
+} PAN = { .lk = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
+
+static void *pan_main(void *u)
+{
+    (void)u;
+    pthread_mutex_lock(&PAN.lk);
+    for (;;) {
+        while (!PAN.want)
+            pthread_cond_wait(&PAN.cv, &PAN.lk);
+        PAN.want = 0;
+        PAN.busy = 1;
+        pthread_mutex_unlock(&PAN.lk);
+        fb_pan();
+        pthread_mutex_lock(&PAN.lk);
+        PAN.busy = 0;
+        pthread_cond_broadcast(&PAN.cv);
+    }
+    return NULL;
+}
+static void pan_wait(void)
+{
+    if (!PAN.started)
+        return;
+    pthread_mutex_lock(&PAN.lk);
+    while (PAN.want || PAN.busy)
+        pthread_cond_wait(&PAN.cv, &PAN.lk);
+    pthread_mutex_unlock(&PAN.lk);
+}
+
+/* shows what was written to the framebuffer */
+static void fb_flush(void)
+{
+    if (!X.mtk)
+        return;
+    pan_wait();
+    fb_pan();
+}
+/* the same, without waiting for the screen */
+static void fb_flush_later(void)
+{
+    if (!X.mtk)
+        return;
+    if (!PAN.started) {
+        pthread_t t;
+        PAN.started = pthread_create(&t, NULL, pan_main, NULL) == 0;
+        if (PAN.started)
+            pthread_detach(t);
+        else {
+            fb_pan();
+            return;
+        }
+    }
+    pthread_mutex_lock(&PAN.lk);
+    PAN.want = 1;
+    pthread_cond_broadcast(&PAN.cv);
+    pthread_mutex_unlock(&PAN.lk);
 }
 
 static int fb_try(const char *dev)
@@ -406,6 +467,7 @@ void gfx_shutdown(void)
 {
     if (X.backend == BK_DRM)
         vlayer_shutdown();
+    pan_wait();
     if (X.map)
         munmap(X.map, X.map_size);
     if (X.fd >= 0)
@@ -471,27 +533,6 @@ void gfx_turn_point(int *x, int *y)
     case 180: *x = 65535 - a, *y = 65535 - b; break;
     case 270: *x = 65535 - b, *y = a; break;
     }
-}
-
-/* the turned picture onto the screen's surface, in small squares: reading along
- * one of the two is always across the memory */
-static void turn_copy(void)
-{
-    enum { B = 16 };
-    const surface_t *t = &TURN.s;
-    for (int by = 0; by < t->h; by += B)
-        for (int bx = 0; bx < t->w; bx += B) {
-            int x1 = MIN(bx + B, t->w), y1 = MIN(by + B, t->h);
-            for (int y = by; y < y1; y++) {
-                const uint32_t *p = t->px + (size_t)y * t->stride;
-                uint32_t *o = TURN.deg == 90    ? X.s.px + (size_t)bx * X.s.stride + (t->h - 1 - y)
-                              : TURN.deg == 270 ? X.s.px + (size_t)(t->w - 1 - bx) * X.s.stride + y
-                                                : X.s.px + (size_t)(t->h - 1 - y) * X.s.stride + (t->w - 1 - bx);
-                int step = TURN.deg == 90 ? X.s.stride : TURN.deg == 270 ? -X.s.stride : -1;
-                for (int x = bx; x < x1; x++, o += step)
-                    *o = p[x];
-            }
-        }
 }
 
 static inline uint32_t dim_px(uint32_t p);
@@ -592,10 +633,65 @@ static void cursor_draw(void)
     X.cur_dy = X.cur_y;
 }
 
+/* the picture of a video on the screen without the surface between */
+static struct {
+    int on, w, h, deg;
+} DIRECT;
+
+/* the screen's memory takes the surface's pixels as they are, and nothing is drawn over them */
+static int direct_ok(void)
+{
+    return X.backend == BK_FB && X.map && !X.released && X.bpp == 32 && X.roff == 16 && X.goff == 8 &&
+           X.boff == 0 && X.pitch % 4 == 0 && X.dimq >= 256 && !X.cur_vis && !X.cur_drawn;
+}
+
+/* the pixels of a picture have 255 in the alpha byte */
+int gfx_show_picture(const uint32_t *px, int w, int h, int all)
+{
+    int deg = TURN.deg, q = deg == 90 || deg == 270;
+    int pw = q ? h : w, ph = q ? w : h; /* on the screen */
+    if (!direct_ok() || !px || w < 1 || h < 1 || pw > X.s.w || ph > X.s.h)
+        return -1;
+    int ds = X.pitch / 4, sw = q ? X.s.h : X.s.w, sh = q ? X.s.w : X.s.h;
+    int lx = (sw - w) / 2, ly = (sh - h) / 2; /* where the surface would have it */
+    int dx = deg == 90 ? sh - h - ly : deg == 270 ? ly : deg == 180 ? sw - w - lx : lx;
+    int dy = deg == 90 ? lx : deg == 270 ? sw - w - lx : deg == 180 ? sh - h - ly : ly;
+    static int told;
+    if (!told && X.fd >= 0) {
+        told = 1;
+        LOG("gfx: the pictures of videos go straight to the screen while nothing is drawn over them");
+    }
+    uint32_t *m = (uint32_t *)(void *)X.map;
+    if (all || !DIRECT.on || DIRECT.w != w || DIRECT.h != h || DIRECT.deg != deg) /* black around it, once */
+        for (int y = 0; y < X.s.h; y++) {
+            uint32_t *o = m + (size_t)y * ds;
+            int in = y >= dy && y < dy + ph, l = in ? dx : X.s.w, r = in ? dx + pw : X.s.w;
+            for (int x = 0; x < l; x++)
+                o[x] = 0xFF000000u;
+            for (int x = r; x < X.s.w; x++)
+                o[x] = 0xFF000000u;
+        }
+    m += (size_t)dy * ds + dx;
+    if (deg)
+        turn_px(px, w, w, h, deg, m, ds);
+    else
+        for (int y = 0; y < h; y++)
+            memcpy(m + (size_t)y * ds, px + (size_t)y * w, (size_t)w * 4);
+    DIRECT.on = 1, DIRECT.w = w, DIRECT.h = h, DIRECT.deg = deg;
+    fb_flush_later();
+    return 0;
+}
+
 void gfx_present(int x, int y, int w, int h)
 {
+    DIRECT.on = 0;
+    if (TURN.deg && !X.mtk && direct_ok()) { /* onto the screen at once; the alpha byte has to be right on the others */
+        turn_px(TURN.s.px, TURN.s.stride, TURN.s.w, TURN.s.h, TURN.deg, (uint32_t *)(void *)X.map, X.pitch / 4);
+        fb_flush();
+        return;
+    }
     if (TURN.deg) {
-        turn_copy();
+        turn_px(TURN.s.px, TURN.s.stride, TURN.s.w, TURN.s.h, TURN.deg, X.s.px, X.s.stride);
         x = y = 0, w = X.s.w, h = X.s.h;
     }
     if (!X.map || X.released)
@@ -606,6 +702,57 @@ void gfx_present(int x, int y, int w, int h)
         cursor_draw();
     }
     fb_flush();
+}
+
+/* turning by itself, then a picture sent straight to the screen against the
+ * same one drawn on the surface and presented, every way round */
+int gfx_turn_test(void)
+{
+    int bad = turn_test(), pitch = X.s.w * 4 + 64;
+    if (X.backend != BK_MEM)
+        return bad;
+    uint32_t *m[2];
+    for (int k = 0; k < 2; k++)
+        m[k] = xcalloc((size_t)pitch / 4 * X.s.h, 4);
+    int bpp = X.bpp, pit = X.pitch, ro = X.roff, go = X.goff, bo = X.boff, old = TURN.deg;
+    int dim = X.dimq, cv = X.cur_vis, cd = X.cur_drawn; /* as on the phone: a backlight and no pointer */
+    X.dimq = 256, X.cur_vis = X.cur_drawn = 0;
+    X.backend = BK_FB, X.bpp = 32, X.pitch = pitch, X.roff = 16, X.goff = 8, X.boff = 0;
+    for (int deg = 0; deg < 360; deg += 90)
+        for (int k = 0; k < 2; k++) {
+            X.map = (uint8_t *)m[0];
+            gfx_set_turn(deg);
+            surface_t *s = gfx_surface();
+            int w = k ? s->w : s->w - 37, h = k ? s->h - 51 : s->h;
+            uint32_t *p = xcalloc((size_t)w * h, 4);
+            for (int i = 0; i < w * h; i++)
+                p[i] = ((uint32_t)i * 2654435761u) | 0xFF000000u;
+            memset(m[0], 0x55, (size_t)pitch * X.s.h);
+            memset(m[1], 0x55, (size_t)pitch * X.s.h);
+            if (gfx_show_picture(p, w, h, 0) < 0)
+                bad++;
+            for (int way = 0; way < 2; way++) { /* turned onto the surface's memory, and straight to the screen */
+                draw_rect(s, 0, 0, s->w, s->h, 0xFF000000u);
+                draw_pixels(s, p, w, h, w, (s->w - w) / 2, (s->h - h) / 2);
+                X.map = (uint8_t *)m[1];
+                int q = X.dimq;
+                X.dimq = way ? q : 255; /* not direct; the surface itself is not dimmed */
+                gfx_present(0, 0, s->w, s->h);
+                X.dimq = q;
+                if (!way) /* the surface as it is, for the comparison */
+                    copy_rect(0, 0, X.s.w, X.s.h);
+                bad += memcmp(m[0], m[1], (size_t)pitch * X.s.h) != 0;
+            }
+            free(p);
+        }
+    gfx_set_turn(0);
+    X.dimq = dim, X.cur_vis = cv, X.cur_drawn = cd;
+    X.backend = BK_MEM, X.map = NULL, X.bpp = bpp, X.pitch = pit, X.roff = ro, X.goff = go, X.boff = bo;
+    DIRECT.on = 0;
+    gfx_set_turn(old);
+    for (int k = 0; k < 2; k++)
+        free(m[k]);
+    return bad;
 }
 
 void gfx_set_cursor(int x, int y, int visible)
@@ -1409,6 +1556,20 @@ void gfx_backlight(int on)
         fputs("0\n", f);
         fclose(f);
     }
+}
+
+void gfx_keylight(int on)
+{
+#define KEYLED "/sys/class/backlight/touchkey-led/"
+    char t[16] = "100";
+    int fd;
+    if (on && read_small_file(KEYLED "max_brightness", t, sizeof t) <= 0)
+        return;
+    if ((fd = open(KEYLED "brightness", O_WRONLY | O_CLOEXEC)) < 0)
+        return;
+    if (write(fd, on ? t : "0", on ? strlen(t) : 1) < 0)
+        LOG("gfx: the buttons' light: %s", strerror(errno));
+    close(fd);
 }
 
 int gfx_brightness(void)
