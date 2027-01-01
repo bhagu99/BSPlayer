@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs after all packages are installed into the target directory and before
 # the root filesystem image is created. Shared by all boards.
-# $1 = TARGET_DIR, $2 = board (rpi3b, opi5plus, h96maxplus: BR2_ROOTFS_POST_SCRIPT_ARGS)
+# $1 = TARGET_DIR, $2 = board (rpi3b, opi5plus, h96maxplus, ubislate7dcstar: BR2_ROOTFS_POST_SCRIPT_ARGS)
 set -euo pipefail
 
 TARGET="$1"
@@ -19,10 +19,11 @@ rm -f "$TARGET"/etc/init.d/S[0-9][0-9]*
 # Mount points that must exist on the read-only root.
 mkdir -p "$TARGET/data" "$TARGET/media"
 
-# Keep only the two fonts the UI uses.
+# Keep only the fonts the UI uses.
 if [ -d "$TARGET/usr/share/fonts" ]; then
 	find "$TARGET/usr/share/fonts" -type f \
-		! -name DejaVuSans.ttf ! -name DejaVuSans-Bold.ttf -delete
+		! -name DejaVuSans.ttf ! -name DejaVuSans-Bold.ttf \
+		! -path '*/fonts/android/*' -delete
 	find "$TARGET/usr/share/fonts" -type d -empty -delete
 fi
 rm -rf "$TARGET/etc/fonts" "$TARGET/usr/share/fontconfig"
@@ -51,6 +52,7 @@ fi
 case "$BOARD" in
 opi5plus) BOARD_NAME="Orange Pi 5 Plus" ;;
 h96maxplus) BOARD_NAME="H96 Max+ (RK3328 TV box)" ;;
+ubislate7dcstar) BOARD_NAME="Datawind UbiSlate 7DC Star" ;;
 *)        BOARD_NAME="Raspberry Pi 3 Model B" ;;
 esac
 echo "$BOARD" > "$TARGET/etc/bsplayer-board"
@@ -101,4 +103,10 @@ if [ -f "$FWLIST" ]; then
 		fi
 		install -D -m 0644 "$f" "$TARGET/lib/firmware/$dst"
 	done < "$FWLIST"
+fi
+
+# What only one board needs: board/<board>/post-build.sh
+BOARDPOST="${BR2_EXTERNAL_TINYMUSICOS_PATH}/board/$BOARD/post-build.sh"
+if [ -f "$BOARDPOST" ]; then
+	bash "$BOARDPOST" "$TARGET"
 fi

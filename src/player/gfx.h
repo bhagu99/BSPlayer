@@ -33,6 +33,8 @@ int gfx_card(void); /* DRM card index of the display (0 = /dev/dri/card0; 0 with
  * else darker colours from this program (0) */
 #define GFX_BRIGHT_MIN 20
 int gfx_set_brightness(int pct);
+/* a phone's screen: 0 = its backlight off, 1 = back to the brightness set */
+void gfx_backlight(int on);
 int gfx_brightness(void);
 int gfx_dim_check(void); /* render test */
 

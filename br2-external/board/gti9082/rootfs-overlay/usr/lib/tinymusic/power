@@ -1,0 +1,10 @@
+#!/bin/sh
+# power off|reboot: the first program of this phone is Android's init, which
+# ends its services and closes the file systems itself.
+case "$1" in
+reboot) v=reboot ;;
+off) v=shutdown ;;
+*) exit 2 ;;
+esac
+sync
+exec /sbin/bsp-tool setprop sys.powerctl $v

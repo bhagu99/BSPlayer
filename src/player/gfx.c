@@ -20,8 +20,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
-#include <drm/drm.h>
-#include <drm/drm_mode.h>
+#include "drmcompat.h" /* <drm/drm.h>, <drm/drm_mode.h> */
 #include <linux/fb.h>
 
 enum { BK_NONE, BK_MEM, BK_DRM, BK_FB };
@@ -34,6 +33,11 @@ static struct {
     size_t map_size;
     int pitch, bpp;
     int roff, goff, boff; /* fbdev 32 bpp channel offsets */
+    int mtk;                       /* a vendor's framebuffer that blends its layer and wants to hear of
+                                    * changes: MediaTek's mtkfb (see fb_mtk_mode()), Broadcom's vc_fb */
+    struct fb_var_screeninfo var; /* its mode, for FBIOPAN_DISPLAY */
+    int npan;
+    double pan_ms;
     uint32_t fb_id, crtc_id, conn_id, handle;
     int crtc_idx;
     int card;     /* /dev/dri/card<card> */
@@ -249,6 +253,51 @@ out:
 
 /* ---------------- fbdev ---------------- */
 
+/* MediaTek's vendor framebuffer (UbiSlate 7DC Star, Linux 3.4). Read from
+ * mediatek/kernel/drivers/video/mtkfb.c of the public MT6572 kernel tree
+ * github.com/drsami/mt6572_kernel:
+ *  - it starts with 16 bits a pixel; a recovery boot changes that to 32, and
+ *    shows the second of its buffers (yoffset = yres);
+ *  - 32 bpp is only right as red 16, green 8, blue 0, alpha 24: panning always
+ *    selects that byte order, whatever the mode says;
+ *  - the alpha byte counts (premultiplied), so it has to be 255;
+ *  - FBIOPAN_DISPLAY sets the address and starts an update. A panel with its
+ *    own memory shows nothing new without it; one that is refreshed all the
+ *    time (RGB, as here) only needs the address once. It is sent after every
+ *    change: it waits for the next refresh, which also keeps the pace. */
+static void fb_mtk_mode(int fd, struct fb_var_screeninfo *v)
+{
+    LOG("gfx: mtkfb found at %d bpp, red %u green %u blue %u alpha %u, yoffset %u of %u", (int)v->bits_per_pixel,
+        v->red.offset, v->green.offset, v->blue.offset, v->transp.offset, v->yoffset, v->yres_virtual);
+    v->bits_per_pixel = 32;
+    v->red.offset = 16;
+    v->green.offset = 8;
+    v->blue.offset = 0;
+    v->transp.offset = 24;
+    v->red.length = v->green.length = v->blue.length = v->transp.length = 8;
+    v->xoffset = v->yoffset = 0;
+    v->activate = FB_ACTIVATE_NOW;
+    if (xioctl(fd, FBIOPUT_VSCREENINFO, v) < 0)
+        LOG("gfx: mtkfb refuses 32 bpp: %s", strerror(errno));
+}
+
+/* shows what was written to the framebuffer */
+static void fb_flush(void)
+{
+    if (!X.mtk)
+        return;
+    int64_t t0 = now_ms();
+    X.var.xoffset = X.var.yoffset = 0;
+    X.var.activate = FB_ACTIVATE_NOW;
+    int r = xioctl(X.fd, FBIOPAN_DISPLAY, &X.var);
+    X.pan_ms += (double)(now_ms() - t0);
+    X.npan++;
+    if (r < 0 && X.npan <= 3)
+        LOG("gfx: FBIOPAN_DISPLAY: %s", strerror(errno));
+    if (X.npan == 100)
+        LOG("gfx: FBIOPAN_DISPLAY takes %.1f ms on average", X.pan_ms / X.npan);
+}
+
 static int fb_try(const char *dev)
 {
     int fd = open(dev, O_RDWR | O_CLOEXEC);
@@ -258,6 +307,12 @@ static int fb_try(const char *dev)
     struct fb_fix_screeninfo f;
     if (xioctl(fd, FBIOGET_VSCREENINFO, &v) < 0)
         goto fail;
+    int mtk = xioctl(fd, FBIOGET_FSCREENINFO, &f) == 0 && !strncmp(f.id, "mtkfb", 5);
+    if (mtk) {
+        fb_mtk_mode(fd, &v);
+        if (xioctl(fd, FBIOGET_VSCREENINFO, &v) < 0)
+            goto fail;
+    }
     if (v.bits_per_pixel != 32 && v.bits_per_pixel != 16) {
         v.bits_per_pixel = 32;
         xioctl(fd, FBIOPUT_VSCREENINFO, &v);
@@ -280,7 +335,13 @@ static int fb_try(const char *dev)
     X.s.w = (int)v.xres;
     X.s.h = (int)v.yres;
     X.backend = BK_FB;
+    /* Broadcom's VideoCore framebuffer (Galaxy Grand Duos, Linux 3.0) is a layer with alpha, too */
+    X.mtk = mtk || !strncmp(f.id, "vc_fb", 5);
+    X.var = v;
     LOG("gfx: fbdev %s %dx%d %d bpp", dev, X.s.w, X.s.h, X.bpp);
+    if (mtk)
+        LOG("gfx: mtkfb red %d green %d blue %d, %d bytes a line, yoffset %u", X.roff, X.goff, X.boff, X.pitch,
+            v.yoffset);
     return 0;
 fail:
     close(fd);
@@ -320,7 +381,10 @@ int gfx_init(int mem_w, int mem_h)
                     if (emu != pass)
                         continue;
                     snprintf(dev, sizeof dev, "/dev/fb%d", i);
-                    fb_try(dev);
+                    if (fb_try(dev) < 0) { /* where Android's ueventd puts it */
+                        snprintf(dev, sizeof dev, "/dev/graphics/fb%d", i);
+                        fb_try(dev);
+                    }
                 }
             }
             if (X.backend == BK_NONE)
@@ -383,7 +447,7 @@ static inline void front_put(int x, int y, uint32_t c)
     if (X.bpp == 32) {
         uint32_t v = ((uint32_t)((c >> 16) & 255) << X.roff) | ((uint32_t)((c >> 8) & 255) << X.goff) |
                      ((uint32_t)(c & 255) << X.boff);
-        if (X.backend == BK_DRM)
+        if (X.backend == BK_DRM || X.mtk)
             v |= 0xFF000000u; /* opaque on the video overlay */
         ((uint32_t *)row)[x] = v;
     } else {
@@ -414,7 +478,11 @@ static void copy_rect(int x, int y, int w, int h)
     int fast = X.bpp == 32 && X.roff == 16 && X.goff == 8 && X.boff == 0;
     for (int j = y0; j < y1; j++) {
         const uint32_t *src = X.s.px + (size_t)j * X.s.stride;
-        if (fast && X.dimq < 256) {
+        if (fast && X.mtk) { /* the alpha byte counts, the drawing leaves it at 0 */
+            uint32_t *dst = (uint32_t *)(void *)(X.map + (size_t)j * X.pitch);
+            for (int i = x0; i < x1; i++)
+                dst[i] = (X.dimq < 256 ? dim_px(src[i]) : src[i]) | 0xFF000000u;
+        } else if (fast && X.dimq < 256) {
             uint32_t *dst = (uint32_t *)(void *)(X.map + (size_t)j * X.pitch);
             for (int i = x0; i < x1; i++)
                 dst[i] = dim_px(src[i]);
@@ -474,12 +542,14 @@ void gfx_present(int x, int y, int w, int h)
         cursor_erase();
         cursor_draw();
     }
+    fb_flush();
 }
 
 void gfx_set_cursor(int x, int y, int visible)
 {
     if (!X.map || X.released)
         return;
+    int was = X.cur_drawn;
     if (X.cur_drawn && (x != X.cur_dx || y != X.cur_dy || !visible))
         cursor_erase();
     X.cur_x = x;
@@ -488,6 +558,8 @@ void gfx_set_cursor(int x, int y, int visible)
     vlayer_cursor(visible);
     if (visible && !X.cur_drawn)
         cursor_draw();
+    if (was || X.cur_drawn)
+        fb_flush();
 }
 
 /* ---------------- handing the display to another program ---------------- */
@@ -514,8 +586,10 @@ void gfx_reacquire(void)
         return;
     X.released = 0;
     if (X.backend != BK_DRM) {
-        if (X.map)
+        if (X.map) {
             copy_rect(0, 0, X.s.w, X.s.h);
+            fb_flush();
+        }
         return;
     }
     if (xioctl(X.fd, DRM_IOCTL_SET_MASTER, NULL) < 0)
@@ -1196,6 +1270,8 @@ static void vlayer_cursor(int visible)
 int gfx_set_brightness(int pct)
 {
     pct = CLAMP(pct, GFX_BRIGHT_MIN, 100);
+    if (!X.backlight[0] && access("/sys/class/backlight/panel/brightness", W_OK) == 0)
+        str_copy(X.backlight, sizeof X.backlight, "/sys/class/backlight/panel"); /* there can be others, for the keys */
     if (!X.backlight[0]) {
         DIR *d = opendir("/sys/class/backlight");
         struct dirent *e;
@@ -1208,6 +1284,9 @@ int gfx_set_brightness(int pct)
             }
         if (d)
             closedir(d);
+        /* MediaTek's vendor kernels have it among the LEDs */
+        if (X.backlight[0] == '-' && access("/sys/class/leds/lcd-backlight/brightness", W_OK) == 0)
+            str_copy(X.backlight, sizeof X.backlight, "/sys/class/leds/lcd-backlight");
     }
     int max = 0, had = X.bright;
     X.bright = pct;
@@ -1226,7 +1305,7 @@ int gfx_set_brightness(int pct)
             fprintf(f, "%d\n", MAX(1, (max * pct + 50) / 100));
             if (fclose(f) == 0) {
                 if (had != pct)
-                    LOG("gfx: brightness %d %% (backlight %s)", pct, X.backlight + 21);
+                    LOG("gfx: brightness %d %% (backlight %s)", pct, strrchr(X.backlight, '/') + 1);
                 return 1;
             }
         }
@@ -1243,10 +1322,25 @@ int gfx_set_brightness(int pct)
         X.cur_drawn = 0;
         if (X.cur_vis)
             cursor_draw();
+        fb_flush();
         if (K.active && !K.osd_on && q < 256)
             vlayer_commit(K.last_ok ? &K.last : NULL, K.ls, K.ld, K.last709, 1);
     }
     return 0;
+}
+
+void gfx_backlight(int on)
+{
+    gfx_set_brightness(X.bright ? X.bright : 100); /* also finds the backlight */
+    if (on || X.backlight[0] != '/')
+        return;
+    char p[340];
+    snprintf(p, sizeof p, "%s/brightness", X.backlight);
+    FILE *f = fopen(p, "w");
+    if (f) {
+        fputs("0\n", f);
+        fclose(f);
+    }
 }
 
 int gfx_brightness(void)

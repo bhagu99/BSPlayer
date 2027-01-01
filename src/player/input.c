@@ -1,5 +1,6 @@
 /* input.c - evdev keyboards, mice, touch panels and game pads with hotplug (inotify) */
 #include "input.h"
+#include "oldkernel.h"
 #include "util.h"
 
 #include <dirent.h>
@@ -10,6 +11,7 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -24,6 +26,9 @@ typedef struct {
     int is_abs;
     int touch;   /* touch screen (vs. graphics tablet/absolute mouse) */
     int mt;      /* only multi-touch axes: track slot 0 */
+    int first;   /* slot of the finger that is followed (0 with proto_a and with a button) */
+    int proto_a; /* no slots: the contacts of a frame come one after the other,
+                  * each ended by SYN_MT_REPORT; slot counts them */
     int has_btn; /* reports BTN_TOUCH/BTN_LEFT itself */
     struct input_absinfo ax, ay;
     int absx, absy, abs_dirty;
@@ -83,6 +88,44 @@ static int grab_off; /* input_set_grab(0): another program reads the keys */
 static int64_t rescan_at;
 static int monitor; /* touch test: keep unused devices open too */
 
+/* Devices that were looked at and are of no use. They are not opened again by
+ * every rescan: opening a phone's motion sensor or compass switches it on, and
+ * that stopped the player for 0.7 to 0.9 s every 3 s (Galaxy Grand Duos). A
+ * device that is plugged in later gets a new node, so it is looked at. */
+static struct {
+    char name[32];
+    ino_t ino;
+    dev_t rdev;
+    struct timespec ctim;
+} useless[MAX_DEV];
+static int nuseless;
+
+static int is_useless(const char *name, const struct stat *st)
+{
+    for (int i = 0; i < nuseless; i++)
+        if (!strcmp(useless[i].name, name))
+            return useless[i].ino == st->st_ino && useless[i].rdev == st->st_rdev &&
+                   useless[i].ctim.tv_sec == st->st_ctim.tv_sec && useless[i].ctim.tv_nsec == st->st_ctim.tv_nsec;
+    return 0;
+}
+
+/* returns 1 when the name is new */
+static int set_useless(const char *name, const struct stat *st)
+{
+    int i = 0;
+    while (i < nuseless && strcmp(useless[i].name, name))
+        i++;
+    if (i >= MAX_DEV)
+        return 0;
+    int fresh = i == nuseless;
+    nuseless += fresh;
+    str_copy(useless[i].name, sizeof useless[i].name, name);
+    useless[i].ino = st->st_ino;
+    useless[i].rdev = st->st_rdev;
+    useless[i].ctim = st->st_ctim;
+    return fresh;
+}
+
 static void dev_open(const char *name)
 {
     if (strncmp(name, "event", 5) != 0)
@@ -94,6 +137,10 @@ static void dev_open(const char *name)
         return;
     char path[64];
     snprintf(path, sizeof path, "/dev/input/%s", name);
+    struct stat st;
+    memset(&st, 0, sizeof st);
+    if (stat(path, &st) == 0 && !monitor && is_useless(name, &st))
+        return;
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return;
@@ -107,8 +154,13 @@ static void dev_open(const char *name)
     }
     ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
     ioctl(fd, EVIOCGBIT(EV_ABS, sizeof abs), abs);
+    char dname[128] = "?";
+    ioctl(fd, EVIOCGNAME(sizeof dname), dname);
     int has_key = TEST_BIT(EV_KEY, ev);
     int has_rel = TEST_BIT(EV_REL, ev);
+    /* a phone's gyroscope and light sensor send relative axes, too, but are no mice */
+    if (strstr(dname, "mpu6k") || strstr(dname, "light_sensor"))
+        has_rel = 0;
     int has_st = TEST_BIT(ABS_X, abs) && TEST_BIT(ABS_Y, abs);
     int has_mt = TEST_BIT(ABS_MT_POSITION_X, abs) && TEST_BIT(ABS_MT_POSITION_Y, abs);
     int has_btn = TEST_BIT(BTN_TOUCH, keys) || TEST_BIT(BTN_LEFT, keys);
@@ -118,23 +170,13 @@ static void dev_open(const char *name)
     /* game pads and joysticks (USB, or Bluetooth through the HID drivers) */
     int pad = !pointer_abs && (TEST_BIT(BTN_GAMEPAD, keys) || TEST_BIT(BTN_JOYSTICK, keys) ||
                                TEST_BIT(BTN_TRIGGER, keys) || TEST_BIT(BTN_START, keys));
-    char dname[128] = "?";
-    ioctl(fd, EVIOCGNAME(sizeof dname), dname);
     struct input_id id;
     memset(&id, 0, sizeof id);
     ioctl(fd, EVIOCGID, &id);
     if (!has_key && !has_rel && !pointer_abs) {
-        static char logged[MAX_DEV][32]; /* the rescan reopens these: log each once */
-        static int nlogged;
-        int seen = 0;
-        for (int i = 0; i < nlogged; i++)
-            seen |= !strcmp(logged[i], name);
-        if (!seen) {
-            if (nlogged < MAX_DEV)
-                str_copy(logged[nlogged++], sizeof logged[0], name);
+        if (set_useless(name, &st))
             LOG("input: %s '%s' %04x:%04x ignored (abs=%d st=%d mt=%d btn=%d)", path, dname, id.vendor, id.product,
                 (int)TEST_BIT(EV_ABS, ev), has_st, has_mt, has_btn);
-        }
         if (!monitor) {
             close(fd);
             return;
@@ -157,7 +199,16 @@ static void dev_open(const char *name)
     str_copy(d->name, sizeof d->name, name);
     if (pointer_abs) {
         d->is_abs = 1;
-        d->mt = !has_st;
+        /* MediaTek's touch driver (mtk-tpd, vendor kernels) announces ABS_X and
+         * ABS_Y but sends only the multi-touch axes, and without slots */
+        int mtk = has_mt && !strcmp(dname, "mtk-tpd");
+        /* others (Cypress cyttsp4, the Galaxy Grand Duos) announce every axis
+         * there is, with a range of 0..0 for the ones they never send */
+        struct input_absinfo sx = { 0 }, mx = { 0 };
+        int dead = has_mt && has_st && !has_btn && ioctl(fd, EVIOCGABS(ABS_X), &sx) == 0 &&
+                   ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &mx) == 0 && sx.maximum <= sx.minimum && mx.maximum > mx.minimum;
+        d->mt = !has_st || mtk || dead;
+        d->proto_a = mtk && !TEST_BIT(ABS_MT_SLOT, abs);
         d->has_btn = has_btn || has_tool;
         d->tool_btn = !has_btn && has_tool;
         d->touch = TEST_BIT(BTN_TOUCH, keys) || has_mt || TEST_BIT(BTN_TOOL_FINGER, keys);
@@ -419,7 +470,7 @@ static void pad_dirs(dev_t_ *d, input_cb cb, void *ud)
 static void read_dev(int i, input_cb cb, void *ud)
 {
     dev_t_ *d = &devs[i];
-    struct input_event ev[64];
+    raw_event_t ev[64];
     for (;;) {
         ssize_t r = read(d->fd, ev, sizeof ev);
         if (r < 0) {
@@ -432,7 +483,7 @@ static void read_dev(int i, input_cb cb, void *ud)
             return;
         int n = (int)(r / (ssize_t)sizeof ev[0]);
         for (int k = 0; k < n; k++) {
-            struct input_event *e = &ev[k];
+            raw_event_t *e = &ev[k];
             d->nev++;
             if (e->type != EV_SYN) {
                 d->last_type = e->type;
@@ -508,16 +559,26 @@ static void read_dev(int i, input_cb cb, void *ud)
                     d->abs_dirty = 1;
                 } else if (d->mt && e->code == ABS_MT_SLOT) {
                     d->slot = e->value;
-                } else if (d->mt && d->slot == 0 && e->code == ABS_MT_POSITION_X) {
+                } else if (d->mt && d->slot == d->first && e->code == ABS_MT_POSITION_X) {
                     d->absx = norm(e->value, &d->ax);
                     d->abs_dirty = 1;
-                } else if (d->mt && d->slot == 0 && e->code == ABS_MT_POSITION_Y) {
+                } else if (d->mt && d->slot == d->first && e->code == ABS_MT_POSITION_Y) {
                     d->absy = norm(e->value, &d->ay);
                     d->abs_dirty = 1;
-                } else if (d->mt && !d->has_btn && d->slot == 0 && e->code == ABS_MT_TRACKING_ID) {
+                } else if (d->mt && !d->has_btn && e->code == ABS_MT_TRACKING_ID) {
+                    /* the finger that came first leads, whatever slot it got */
+                    if (!d->proto_a && e->value >= 0 && !d->mt_down && d->mt_pending != 1)
+                        d->first = d->slot;
+                    if (d->slot != d->first)
+                        continue;
                     d->mt_pending = e->value >= 0 ? 1 : 0; /* first finger down / up */
                 }
+            } else if (e->type == EV_SYN && e->code == SYN_MT_REPORT) {
+                if (d->proto_a)
+                    d->slot++;
             } else if (e->type == EV_SYN && e->code == SYN_REPORT) {
+                if (d->proto_a)
+                    d->slot = 0;
                 if (d->rdx || d->rdy) {
                     o.type = IE_MOVE;
                     o.dx = d->rdx;

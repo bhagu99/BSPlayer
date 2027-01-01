@@ -17,7 +17,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/input.h>
+#include "oldkernel.h" /* <linux/input.h> */
 #include <linux/kd.h>
 #include <math.h>
 #include <pthread.h>
@@ -931,7 +931,7 @@ static void save_state_now(void)
  * A video takes over the whole screen. The music is paused when it starts and
  * stays paused afterwards (restored at the same position). */
 
-static char board[32]; /* "rpi3b", "opi5plus", "h96maxplus", "" = desktop */
+static char board[32]; /* "rpi3b", "opi5plus", "h96maxplus", "ubislate7dcstar", "gti9082", "" = desktop */
 static void open_dialog(int d, const char *arg);
 
 static void read_board(void)
@@ -945,6 +945,8 @@ static void read_board(void)
     if (getenv("TINYMUSIC_BOARD")) /* tests */
         str_copy(board, sizeof board, getenv("TINYMUSIC_BOARD"));
     G.box = !strcmp(board, "h96maxplus");
+    G.phone = !strcmp(board, "gti9082");
+    G.no_aa = G.phone || !strcmp(board, "ubislate7dcstar");
 }
 
 static void video_screen(int *w, int *h)
@@ -2153,6 +2155,8 @@ static void splash_leave(int mode, int ms)
 
 /* ---------------- power ---------------- */
 
+#define POWER_HOOK "/usr/lib/tinymusic/power"
+
 static void power_action(int reboot)
 {
     save_state_now();
@@ -2164,6 +2168,12 @@ static void power_action(int reboot)
     powering = 1;
     splash_leave(reboot ? SPLASH_RESTART : SPLASH_OFF, 2000);
     sync();
+    /* a board whose first program is not BusyBox init (the phone: Android's init) brings its own way */
+    if (access(POWER_HOOK, X_OK) == 0) {
+        if (system(reboot ? POWER_HOOK " reboot" : POWER_HOOK " off") == 0)
+            return;
+        LOG("main: " POWER_HOOK " failed");
+    }
     /* BusyBox init: SIGTERM = reboot, SIGUSR2 = power off */
     kill(1, reboot ? SIGTERM : SIGUSR2);
 }
@@ -2485,13 +2495,16 @@ static void dialog_cancel(void)
     }
 }
 
+static int droid_confirm(int d);
 static void dialog_confirm(void)
 {
     int d = G.dialog;
     G.dialog = DLG_NONE;
     G.dirty |= DIRTY_FULL;
+    if (droid_confirm(d))
+        return;
     switch (d) {
-    case DLG_SHUTDOWN: power_action(0); break;
+    case DLG_SHUTDOWN: case DLG_POWER: power_action(0); break;
     case DLG_REBOOT: power_action(1); break;
     case DLG_PADMAP: padmap_reset(); break;
     case DLG_BOX_BACKUP: box_start(SET_BOX_BACKUP); break;
@@ -2556,7 +2569,7 @@ static void dialog_confirm(void)
 
 static void set_view(int v)
 {
-    if (v < 0 || v >= V_COUNT)
+    if (v < 0 || v >= V_COUNT || view_hidden(v))
         return;
     G.view = v;
     if (v == V_PLAYLISTS)
@@ -3154,7 +3167,7 @@ static void activate(void)
         return;
     }
     if (G.view == V_HOME) {
-        set_view(G.home_sel + 1);
+        set_view(home_view(G.home_sel));
         return;
     }
     if (G.view == V_GAMES) {
@@ -3230,6 +3243,7 @@ static void activate(void)
                 mark_settings();
                 ui_invalidate_art(); /* the cover is drawn at another size */
                 toast(G.set.layout == LAYOUT_CAR  ? "Car layout: large buttons, five menus at the left"
+                      : G.set.layout == LAYOUT_ANDROID ? "Android layout"
                       : G.set.layout == LAYOUT_TV ? "TV box layout: arrows move, OK opens, Back goes Home"
                                                   : "Standard layout");
                 break;
@@ -3500,8 +3514,18 @@ static int text_key(char *buf, size_t n, int code)
 
 /* what the on-screen keyboard types into: the Wi-Fi password, or the search
  * box of the YouTube view that has the focus. *kind: -1 password, else YT_* */
+static char *droid_field(size_t *n);
+static void droid_enter(void);
+static void droid_unfocus(void);
+#define OSK_FIELD -2 /* a field of the Android layout */
+
 static char *osk_target(size_t *n, int *kind)
 {
+    char *f = G.dialog == DLG_WIFI_PASS || G.vp.active ? NULL : droid_field(n);
+    if (f) {
+        *kind = OSK_FIELD;
+        return f;
+    }
     if (G.dialog == DLG_WIFI_PASS) {
         *n = sizeof G.wifi_pass;
         *kind = -1;
@@ -3559,10 +3583,14 @@ static void osk_press(int arg)
         G.osk_want = 0;
         if (kind >= 0)
             G.search_focus[kind] = 0;
+        if (droid_on() && kind == OSK_FIELD)
+            droid_unfocus();
         break;
     case OSK_ENTER:
         G.osk_down = 0;
-        if (kind < 0)
+        if (kind == OSK_FIELD)
+            droid_enter();
+        else if (kind < 0)
             dialog_confirm();
         else
             search_submit(kind);
@@ -3572,6 +3600,7 @@ static void osk_press(int arg)
     G.dirty |= DIRTY_FULL;
 }
 
+static int droid_key(int code, int rep);
 static void on_key(int code, int val)
 {
     if (code == KEY_LEFTSHIFT || code == KEY_RIGHTSHIFT) {
@@ -3601,10 +3630,10 @@ static void on_key(int code, int val)
     case BTN_SOUTH: case BTN_THUMB: case BTN_START: case BTN_BASE4: code = KEY_ENTER; break;
     case BTN_EAST: case BTN_THUMB2: code = KEY_ESC; break;
     case BTN_TL: case BTN_TOP2:
-        set_view((G.view + V_COUNT - 1) % V_COUNT);
+        set_view(view_step(G.view, -1));
         return;
     case BTN_TR: case BTN_PINKIE:
-        set_view((G.view + 1) % V_COUNT);
+        set_view(view_step(G.view, 1));
         return;
     case BTN_SELECT: case BTN_BASE3: code = KEY_TAB; break;
     case BTN_MODE: code = KEY_ESC; break;
@@ -3614,6 +3643,8 @@ static void on_key(int code, int val)
         G.dirty |= DIRTY_FULL;
     }
     int rep = val == 2;
+    if (droid_key(code, rep))
+        return;
     if (G.dialog == DLG_WIFI_PASS) { /* typing the password */
         if (code == KEY_ENTER || code == KEY_KPENTER) {
             if (!rep)
@@ -3717,7 +3748,7 @@ static void on_key(int code, int val)
     }
     /* Home: the arrows move between the tiles */
     if (G.view == V_HOME && !G.shift) {
-        int cols = MAX(G.home_cols, 1), n = V_COUNT - 1, i = G.home_sel;
+        int cols = MAX(G.home_cols, 1), n = home_tiles(), i = G.home_sel;
         switch (code) {
         case KEY_LEFT: i--; break;
         case KEY_RIGHT: i++; break;
@@ -3904,7 +3935,7 @@ static void on_key(int code, int val)
         break;
     case KEY_TAB:
         if (!rep)
-            set_view((G.view + (G.shift ? V_COUNT - 1 : 1)) % V_COUNT);
+            set_view(view_step(G.view, G.shift ? -1 : 1));
         break;
     case KEY_1: case KEY_2: case KEY_3: case KEY_4: case KEY_5: case KEY_6: case KEY_7: case KEY_8:
     case KEY_9:
@@ -3999,7 +4030,7 @@ static void mouse_down(void)
             game_open(h.arg - 1000);
         } else {
             G.home_sel = h.arg;
-            set_view(h.arg + 1);
+            set_view(home_view(h.arg));
         }
         break;
     case A_G_CHIP:
@@ -4094,7 +4125,13 @@ static void mouse_down(void)
         G.dirty |= DIRTY_FULL;
         break;
     case A_DLG_YES: dialog_confirm(); break;
+    case A_DLG_CLOSE: dialog_cancel(); break;
     case A_DLG_NO:
+        if (G.dialog == DLG_POWER) { /* its second button is Restart */
+            dialog_cancel();
+            power_action(1);
+            break;
+        }
         dialog_cancel();
         break;
     case A_V_CHIP:
@@ -4169,9 +4206,175 @@ static void pointer_moved(int touch)
     }
 }
 
+/* ---------------- the keys of a phone ----------------
+ * The Galaxy Grand Duos this was made for has a broken power button, so Home
+ * does its work: short = Home, held = restart / shut down, twice = screen off.
+ * Home or a volume key switches the screen on again. */
+#define PHONE_HOLD_MS 700
+#define PHONE_TWICE_MS 400
+#define PHONE_VOL_STEP 10   /* smaller steps are hardly heard on the small speaker */
+#define PHONE_VOL_WAIT 450  /* a volume key that is held goes on after this ... */
+#define PHONE_VOL_EVERY 150 /* ... in this pace (the kernel does not repeat keys) */
+
+static struct {
+    int dark;       /* the screen is off */
+    int eat;        /* key that switched it on: ignored until it is let go */
+    int64_t down;   /* Home went down at, 0 = is up or was handled */
+    int64_t last;   /* the last short press */
+    int vol;        /* volume key that is held: -1, 1, or 0 */
+    int64_t vol_at; /* its next step */
+} PH;
+
+#include "droid_logic.h"
+
+static void phone_volume(int dir)
+{
+    if (phone_ringing()) { /* somebody calls: quiet, please */
+        phone_ring_stop();
+        return;
+    }
+    if (PHN.ncalls) {
+        G.dr.call_vol = CLAMP(G.dr.call_vol + dir, 0, 5);
+        phone_call_volume(G.dr.call_vol);
+        G.dr.vol_until = now_ms() + 1600;
+        G.dirty |= DIRTY_FULL;
+        return;
+    }
+    int v = (G.set.muted ? 0 : G.set.volume) + dir * PHONE_VOL_STEP;
+    set_volume(v - v % PHONE_VOL_STEP);
+    if (droid_on() && !G.vp.active && !G.game_full) { /* the panel at the side says it */
+        G.dr.vol_until = now_ms() + 1600;
+        G.dirty |= DIRTY_FULL;
+        return;
+    }
+    toast(G.set.volume == 100 ? "Volume 100 %% (loudest)" : G.set.volume ? "Volume %d %%" : "Volume 0 %% (silent)",
+          G.set.volume);
+}
+
+static void phone_screen(int on)
+{
+    if (PH.dark == !on)
+        return;
+    PH.dark = !on;
+    if (on) { /* draw first: the old picture is not seen */
+        G.dr.idle = now_ms();
+        G.dirty |= DIRTY_FULL;
+        if (gfx_ready() && !G.vp.active && !G.game_full && !G.tt_full && !G.dc_full)
+            ui_render(1);
+    }
+    gfx_backlight(on);
+    LOG("main: screen %s", on ? "on" : "off");
+}
+
+/* 1 = the event was for the phone's own keys */
+static int phone_input(const in_event_t *e)
+{
+    G.dr.idle = now_ms();
+    if (!G.phone || e->pad)
+        return 0;
+    if (e->type != IE_KEY) {
+        static int64_t tapped;
+        if (!PH.dark)
+            return 0;
+        if (e->type == IE_BUTTON && e->value == 1 && !DP.near_) { /* two taps switch the screen on, as on Android */
+            int64_t now = now_ms();
+            if (now - tapped < 500) {
+                tapped = 0;
+                phone_screen(1);
+            } else
+                tapped = now;
+        }
+        return 1;
+    }
+    if (e->code == PH.eat) {
+        if (e->value == 0)
+            PH.eat = 0;
+        return 1;
+    }
+    if (PH.dark) {
+        if (e->value == 1 && (e->code == KEY_HOME || e->code == KEY_VOLUMEUP || e->code == KEY_VOLUMEDOWN ||
+                              e->code == KEY_POWER)) {
+            PH.eat = e->code;
+            DP.near_ = 0;
+            phone_screen(1);
+        }
+        return 1;
+    }
+    if (e->code == KEY_BACK && (G.dialog || G.vp.active || G.game_full || G.tt_full)) {
+        on_key(KEY_ESC, e->value);
+        return 1;
+    }
+    if (droid_on() && !G.vp.active && !G.game_full && !G.tt_full && (e->code == KEY_BACK || e->code == KEY_MENU)) {
+        if (e->value == 1)
+            e->code == KEY_BACK ? droid_back() : droid_recents();
+        return 1;
+    }
+    if (e->code == KEY_VOLUMEUP || e->code == KEY_VOLUMEDOWN) {
+        PH.vol = 0;
+        if (e->value == 1) {
+            PH.vol = e->code == KEY_VOLUMEUP ? 1 : -1;
+            PH.vol_at = now_ms() + PHONE_VOL_WAIT;
+            phone_volume(PH.vol);
+        }
+        return 1;
+    }
+    if (e->code != KEY_HOME)
+        return 0;
+    if (e->value == 1) {
+        PH.down = now_ms();
+    } else if (e->value == 0 && PH.down) {
+        int64_t now = now_ms();
+        PH.down = 0;
+        if (now - PH.last < PHONE_TWICE_MS) {
+            PH.last = 0;
+            droid_screen_off();
+        } else {
+            PH.last = now;
+            /* out of a video, a game or a question first */
+            int k = G.dialog || G.vp.active || G.game_full || G.tt_full ? KEY_ESC : KEY_HOMEPAGE;
+            if (droid_on() && !G.vp.active && !G.game_full && !G.tt_full) {
+                droid_home();
+                return 1;
+            }
+            on_key(k, 1);
+            on_key(k, 0);
+        }
+    }
+    return 1;
+}
+
+/* called before every wait; returns how long that may be, in ms */
+static int phone_keys_tick(int timeout)
+{
+    if (PH.vol) {
+        int64_t now = now_ms();
+        if (now >= PH.vol_at) {
+            PH.vol_at = now + PHONE_VOL_EVERY;
+            phone_volume(PH.vol);
+        }
+        timeout = MIN(timeout, (int)(PH.vol_at - now));
+    }
+    if (!PH.down)
+        return timeout;
+    int64_t left = PH.down + PHONE_HOLD_MS - now_ms();
+    if (left > 0)
+        return MIN(timeout, (int)left);
+    PH.down = 0;
+    if (G.game_full)
+        game_close();
+    if (G.tt_full)
+        tt_close();
+    for (int i = 0; i < 3 && G.vp.active; i++)
+        video_key(KEY_ESC, 0);
+    open_dialog(DLG_POWER, NULL);
+    return 0;
+}
+
 static void on_input(const in_event_t *e, void *ud)
 {
     (void)ud;
+    if (phone_input(e))
+        return;
     if (G.dc_full) { /* Flycast has the screen and the keys: a long press of Esc / Home ends it */
         if (e->type == IE_KEY &&
             (e->code == KEY_ESC || e->code == BTN_MODE || e->code == KEY_HOMEPAGE || e->code == KEY_HOME)) {
@@ -4281,6 +4484,8 @@ static void on_input(const in_event_t *e, void *ud)
         G.mouse_x = CLAMP(G.mouse_x + dx, 0, sw - 1);
         G.mouse_y = CLAMP(G.mouse_y + dy, 0, sh - 1);
         pointer_moved(0);
+        if (G.dr.down)
+            droid_move();
         break;
     }
     case IE_ABS: {
@@ -4289,7 +4494,7 @@ static void on_input(const in_event_t *e, void *ud)
             touch_transform(&ax, &ay);
         G.mouse_x = (int)((int64_t)ax * (sw - 1) / 65535);
         G.mouse_y = (int)((int64_t)ay * (sh - 1) / 65535);
-        if (e->touch && G.touch_down)
+        if ((e->touch && G.touch_down) || G.dr.down)
             touch_move();
         else
             pointer_moved(e->touch);
@@ -4305,8 +4510,11 @@ static void on_input(const in_event_t *e, void *ud)
             else if (!e->value && G.touch_down)
                 touch_end();
         } else if (e->code == BTN_LEFT) {
-            if (e->value)
-                mouse_down();
+            if (e->value) {
+                if (!droid_begin())
+                    mouse_down();
+            } else if (G.dr.down)
+                droid_end();
             else
                 mouse_up();
         } else if (e->code == BTN_RIGHT && e->value && G.vp.active) {
@@ -4316,7 +4524,10 @@ static void on_input(const in_event_t *e, void *ud)
         }
         break;
     case IE_WHEEL:
-        if (G.vp.active || G.mouse_y >= ui_bar_top())
+        if (droid_on() && !G.vp.active) {
+            G.dr.fling = 0;
+            droid_scroll_to(*droid_scroll() - e->value * droid_dp(60) * (G.dr.supside ? -1 : 1));
+        } else if (G.vp.active || G.mouse_y >= ui_bar_top())
             set_volume(G.set.volume + e->value * 5);
         else if (G.view == V_EQ)
             eq_set_band(G.eq_band, G.set.eq_gains[G.eq_band] + e->value);
@@ -4364,6 +4575,11 @@ static void touch_transform(int *x, int *y)
 
 static void touch_begin(void)
 {
+    if (droid_begin()) {
+        G.touch_down = G.touch_mode = 1;
+        G.touch_hit.action = A_NONE;
+        return;
+    }
     G.osk_want = 1;
     G.touch_down = 1;
     G.touch_scrolling = 0;
@@ -4381,6 +4597,10 @@ static void touch_begin(void)
 
 static void touch_move(void)
 {
+    if (G.dr.down) {
+        droid_move();
+        return;
+    }
     if (G.touch_hit.action != A_LIST) {
         pointer_moved(1); /* dragging a slider */
         return;
@@ -4403,6 +4623,10 @@ static void touch_move(void)
 static void touch_end(void)
 {
     G.touch_down = 0;
+    if (G.dr.down) {
+        droid_end();
+        return;
+    }
     if (G.touch_hit.action == A_LIST) {
         if (!G.touch_scrolling && G.touch_hit.arg >= 0) {
             G.lists[G.view].sel = G.touch_hit.arg;
@@ -4900,6 +5124,11 @@ static int run_render_test(const char *prefix)
     G.toast[0] = 0;
     toast_visible = 0;
     G.toast_until = 0;
+    if (getenv("TM_ANDROID_SHOTS")) { /* only these: quick to look at while drawing */
+        int bad = droid_shots(prefix);
+        audio_stop();
+        return bad;
+    }
     static const struct {
         int view;
         const char *name;
@@ -4946,7 +5175,7 @@ static int run_render_test(const char *prefix)
             const char *name;
         } cs[] = { { V_HOME, "home" }, { V_NOW, "now-playing" }, { V_LIBRARY, "library" },
                    { V_VIDEOS, "videos" }, { V_QUEUE, "queue" }, { V_BT, "bluetooth" }, { V_SETTINGS, "settings" } };
-        for (int l = LAYOUT_CAR; l < LAYOUT_COUNT; l++) {
+        for (int l = LAYOUT_CAR; l <= LAYOUT_TV; l++) {
             G.set.layout = l;
             ui_invalidate_art();
             for (size_t i = 0; i < ARRAY_LEN(cs); i++) {
@@ -4961,6 +5190,7 @@ static int run_render_test(const char *prefix)
         G.set.layout = LAYOUT_STD;
         ui_invalidate_art();
     }
+    rc |= droid_shots(prefix);
     /* Home, Library and Now Playing in every theme */
     for (int t = 0; t < nthemes; t++) {
         G.theme_idx = t;
@@ -5379,6 +5609,70 @@ static int run_render_test(const char *prefix)
         G.dialog = DLG_NONE;
         free(vp);
     }
+    /* the phone's Home key, which stands in for its power button */
+    if (G.phone) {
+        in_event_t e = { .type = IE_KEY, .code = KEY_HOME };
+        in_event_t v = { .type = IE_KEY, .code = KEY_VOLUMEUP };
+        int ok[8];
+        G.dialog = DLG_NONE;
+        G.view = V_LIBRARY;
+#define PRESS(ev) (ev.value = 1, phone_input(&ev), ev.value = 0, phone_input(&ev))
+        PRESS(e);
+        ok[0] = G.view == V_HOME && !PH.dark;
+        PRESS(e);
+        ok[1] = PH.dark;
+        PRESS(v); /* only switches the screen on: the volume stays */
+        ok[2] = !PH.dark && !PH.eat;
+        e.value = 1;
+        phone_input(&e);
+        int w1 = phone_keys_tick(5000); /* not held long enough yet */
+        ok[3] = G.dialog == DLG_NONE && w1 <= PHONE_HOLD_MS;
+        usleep((PHONE_HOLD_MS + 50) * 1000);
+        phone_keys_tick(5000);
+        e.value = 0;
+        phone_input(&e);
+        ok[4] = G.dialog == DLG_POWER;
+        in_event_t tp = { .type = IE_BUTTON, .code = BTN_LEFT, .touch = 1 };
+        phone_screen(0);
+        PRESS(tp);
+        ok[7] = PH.dark;
+        PRESS(tp);
+        ok[7] = ok[7] && !PH.dark;
+        G.dialog = DLG_NONE;
+        int was = G.set.volume;
+        set_volume(75);
+        v.code = KEY_VOLUMEDOWN;
+        PRESS(v);
+        ok[5] = G.set.volume == 60;
+        v.code = KEY_VOLUMEUP;
+        v.value = 1;
+        phone_input(&v);
+        usleep((PHONE_VOL_WAIT + 20) * 1000);
+        int w2 = phone_keys_tick(5000);
+        v.value = 0;
+        phone_input(&v);
+        usleep((PHONE_VOL_EVERY + 20) * 1000);
+        phone_keys_tick(5000);
+        ok[6] = G.set.volume == 80 && w2 <= PHONE_VOL_EVERY && !PH.vol;
+        set_volume(was);
+        G.dialog = DLG_POWER;
+        static const char *const what[] = { "short = home", "twice = screen off", "volume = screen on",
+                                            "no menu before the hold time", "held = power menu",
+                                            "volume key = one step", "volume key held = more steps",
+                                            "two taps = screen on" };
+        for (int i = 0; i < 8; i++) {
+            printf("phone key: %s: %s\n", what[i], ok[i] ? "ok" : "FAILED");
+            if (!ok[i])
+                rc = 1;
+        }
+#undef PRESS
+        ui_render(1);
+        snprintf(path, sizeof path, "%s-dialog-power.ppm", prefix);
+        if (gfx_save_ppm(path) < 0)
+            rc = 1;
+        printf("wrote %s\n", path);
+        G.dialog = DLG_NONE;
+    }
     games_shutdown();
     audio_stop();
     audio_shutdown();
@@ -5402,6 +5696,8 @@ static void usage(void)
            "  --video-test F...   decode the pictures of video files and report\n"
            "  --eq-test           measure the equalizer's frequency response and exit\n"
            "  --game-test ROM N [PPM]  run a Game Boy ROM for N frames without a screen\n"
+           "  --phone-test DIR    check the message, call and contact stores in an empty DIR\n"
+           "  --ring-test VOL     play the message tone on a phone, VOL 0..100\n"
            "  --taxi-test [PPM]   run the built-in Cab Rush game without a screen and report\n"
            "  --touch-driver-test DIR  switch touch drivers in the fake sysfs of TM_SYSFS\n"
            "  --version\n",
@@ -5448,6 +5744,13 @@ int main(int argc, char **argv)
             return touchdrv_selftest();
         } else if (!strcmp(argv[i], "--game-test") && i + 2 < argc) {
             return game_selftest(argv[i + 1], atoi(argv[i + 2]), i + 3 < argc ? argv[i + 3] : NULL);
+        } else if (!strcmp(argv[i], "--phone-test") && i + 1 < argc) {
+            return phone_selftest(argv[i + 1]);
+        } else if (!strcmp(argv[i], "--ring-test") && i + 1 < argc) {
+            phone_ring(TONE_MESSAGE, CLAMP(atoi(argv[i + 1]), 0, 100), 0);
+            usleep(2500000);
+            phone_ring_stop();
+            return 0;
         } else if (!strcmp(argv[i], "--taxi-test")) {
             return taxi_selftest(i + 1 < argc ? argv[i + 1] : NULL);
         } else if (!strcmp(argv[i], "--version")) {
@@ -5495,11 +5798,25 @@ int main(int argc, char **argv)
         free(td);
     }
     settings_defaults(&G.set);
+    G.dr.batt = -1;
+    G.dr.call_vol = 4;
+    G.dr.idle = now_ms();
+    G.dr.notif_from = 0;
+    if (G.phone)
+        G.set.layout = LAYOUT_ANDROID;
+    else if (!strcmp(board, "ubislate7dcstar"))
+        G.set.layout = LAYOUT_CAR; /* a small touch screen: large buttons, until the user picks another */
     if (!render_prefix)
         settings_load(&G.set, G.settings_file);
+    if (G.phone && !G.set.android_once) { /* settings of a version before the Android layout */
+        G.set.android_once = 1;
+        G.set.layout = LAYOUT_ANDROID;
+    }
+    phone_init(G.data_ok ? G.data_dir : NULL, G.phone);
     G.theme_idx = theme_find(G.set.theme);
     yt_set_audio_quality(G.set.yt_aq);
-    if (G.set.brightness < 100) /* before the first picture; full brightness leaves a backlight as it is */
+    /* before the first picture; full brightness leaves a backlight as it is (a phone's may be off) */
+    if (G.set.brightness < 100 || G.phone)
         gfx_set_brightness(G.set.brightness);
 
     if (font_init() < 0)
@@ -5559,9 +5876,12 @@ int main(int argc, char **argv)
     G.dirty = DIRTY_FULL;
     fprintf(stderr, "tinymusic: started\n");
 
-    struct pollfd pfd[24];
+    struct pollfd pfd[26];
     while (G.running) {
         int timeout = periodic();
+        int phone_wait = phone_keys_tick(timeout);
+        phone_wait = MIN(phone_wait, droid_periodic(timeout));
+        timeout = MIN(timeout, phone_wait);
         if (G.vp.active) { /* show the next picture when the sound reaches it */
             if (video_take(NULL, NULL))
                 G.dirty |= DIRTY_VIDEO;
@@ -5581,7 +5901,7 @@ int main(int argc, char **argv)
             if (dc_poll())
                 dc_finish();
         }
-        if (G.dirty && gfx_ready() && !G.dc_full && !powering) {
+        if (G.dirty && gfx_ready() && !G.dc_full && !powering && !PH.dark) {
             if (G.tt_full)
                 ui_render_touchtest();
             else if (G.game_full)
@@ -5621,6 +5941,7 @@ int main(int argc, char **argv)
         pfd[n++] = (struct pollfd){ .fd = aa_event_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = games_event_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = dc_fd(), .events = POLLIN };
+        pfd[n++] = (struct pollfd){ .fd = phone_fd(), .events = POLLIN };
         int in0 = n;
         n += input_pollfds(pfd + n, (int)ARRAY_LEN(pfd) - n);
 
@@ -5655,6 +5976,8 @@ int main(int argc, char **argv)
             handle_games();
         if (pfd[8].revents && G.dc_full && dc_poll())
             dc_finish();
+        if (pfd[9].revents)
+            STEP("phone", phone_dispatch());
         STEP("input", input_dispatch(pfd + in0, n - in0, on_input, NULL));
     }
 

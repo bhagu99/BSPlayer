@@ -10,6 +10,7 @@
 #     --eq-test: measures the equalizer's response at every band
 #     --game-test: runs generated Game Boy and Game Boy Color ROMs (tests/make-gb-rom.py)
 #     --touch-driver-test: switches the driver of a fake USB touch controller (fake sysfs)
+#     ubislate-test.sh: the UbiSlate 7DC Star's tools, and the player on a fake mtkfb / mtk-tpd
 #  4. --render-test: renders every UI view off-screen at 1920x1080 and 1280x720,
 #     including Android Auto with a fake phone (tests/fake-bsp-aa.py streams
 #     H.264; the picture must show and touch/keys must reach the "phone") and
@@ -33,6 +34,7 @@ make -C "$ROOT/src/player" clean >/dev/null
 make -C "$ROOT/src/player" -j"$(nproc)" VERSION=host-test
 
 PLAYER="$ROOT/src/player/tinymusic"
+export TM_ANDROID_FONTS="$ROOT/assets/android"
 
 echo "==> generating test music"
 ff() { ffmpeg -hide_banner -loglevel error -y "$@"; }
@@ -118,6 +120,16 @@ echo "==> Cab Rush test (the built-in arcade game)"
 "$PLAYER" --taxi-test "$OUT/cab-rush.ppm" | tee "$OUT/taxi-test.txt"
 grep -q 'clock ran out' "$OUT/taxi-test.txt" || { echo "cab rush: the game did not end"; exit 1; }
 
+echo "==> phone test (Galaxy Grand Duos: the service for calls and messages on a made-up modem, the stores, the Android layout)"
+mkdir -p "$OUT/phone/stores" "$OUT/phone/data" "$OUT/screens/phone"
+${CC:-cc} -D_GNU_SOURCE -Wall -Wextra -O1 -g -fsanitize=address,undefined -o "$OUT/phone/bsp-phone" \
+	"$ROOT/br2-external/board/gti9082/src/bsp-phone.c"
+"$OUT/phone/bsp-phone" --selftest
+python3 "$ROOT/tests/bsp-phone-test.py" "$OUT/phone/bsp-phone" | tee "$OUT/phone/service.txt"
+"$PLAYER" --phone-test "$OUT/phone/stores"
+TINYMUSIC_BOARD=gti9082 TM_ANDROID_SHOTS=1 "$PLAYER" --data "$OUT/phone/data" --media "$MUSIC" \
+	--render-test "$OUT/screens/phone/p" --size 480x800 2> "$OUT/phone/layout.log" | tee "$OUT/phone/layout.txt" | grep "android layout"
+
 echo "==> touch driver test"
 # a fake sysfs: an eGalax USB touch controller on hid-generic, and a keyboard
 FS="$OUT/sysfs"
@@ -163,6 +175,10 @@ echo "==> TV box Wi-Fi settings test"
 python3 "$ROOT/tests/boxwifi-test.py" | tee "$OUT/boxwifi-test.txt"
 python3 "$ROOT/tests/boxbt-test.py" | tee "$OUT/boxbt-test.txt"
 python3 "$ROOT/tests/usbpc-test.py" | tee "$OUT/usbpc-test.txt"
+
+echo "==> UbiSlate 7DC Star test (boot image tools, stand-in for its screen and touch panel)"
+bash "$ROOT/tests/ubislate-test.sh" "$OUT/ubislate" "$PLAYER" "$MUSIC"
+for f in "$OUT"/ubislate/*.ppm; do ff -i "$f" "${f%.ppm}.png" && rm -f "$f"; done
 
 echo "==> YouTube helper test (no network)"
 python3 "$ROOT/tests/ythelper-test.py" | tee "$OUT/ythelper-test.txt"

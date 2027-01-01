@@ -1,0 +1,1510 @@
+/* droid_logic.h - the Android layout: the finger, the gestures, going back,
+ * what the buttons do, and the phone's events. A part of main.c, which
+ * includes it once. The screens themselves are in droid_ui.h. */
+
+enum { DM_NONE, DM_PRESS, DM_SCROLL, DM_SLIDER, DM_SHADE, DM_SWIPED, DM_KEY };
+
+static int backs[8], nbacks; /* the views to go back to */
+
+static void mouse_down(void);
+static void mouse_up(void);
+static void pointer_moved(int touch);
+static void phone_screen(int on);
+
+static void droid_anim_set(int kind)
+{
+    if (!no_display)
+        G.dr.anim = kind;
+    G.dirty |= DIRTY_FULL;
+}
+
+static void droid_unfocus(void)
+{
+    G.dr.field = FD_NONE;
+    for (int k = 0; k < SEARCH_KINDS; k++)
+        G.search_focus[k] = 0;
+    G.osk_want = 0;
+}
+
+static void droid_type(int f)
+{
+    G.dr.field = f;
+    G.osk_want = 1;
+    G.osk_page = 0;
+    G.osk_shift = (f == FD_DRAFT && !G.dr.text[f][0]) || f == FD_NAME;
+    G.dirty |= DIRTY_FULL;
+}
+
+static void droid_top(void) /* the open page from its beginning */
+{
+    *droid_scroll() = 0;
+    G.dr.fling = 0;
+}
+
+/* the view becomes the newest of the recent apps */
+static void droid_recent(int v)
+{
+    droid_t *d = &G.dr;
+    if (v == V_HOME)
+        return;
+    int i = 0;
+    while (i < d->nrecent && d->recent[i] != v)
+        i++;
+    if (i == d->nrecent) {
+        if (d->nrecent < 4)
+            d->nrecent++;
+        else
+            i--;
+    }
+    uint32_t *sh = d->recent[i] == v ? d->shot[i] : NULL;
+    if (!sh) { /* the picture that falls out at the end is used again or freed */
+        free(d->shot[i]);
+        d->shot[i] = NULL;
+    }
+    for (; i > 0; i--) {
+        d->recent[i] = d->recent[i - 1];
+        d->shot[i] = d->shot[i - 1];
+    }
+    d->recent[0] = v;
+    d->shot[0] = sh;
+}
+
+static void droid_seen(void) /* what the user looks at now is not new any more */
+{
+    if (G.view == V_PHONE && !G.dr.tab && !G.dr.sheet)
+        phone_log_seen();
+    if (G.view == V_MESSAGES && G.dr.thread[0] && !G.dr.lock)
+        phone_thread_read(G.dr.thread);
+}
+
+static void droid_close_layers(void)
+{
+    droid_unfocus();
+    G.dr.drawer = G.dr.shade = G.dr.recents = G.dr.lock = 0;
+    G.dr.text[FD_APPS][0] = 0;
+    G.dr.fling = 0;
+}
+
+static void droid_show(int v, int anim)
+{
+    if (view_hidden(v))
+        return;
+    droid_close_layers();
+    set_view(v);
+    G.osk_want = 0;
+    droid_recent(v);
+    droid_seen();
+    droid_anim_set(anim);
+}
+
+/* from the launcher, the shade or a notification: the app from its first page */
+static void droid_launch(int v)
+{
+    nbacks = 0;
+    switch (v) {
+    case V_SETTINGS: G.dr.set_page = SP_HOME; break;
+    case V_PHONE:
+        G.dr.sheet = 0;
+        if (phone_missed())
+            G.dr.tab = 0;
+        break;
+    case V_MESSAGES:
+        G.dr.thread[0] = 0;
+        G.dr.newmsg = 0;
+        break;
+    }
+    droid_show(v, DA_OPEN);
+}
+
+/* from inside an app: Back returns to it */
+static void droid_push(int v)
+{
+    if (G.view != V_HOME && G.view != v) {
+        if (nbacks == (int)ARRAY_LEN(backs))
+            memmove(backs, backs + 1, sizeof backs - sizeof *backs), nbacks--;
+        backs[nbacks++] = G.view;
+    }
+    droid_show(v, DA_OPEN);
+}
+
+static void droid_home(void)
+{
+    if (G.dialog) {
+        dialog_cancel();
+        droid_unfocus();
+    }
+    if (PHN.ncalls && !G.dr.call_small) {
+        phone_ring_stop();
+        if (phone_ringing())
+            return; /* somebody waits for an answer: only the sound stops */
+        G.dr.call_small = 1;
+    }
+    int layers = G.dr.lock || G.dr.drawer || G.dr.shade || G.dr.recents;
+    int was = G.view;
+    if (!layers && was == V_HOME)
+        return;
+    droid_close_layers();
+    nbacks = 0;
+    set_view(V_HOME);
+    droid_anim_set(DA_CLOSE);
+}
+
+static void droid_back(void)
+{
+    droid_t *d = &G.dr;
+    if (G.dialog) {
+        if (G.dialog == DLG_RESUME)
+            G.dialog = DLG_NONE;
+        else
+            dialog_cancel();
+        droid_unfocus();
+    } else if (PHN.ncalls && !d->call_small) {
+        if (phone_ringing())
+            phone_ring_stop();
+        else if (d->call_keys)
+            d->call_keys = 0;
+        else
+            d->call_small = 1;
+    } else if (d->lock) {
+        return;
+    } else if (osk_visible()) {
+        droid_unfocus();
+    } else if (d->shade) {
+        d->shade = 0;
+        droid_anim_set(DA_SHADE_UP);
+    } else if (d->recents) {
+        d->recents = 0;
+        droid_anim_set(DA_CLOSE);
+    } else if (d->drawer) {
+        d->drawer = 0;
+        d->text[FD_APPS][0] = 0;
+        droid_unfocus();
+        droid_anim_set(DA_DOWN);
+    } else if (G.view == V_MESSAGES && (d->newmsg || (d->thread[0] && !nbacks))) {
+        d->newmsg = 0;
+        d->thread[0] = 0;
+        droid_unfocus();
+        droid_anim_set(DA_CLOSE);
+    } else if (G.view == V_PHONE && d->sheet && !nbacks) {
+        d->sheet = 0;
+        droid_anim_set(DA_CLOSE);
+    } else if (G.view == V_SETTINGS && d->set_page) {
+        d->set_page = SP_HOME;
+        droid_anim_set(DA_CLOSE);
+    } else if (G.view == V_FOLDERS && G.cwd) {
+        folder_up();
+        droid_top();
+        droid_anim_set(DA_CLOSE);
+    } else if (nbacks) {
+        if (G.view == V_PHONE)
+            d->sheet = 0;
+        if (G.view == V_MESSAGES)
+            d->thread[0] = 0;
+        droid_show(backs[--nbacks], DA_CLOSE);
+    } else {
+        droid_home();
+    }
+    G.dirty |= DIRTY_FULL;
+}
+
+static void droid_recents(void)
+{
+    if (G.dr.lock || G.dialog || (PHN.ncalls && !G.dr.call_small))
+        return;
+    droid_unfocus();
+    G.dr.shade = G.dr.drawer = 0;
+    G.dr.recents = !G.dr.recents;
+    droid_anim_set(G.dr.recents ? DA_OPEN : DA_CLOSE);
+}
+
+static void droid_sheet(const char *num)
+{
+    str_copy(G.dr.sheet_num, sizeof G.dr.sheet_num, num);
+    G.dr.sheet = 1;
+    droid_top();
+    droid_push(V_PHONE);
+}
+
+static void droid_thread(const char *num, int type)
+{
+    char n[64];
+    str_copy(n, sizeof n, num);
+    if (strcmp(n, G.dr.thread))
+        G.dr.text[FD_DRAFT][0] = 0;
+    str_copy(G.dr.thread, sizeof G.dr.thread, n);
+    G.dr.newmsg = 0;
+    droid_push(V_MESSAGES);
+    droid_top();
+    if (type)
+        droid_type(FD_DRAFT);
+}
+
+static void droid_screen_off(void)
+{
+    G.dialog = DLG_NONE;
+    if (!G.phone)
+        return;
+    droid_close_layers();
+    if (droid_on())
+        G.dr.lock = 1;
+    G.dirty |= DIRTY_FULL;
+    phone_screen(0);
+}
+
+static void droid_airplane(void)
+{
+    if (!PHN.there)
+        toast("The phone service is not ready");
+    else
+        phone_radio(PHN.sim[0].radio == 0);
+}
+
+static void droid_opt(int o)
+{
+    switch (o) {
+    case OPT_VIBRATE: G.set.vibrate = !G.set.vibrate; break;
+    case OPT_SCREENOFF: {
+        static const int t[] = { 15, 30, 60, 120, 300, 600, 0 };
+        int k = 0;
+        while (k < (int)ARRAY_LEN(t) && t[k] != G.set.screen_off)
+            k++;
+        G.set.screen_off = t[(k + 1) % (int)ARRAY_LEN(t)];
+        break;
+    }
+    case OPT_LIGHT:
+        G.set.light = !G.set.light;
+        ui_invalidate_art();
+        break;
+    case OPT_AIRPLANE: droid_airplane(); return;
+    case OPT_MUTE: toggle_mute(); return;
+    case OPT_LOCK: droid_screen_off(); return;
+    }
+    mark_settings();
+}
+
+static void droid_tile(int t)
+{
+    switch (t) {
+    case QT_NET: droid_launch(V_NETWORK); break;
+    case QT_BT:
+        if (G.bt_ok && BT.available)
+            bt_set_powered(!BT.powered);
+        else
+            droid_launch(V_BT);
+        break;
+    case QT_SOUND: toggle_mute(); break;
+    case QT_AIR: droid_airplane(); break;
+    case QT_LIGHT: droid_opt(OPT_LIGHT); break;
+    case QT_EQ: eq_toggle(); break;
+    case QT_LOCK: droid_screen_off(); break;
+    case QT_SHUFFLE: toggle_shuffle(); break;
+    }
+}
+
+static void droid_dialkey(int c)
+{
+    char *d = G.dr.dial;
+    size_t l = strlen(d);
+    if (c == 8) {
+        if (l)
+            d[l - 1] = 0;
+    } else {
+        if (l + 1 < sizeof G.dr.dial)
+            d[l] = (char)c, d[l + 1] = 0;
+        if (PHN.ncalls && !G.dr.call_small)
+            phone_dtmf((char)c);
+    }
+}
+
+static void droid_sim_pin(void)
+{
+    if (PHN.sim[PHN.use].sim == PHSIM_PIN) {
+        G.dr.text[FD_PIN][0] = 0;
+        open_dialog(DLG_PIN, NULL);
+        droid_type(FD_PIN);
+    } else if (G.view != V_SETTINGS || G.dr.set_page != SP_PHONE) {
+        G.dr.set_page = SP_PHONE;
+        droid_push(V_SETTINGS);
+    }
+}
+
+static void droid_pick(int i)
+{
+    int n;
+    const ph_contact_t *c = phone_contacts(&n);
+    char num[64];
+    if (i >= n || (i < 0 && G.view != V_MESSAGES))
+        return;
+    str_copy(num, sizeof num, i < 0 ? G.dr.text[FD_TO] : c[i].num);
+    if (G.view == V_MESSAGES)
+        droid_thread(num, 1);
+    else
+        droid_sheet(num);
+}
+
+static void droid_row(int i)
+{
+    G.lists[G.view].sel = i;
+    for (int k = 0; k < SEARCH_KINDS; k++)
+        G.search_focus[k] = 0;
+    int dir = G.view == V_FOLDERS && i >= 0 && i < G.fen && (G.fe[i].kind == FE_DIR || G.fe[i].kind == FE_VOLUME);
+    activate();
+    G.osk_want = G.dialog == DLG_WIFI_PASS;
+    if (dir) {
+        droid_top();
+        droid_anim_set(DA_OPEN);
+    }
+}
+
+static void droid_setrow(int kind)
+{
+    if (kind >= 1000) {
+        select_output(kind - 1000);
+        return;
+    }
+    for (int k = 0; k < set_count(); k++)
+        if (set_kind(k) == kind) {
+            G.lists[V_SETTINGS].sel = G.nouts + k;
+            activate();
+            return;
+        }
+}
+
+/* a tap; the finger is up again */
+static void droid_action(hit_t h)
+{
+    droid_t *d = &G.dr;
+    int a = h.arg, n;
+    G.dirty |= DIRTY_FULL;
+    switch (h.action) {
+    case A_NONE: return;
+    case A_VIEW:
+        if ((a == V_LIBRARY || a == V_QUEUE || a == V_PLAYLISTS) && (G.view == V_LIBRARY || G.view == V_QUEUE || G.view == V_PLAYLISTS)) {
+            set_view(a); /* tabs of one app */
+            droid_recent(a);
+        } else
+            droid_push(a);
+        return;
+    case A_D_BACK: droid_back(); return;
+    case A_D_HOME: droid_home(); return;
+    case A_D_DRAWER:
+        d->drawer = 1;
+        d->text[FD_APPS][0] = 0;
+        droid_top();
+        droid_anim_set(DA_UP);
+        if (a)
+            droid_type(FD_APPS);
+        return;
+    case A_D_APP: droid_launch(a); return;
+    case A_D_TILE: droid_tile(a); return;
+    case A_D_CLEAR:
+        d->notif_from = time(NULL) + 1;
+        phone_log_seen();
+        return;
+    case A_D_POWER:
+        d->shade = 0;
+        open_dialog(DLG_POWER, NULL);
+        return;
+    case A_D_UNLOCK:
+        d->lock = 0;
+        droid_seen();
+        droid_anim_set(DA_UP);
+        return;
+    case A_D_RECENT:
+        if (a >= 0 && a < d->nrecent) {
+            nbacks = 0;
+            droid_show(d->recent[a], DA_OPEN);
+        }
+        return;
+    case A_D_RECENTS_CLEAR:
+        for (int i = 0; i < d->nrecent; i++) {
+            free(d->shot[i]);
+            d->shot[i] = NULL;
+        }
+        d->nrecent = 0;
+        droid_home();
+        return;
+    case A_D_SETPAGE:
+        d->set_page = a;
+        droid_top();
+        droid_anim_set(DA_OPEN);
+        return;
+    case A_D_SETROW: droid_setrow(a); return;
+    case A_D_OPT: droid_opt(a); return;
+    case A_D_FIELD: droid_type(a); return;
+    case A_D_FIELD_CLEAR:
+        d->text[a][0] = 0;
+        droid_top();
+        return;
+    case A_D_TAB:
+        d->tab = a;
+        droid_unfocus();
+        droid_seen();
+        return;
+    case A_D_ROW: droid_row(a); return;
+    case A_D_GRID: {
+        volume_t v;
+        if (nth_volume(a, &v)) {
+            folder_open(v.mnt, NULL);
+            droid_push(V_FOLDERS);
+            droid_top();
+        }
+        return;
+    }
+    case A_D_KEY: droid_dialkey(a); return;
+    case A_D_DIAL:
+        if (a) {
+            phone_dial(d->sheet_num);
+        } else if (d->dial[0]) {
+            phone_dial(d->dial);
+            d->dial[0] = 0;
+        } else { /* nothing typed: the last number called, to see first */
+            const ph_log_t *l;
+            for (int i = 0; (l = phone_log(i)); i++)
+                if (l->kind == LOG_OUT) {
+                    str_copy(d->dial, sizeof d->dial, l->num);
+                    break;
+                }
+        }
+        return;
+    case A_D_NUMBER: {
+        const ph_log_t *l = a < 0 ? NULL : phone_log(a);
+        phone_dial(l ? l->num : d->thread);
+        return;
+    }
+    case A_D_LOG: {
+        const ph_log_t *l = phone_log(a);
+        if (l)
+            droid_sheet(l->num);
+        return;
+    }
+    case A_D_CONTACT: {
+        const ph_contact_t *c = phone_contacts(&n);
+        if (a < n)
+            droid_sheet(c[a].num);
+        return;
+    }
+    case A_D_SHEET: droid_sheet(d->thread); return;
+    case A_D_STAR: phone_contact_star(a); return;
+    case A_D_MESSAGE: droid_thread(d->sheet_num, 1); return;
+    case A_D_ADDNUM:
+        d->text[FD_NAME][0] = 0;
+        open_dialog(DLG_CONTACT_ADD, d->sheet && G.view == V_PHONE ? d->sheet_num : d->dial);
+        droid_type(FD_NAME);
+        return;
+    case A_D_THREAD: {
+        const ph_thread_t *t = phone_threads(&n);
+        const ph_msg_t *m = phone_msgs(&n);
+        if (G.view != V_MESSAGES)
+            nbacks = 0;
+        droid_thread(m[t[a].last].num, 0);
+        return;
+    }
+    case A_D_NEWMSG:
+        d->newmsg = 1;
+        d->text[FD_TO][0] = 0;
+        droid_top();
+        droid_anim_set(DA_OPEN);
+        droid_type(FD_TO);
+        return;
+    case A_D_SEND:
+        if (d->text[FD_DRAFT][0] && phone_send(d->thread, d->text[FD_DRAFT]) == 0) {
+            d->text[FD_DRAFT][0] = 0;
+            droid_top();
+        }
+        return;
+    case A_D_RESEND: phone_resend(a); return;
+    case A_D_PICK: droid_pick(a); return;
+    case A_D_SIM:
+        if (a == 9) {
+            droid_sim_pin();
+        } else {
+            PHN.use = a;
+            PHN.gen++;
+        }
+        return;
+    case A_D_DIALOG:
+        open_dialog(a, a == DLG_CONTACT_DELETE ? d->sheet_num : a == DLG_THREAD_DELETE ? d->thread : NULL);
+        return;
+    case A_D_SAVEQ: playlist_save_queue(); return;
+    case A_D_CALLBTN:
+        switch (a) {
+        case 0:
+            d->call_keys = !d->call_keys;
+            d->dial[0] = 0;
+            break;
+        case 1: phone_mute(!PHN.mute); break;
+        case 2: phone_route(PHN.route == PH_SPEAKER ? (PHN.headset ? PH_HEADSET : PH_EARPIECE) : PH_SPEAKER); break;
+        case 3: phone_hold(); break;
+        case 4: phone_merge(); break;
+        }
+        return;
+    case A_D_ANSWER:
+        phone_ring_stop();
+        phone_answer();
+        return;
+    case A_D_HANGUP:
+        phone_ring_stop();
+        phone_hangup();
+        return;
+    case A_D_CALLVIEW:
+        droid_close_layers();
+        d->call_small = 0;
+        return;
+    case A_DLG_YES: case A_DLG_NO: case A_DLG_CLOSE: /* the dialog's field goes with it */
+        break;
+    }
+    int want = G.osk_want, dlg = G.dialog;
+    mouse_down(); /* the actions all layouts share */
+    mouse_up();
+    G.osk_want = h.action == A_SEARCH_BOX || h.action == A_WIFI_SHOW ? 1 : want;
+    if (h.action == A_SEARCH || (dlg && !G.dialog)) {
+        if (!search_kind(G.view) || G.dialog != DLG_WIFI_PASS)
+            G.osk_want = 0;
+        G.dr.field = FD_NONE;
+    }
+}
+
+/* a finger that stays down */
+static void droid_hold(void)
+{
+    hit_t h = G.dr.press;
+    int n, i = h.arg;
+    G.dr.mode = DM_SWIPED; /* the tap is used up */
+    G.dr.pressed = 0;
+    G.dirty |= DIRTY_FULL;
+    if (h.action == A_D_KEY) {
+        size_t l = strlen(G.dr.dial);
+        if (i == '0' && l && !(PHN.ncalls && !G.dr.call_small))
+            G.dr.dial[l - 1] = '+';
+        else if (i == 8)
+            G.dr.dial[0] = 0;
+        return;
+    }
+    if (h.action == A_D_THREAD && G.view == V_MESSAGES) {
+        const ph_thread_t *t = phone_threads(&n);
+        const ph_msg_t *m = phone_msgs(&n);
+        open_dialog(DLG_THREAD_DELETE, m[t[i].last].num);
+        return;
+    }
+    if (h.action != A_D_ROW)
+        return;
+    G.lists[G.view].sel = i;
+    if (G.view == V_QUEUE || G.view == V_PLAYLISTS)
+        delete_selected();
+    else if (G.view == V_LIBRARY || G.view == V_FOLDERS || G.view == V_YTMUSIC || G.view == V_YOUTUBE)
+        add_selected();
+}
+
+/* ---------------- the finger ---------------- */
+
+static int is_slider(int a)
+{
+    return a == A_SEEKBAR || a == A_VOLBAR || a == A_EQ_BAND || a == A_D_BRIGHT || a == A_D_RINGVOL;
+}
+
+static void droid_slide(void)
+{
+    hit_t *h = &G.dr.press;
+    int v = (int)(hit_frac(h) * 100 + 0.5f);
+    if (h->action == A_D_BRIGHT) {
+        G.set.brightness = GFX_BRIGHT_MIN + v * (100 - GFX_BRIGHT_MIN) / 100;
+        gfx_set_brightness(G.set.brightness);
+        mark_settings();
+    } else if (h->action == A_D_RINGVOL) {
+        G.set.ring_vol = v;
+        mark_settings();
+    } else if (G.drag)
+        pointer_moved(G.touch_mode);
+    G.dirty |= DIRTY_FULL;
+}
+
+static void droid_slider_start(void)
+{
+    G.dr.mode = DM_SLIDER;
+    if (G.dr.press.action != A_D_BRIGHT && G.dr.press.action != A_D_RINGVOL) {
+        int want = G.osk_want;
+        mouse_down();
+        G.osk_want = want;
+    }
+    droid_slide();
+}
+
+static int droid_call_up(void)
+{
+    return PHN.ncalls && !G.dr.call_small;
+}
+
+/* 1 = the Android layout takes this press */
+static int droid_begin(void)
+{
+    droid_t *d = &G.dr;
+    if (!droid_on() || G.vp.active)
+        return 0;
+    surface_t *s = gfx_surface();
+    int64_t now = now_ms();
+    d->down = 1;
+    d->moved = 0;
+    d->focus = 0;
+    d->x0 = G.mouse_x;
+    d->y0 = d->ly = G.mouse_y;
+    d->t0 = d->lt = now;
+    d->vy = 0;
+    d->s0 = *droid_scroll();
+    d->mode = DM_PRESS;
+    d->pressed = 0;
+    d->press.action = A_NONE;
+    if (d->fling) { /* a moving page stops under the finger; that is not a tap */
+        d->fling = 0;
+        d->mode = DM_SCROLL;
+        d->moved = 1;
+        return 1;
+    }
+    const hit_t *h = ui_hit_test(G.mouse_x, G.mouse_y);
+    if (!h)
+        return 1;
+    d->press = *h;
+    if (h->action == A_OSK) { /* keys type when the finger comes down */
+        d->mode = DM_KEY;
+        mouse_down();
+        return 1;
+    }
+    if (h->action == A_D_KEY) {
+        droid_dialkey(h->arg);
+        d->pressed = 1;
+        G.dirty |= DIRTY_FULL;
+        return 1;
+    }
+    int edge = s && (G.mouse_y < droid_dp(20) || G.mouse_y > s->h - droid_dp(20));
+    if (is_slider(h->action) && !d->smax && !edge) {
+        droid_slider_start();
+        return 1;
+    }
+    if (h->action) {
+        d->pressed = 1;
+        G.dirty |= DIRTY_FULL;
+    }
+    return 1;
+}
+
+static void droid_scroll_to(int v)
+{
+    v = CLAMP(v, 0, G.dr.smax);
+    if (*droid_scroll() != v) {
+        *droid_scroll() = v;
+        G.dirty |= DIRTY_FULL;
+    }
+}
+
+static void droid_move(void)
+{
+    droid_t *d = &G.dr;
+    surface_t *s = gfx_surface();
+    int dx = G.mouse_x - d->x0, dy = G.mouse_y - d->y0, far = droid_dp(10), h = s ? s->h : 800, w = s ? s->w : 480;
+    int64_t now = now_ms();
+    if (now > d->lt) {
+        float v = (float)(G.mouse_y - d->ly) / (float)(now - d->lt);
+        d->vy = d->vy * 0.4f + v * 0.6f;
+        d->ly = G.mouse_y;
+        d->lt = now;
+    }
+    if (d->mode == DM_SLIDER) {
+        droid_slide();
+        return;
+    }
+    if (d->mode == DM_SCROLL) {
+        droid_scroll_to(d->s0 + (d->supside ? dy : -dy));
+        return;
+    }
+    if (d->mode == DM_SHADE) {
+        droid_shade_drag(d->shade ? h + MIN(dy, 0) : G.mouse_y, 0);
+        return;
+    }
+    if (d->mode != DM_PRESS || (abs(dx) < far && abs(dy) < far))
+        return;
+    /* the finger moves: what for? */
+    d->moved = 1;
+    d->mode = DM_SWIPED;
+    if (d->pressed)
+        G.dirty |= DIRTY_FULL;
+    d->pressed = 0;
+    int vert = abs(dy) > abs(dx), free_ = !G.dialog && !droid_call_up();
+    if (is_slider(d->press.action) && !vert) {
+        droid_slider_start();
+        return;
+    }
+    if (!free_)
+        return;
+    if (!vert && (d->x0 < droid_dp(16) || d->x0 > w - droid_dp(16)) && !d->lock) { /* from the edge: back */
+        droid_back();
+        return;
+    }
+    if (!vert)
+        return;
+    if (d->lock) {
+        if (dy < 0) {
+            d->lock = 0;
+            droid_seen();
+            droid_anim_set(DA_UP);
+        }
+        return;
+    }
+    if (d->y0 > h - droid_dp(24) && dy < 0) { /* from the lower edge: home, or the recent apps */
+        d->mode = DM_NONE;
+        return;
+    }
+    if (dy > 0 && !d->shade && !d->recents && !osk_visible() &&
+        (d->y0 < droid_dp(34) || (G.view == V_HOME && !d->drawer))) {
+        d->mode = DM_SHADE;
+        droid_shade_drag(G.mouse_y, 1);
+        return;
+    }
+    if (d->shade) {
+        if (dy < 0) {
+            d->mode = DM_SHADE;
+            droid_shade_drag(h + dy, 1);
+        }
+        return;
+    }
+    if (G.view == V_HOME && !d->drawer && !d->recents) {
+        if (dy < 0) {
+            d->drawer = 1;
+            d->text[FD_APPS][0] = 0;
+            droid_top();
+            droid_anim_set(DA_UP);
+        }
+        return;
+    }
+    if (d->drawer && dy > 0 && !*droid_scroll()) {
+        d->drawer = 0;
+        droid_unfocus();
+        droid_anim_set(DA_DOWN);
+        return;
+    }
+    if (d->smax > 0) {
+        d->mode = DM_SCROLL;
+        d->x0 = G.mouse_x; /* without a jump of the 10 dp it took to decide */
+        d->y0 = G.mouse_y;
+    }
+}
+
+static void droid_end(void)
+{
+    droid_t *d = &G.dr;
+    surface_t *s = gfx_surface();
+    int h = s ? s->h : 800, dy = G.mouse_y - d->y0;
+    int64_t now = now_ms();
+    if (now - d->lt > 80)
+        d->vy = 0; /* the finger had stopped */
+    int mode = d->mode;
+    d->down = 0;
+    d->mode = DM_NONE;
+    if (d->pressed)
+        G.dirty |= DIRTY_FULL;
+    d->pressed = 0;
+    switch (mode) {
+    case DM_KEY: mouse_up(); break;
+    case DM_SLIDER:
+        mouse_up();
+        if (d->press.action == A_D_RINGVOL)
+            phone_ring(TONE_MESSAGE, G.set.ring_vol, 0); /* how loud that is */
+        G.dirty |= DIRTY_FULL;
+        break;
+    case DM_SCROLL:
+        if (fabsf(d->vy) > 0.15f && d->smax > 0) {
+            d->fling = CLAMP(d->vy * (d->supside ? 1.0f : -1.0f), -4.0f, 4.0f);
+            d->fling_t = now;
+        }
+        break;
+    case DM_SHADE: {
+        int from = d->shade ? h + MIN(dy, 0) : G.mouse_y;
+        int open = d->vy > 0.25f ? 1 : d->vy < -0.25f ? 0 : d->shade ? from > h * 2 / 3 : from > h / 3;
+        int to = open ? h : 0;
+        int64_t t0 = now;
+        for (float t = 0; t < 1;) { /* the rest of the way */
+            t = MIN((float)(now_ms() - t0) / 140.0f, 1.0f);
+            droid_shade_drag(from + (int)((float)(to - from) * (1 - (1 - t) * (1 - t))), 0);
+            usleep(2000);
+        }
+        d->shade = open;
+        G.dirty |= DIRTY_FULL;
+        break;
+    }
+    case DM_NONE: /* a swipe from the lower edge */
+        if (dy < -droid_dp(36)) {
+            if (now - d->lt > 180)
+                droid_recents();
+            else
+                droid_home();
+        }
+        break;
+    case DM_PRESS:
+        if (d->press.action == A_D_KEY)
+            break; /* was typed when the finger came down */
+        if (is_slider(d->press.action)) {
+            droid_slider_start();
+            mouse_up();
+            break;
+        }
+        droid_action(d->press);
+        break;
+    }
+}
+
+/* the finger that rests, and pages that still move; returns how long to wait */
+static int droid_tick(int timeout)
+{
+    droid_t *d = &G.dr;
+    int64_t now = now_ms();
+    if (d->down && d->mode == DM_PRESS && d->pressed) {
+        int64_t left = d->t0 + 480 - now;
+        if (left <= 0)
+            droid_hold();
+        else
+            timeout = MIN(timeout, (int)left + 1);
+    }
+    if (d->fling) {
+        int ms = (int)MIN(now - d->fling_t, 60);
+        d->fling_t = now;
+        int old = *droid_scroll();
+        droid_scroll_to(old + (int)(d->fling * (float)ms));
+        d->fling *= powf(0.9965f, (float)ms);
+        if (fabsf(d->fling) < 0.06f || (*droid_scroll() == old && ms > 8))
+            d->fling = 0;
+        timeout = MIN(timeout, 12);
+    }
+    if (d->vol_until) {
+        if (now >= d->vol_until) {
+            d->vol_until = 0;
+            G.dirty |= DIRTY_FULL;
+        } else
+            timeout = MIN(timeout, (int)(d->vol_until - now) + 1);
+    }
+    return timeout;
+}
+
+/* ---------------- keys: a remote, a keyboard ----------------
+ * the arrows move a frame from button to button, Enter taps it */
+
+static void droid_focus_move(int dx, int dy)
+{
+    droid_t *d = &G.dr;
+    int layer = G.dialog ? HIT_DIALOG : HIT_CONTENT, best = -1;
+    int64_t bd = INT64_MAX;
+    surface_t *s = gfx_surface();
+    if (!s)
+        return;
+    const hit_t *c = d->focus ? ui_hit_test(d->fx, d->fy) : NULL;
+    hit_t cur = c ? *c : (hit_t){ .x = s->w / 2, .y = dy < 0 ? s->h : 0 };
+    int cx = cur.x + cur.w / 2, cy = cur.y + cur.h / 2;
+    for (int i = 0; i < G.nhits; i++) {
+        const hit_t *h = &G.hits[i];
+        if (h->layer != layer || !h->action || h->w < 4 || h->h < 4 || (c && h->x == cur.x && h->y == cur.y && h->action == cur.action))
+            continue;
+        int hx = h->x + h->w / 2, hy = h->y + h->h / 2, ox = hx - cx, oy = hy - cy;
+        if (ui_hit_test(hx, hy) != h && c)
+            continue;
+        if ((dx && ox * dx <= 0) || (dy && oy * dy <= 0) || (dx && abs(oy) > MAX(h->h, cur.h)))
+            continue;
+        int64_t q = dx ? (int64_t)ox * ox + 9LL * oy * oy : (int64_t)oy * oy + (int64_t)ox * ox / 4;
+        if (q < bd)
+            bd = q, best = i;
+    }
+    if (dy && d->smax > 0 && (best < 0 || abs(G.hits[best].y - cur.y) > s->h / 3))
+        droid_scroll_to(*droid_scroll() + dy * (d->supside ? -1 : 1) * droid_dp(140));
+    else if (best >= 0) {
+        d->fx = G.hits[best].x + G.hits[best].w / 2;
+        d->fy = G.hits[best].y + G.hits[best].h / 2;
+        d->focus = 1;
+    }
+    G.dirty |= DIRTY_FULL;
+}
+
+static char *droid_field(size_t *n)
+{
+    if (!droid_on() || !G.dr.field)
+        return NULL;
+    *n = G.dr.field == FD_PIN ? 9 : sizeof G.dr.text[0];
+    return G.dr.text[G.dr.field];
+}
+
+/* Enter on the keyboard */
+static void droid_enter(void)
+{
+    switch (G.dr.field) {
+    case FD_DRAFT: droid_action((hit_t){ .action = A_D_SEND }); break;
+    case FD_NAME: case FD_PIN:
+        dialog_confirm();
+        if (!G.dialog)
+            droid_unfocus();
+        break;
+    case FD_TO: {
+        size_t d = strspn(G.dr.text[FD_TO], "+0123456789 ");
+        if (d >= 3 && !G.dr.text[FD_TO][d])
+            droid_pick(-1);
+        break;
+    }
+    default: droid_unfocus();
+    }
+}
+
+/* 1 = the key was for the layout */
+static int droid_key(int code, int rep)
+{
+    size_t n;
+    if (!droid_on() || G.vp.active || G.dialog == DLG_WIFI_PASS || G.dialog == DLG_PADMAP)
+        return 0;
+    int sk = G.dialog ? -1 : search_kind(G.view);
+    char *buf = droid_field(&n);
+    if (buf && (code == KEY_ENTER || code == KEY_KPENTER)) {
+        if (!rep)
+            droid_enter();
+        return 1;
+    }
+    if (buf && text_key(buf, n, code)) {
+        G.dirty |= DIRTY_FULL;
+        return 1;
+    }
+    if (sk >= 0 && G.search_focus[sk] && code != KEY_ESC && code != KEY_BACK && code != KEY_UP && code != KEY_DOWN)
+        return 0;
+    switch (code) {
+    case KEY_UP: droid_focus_move(0, -1); return 1;
+    case KEY_DOWN: droid_focus_move(0, 1); return 1;
+    case KEY_LEFT: droid_focus_move(-1, 0); return 1;
+    case KEY_RIGHT: droid_focus_move(1, 0); return 1;
+    case KEY_ENTER: case KEY_KPENTER: case KEY_OK: case KEY_SELECT:
+        if (!rep && G.dr.focus) {
+            const hit_t *h = ui_hit_test(G.dr.fx, G.dr.fy);
+            if (h) {
+                G.mouse_x = G.dr.fx;
+                G.mouse_y = G.dr.fy;
+                droid_action(*h);
+            }
+        }
+        return 1;
+    case KEY_ESC: case KEY_BACK: case KEY_BACKSPACE:
+        if (!rep)
+            droid_back();
+        return 1;
+    case KEY_HOMEPAGE: case KEY_HOME:
+        if (!rep)
+            droid_home();
+        return 1;
+    case KEY_MENU: case KEY_COMPOSE: case KEY_TAB:
+        if (!rep)
+            droid_recents();
+        return 1;
+    }
+    return 0;
+}
+
+/* ---------------- the phone ---------------- */
+
+static struct {
+    int paused;      /* the music waits for the end of the call */
+    int prox, pfd;   /* the sensor next to the earpiece is on; its device */
+    int near_;       /* it switched the screen off */
+    int64_t batt_at;
+} DP = { .pfd = -1 };
+
+static void droid_read_battery(void)
+{
+    static const char *const dir[] = { "/sys/class/power_supply/battery", "/sys/class/power_supply/axp20-battery" };
+    char p[120], t[32];
+    G.dr.batt = -1;
+    for (size_t i = 0; i < ARRAY_LEN(dir); i++) {
+        snprintf(p, sizeof p, "%s/capacity", dir[i]);
+        if (read_small_file(p, t, sizeof t) <= 0)
+            continue;
+        G.dr.batt = CLAMP(atoi(t), 0, 100);
+        snprintf(p, sizeof p, "%s/status", dir[i]);
+        G.dr.charging = read_small_file(p, t, sizeof t) > 0 && (!strncmp(t, "Charging", 8) || !strncmp(t, "Full", 4));
+        return;
+    }
+}
+
+/* near the ear the screen goes off: the sensor is switched on only for a call */
+static void droid_prox(int on)
+{
+    static char dir[64];
+    if (on == DP.prox)
+        return;
+    DP.prox = on;
+    for (int i = 0; i < 16 && !dir[0]; i++) {
+        char p[80], name[64] = "";
+        snprintf(p, sizeof p, "/sys/class/input/event%d/device/name", i);
+        if (read_small_file(p, name, sizeof name) > 0 && !strncmp(name, "proximity_sensor", 16))
+            snprintf(dir, sizeof dir, "event%d", i);
+    }
+    if (!dir[0])
+        return;
+    char p[120];
+    snprintf(p, sizeof p, "/sys/class/input/%s/device/enable", dir);
+    int fd = open(p, O_WRONLY | O_CLOEXEC);
+    if (fd < 0 || write(fd, on ? "1" : "0", 1) < 0)
+        LOG("main: proximity sensor: %s", strerror(errno));
+    if (fd >= 0)
+        close(fd);
+    snprintf(p, sizeof p, "/dev/input/%s", dir);
+    if (on)
+        DP.pfd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    else if (DP.pfd >= 0) {
+        close(DP.pfd);
+        DP.pfd = -1;
+    }
+    if (!on && DP.near_) {
+        DP.near_ = 0;
+        phone_screen(1);
+    }
+}
+
+static void droid_prox_read(void)
+{
+    struct input_absinfo a;
+    if (DP.pfd < 0 || ioctl(DP.pfd, EVIOCGABS(ABS_DISTANCE), &a) < 0)
+        return;
+    int near_ = a.value == 0;
+    if (near_ == DP.near_)
+        return;
+    DP.near_ = near_;
+    phone_screen(!near_);
+    G.dirty |= DIRTY_FULL;
+}
+
+static void droid_calls_changed(void)
+{
+    static int had, rang;
+    int n = PHN.ncalls, ring = phone_ringing() != NULL;
+    if (n && !had) {
+        G.dr.call_small = 0;
+        G.dr.call_keys = 0;
+        droid_unfocus();
+        G.dr.shade = 0;
+        G.dialog = DLG_NONE;
+        if (G.vp.active)
+            video_exit();
+        if (G.game_full)
+            game_close();
+        if (G.tt_full)
+            tt_close();
+        if (G.as.state == AS_PLAYING || G.as.state == AS_LOADING) {
+            DP.paused = 1;
+            toggle_play();
+        }
+    }
+    if (ring && !rang) {
+        phone_screen(1);
+        G.dr.call_small = 0;
+        if (n == 1)
+            phone_ring(TONE_RING, G.set.ring_vol, G.set.vibrate);
+    }
+    if (!ring && rang)
+        phone_ring_stop();
+    if (!n && had) {
+        G.dr.call_small = G.dr.call_keys = 0;
+        G.dr.dial[0] = 0;
+        phone_screen(1);
+        G.dr.idle = now_ms();
+        if (DP.paused) {
+            audio_get_status(&G.as);
+            if (G.as.state == AS_PAUSED)
+                toggle_play();
+        }
+        DP.paused = 0;
+    }
+    had = n;
+    rang = ring;
+    G.dirty |= DIRTY_FULL;
+}
+
+static void droid_phone_events(void)
+{
+    unsigned ev = phone_take_events();
+    if (!ev)
+        return;
+    G.dirty |= DIRTY_FULL;
+    if (ev & PHEV_CALLS)
+        droid_calls_changed();
+    if (ev & PHEV_SMS) {
+        int n;
+        const ph_msg_t *m = phone_msgs(&n);
+        if (n && m[n - 1].state == MSG_NEW && !m[n - 1].out) {
+            int open = !PH.dark && !G.dr.lock && G.view == V_MESSAGES && phone_same(G.dr.thread, m[n - 1].num);
+            if (open) {
+                phone_thread_read(G.dr.thread);
+            } else {
+                char t[90];
+                str_copy(t, sizeof t, m[n - 1].text);
+                for (char *p = t; *p; p++)
+                    if (*p == '\n')
+                        *p = ' ';
+                if (!PH.dark && !G.dr.lock)
+                    toast("%s: %s", phone_name(m[n - 1].num), t);
+            }
+            if (!PHN.ncalls)
+                phone_ring(TONE_MESSAGE, G.set.ring_vol, G.set.vibrate);
+            if (PH.dark && !DP.near_) { /* the lock screen shows it */
+                phone_screen(1);
+                G.dr.idle = now_ms();
+            }
+        }
+    }
+    if (ev & PHEV_NOTE) {
+        const char *t = phone_take_note();
+        if (t && t[0])
+            toast("%s", t);
+    }
+    if (ev & PHEV_USSD)
+        open_dialog(DLG_USSD, phone_ussd_text);
+}
+
+/* every time the main loop goes round; returns how long it may wait */
+static int droid_periodic(int timeout)
+{
+    static int last_min = -1;
+    int64_t now = now_ms();
+    if (now >= DP.batt_at) {
+        int b = G.dr.batt, c = G.dr.charging;
+        DP.batt_at = now + 5000;
+        droid_read_battery();
+        if (droid_on() && (b != G.dr.batt || c != G.dr.charging))
+            G.dirty |= DIRTY_FULL;
+    }
+    int m = (int)(time(NULL) / 60);
+    if (m != last_min) { /* the clock in the status bar */
+        last_min = m;
+        if (droid_on())
+            G.dirty |= DIRTY_FULL;
+    }
+    if (!G.phone)
+        return droid_tick(timeout);
+    phone_tick();
+    droid_phone_events();
+    const ph_call_t *c = phone_front();
+    if (c && !PH.dark) { /* its seconds */
+        G.dirty |= DIRTY_BAR;
+        timeout = MIN(timeout, 500);
+    }
+    droid_prox(c && !phone_ringing() && PHN.route == PH_EARPIECE);
+    if (DP.prox) {
+        droid_prox_read();
+        timeout = MIN(timeout, 250);
+    }
+    if (G.set.screen_off && !PH.dark && !c && !G.vp.active && !G.game_full && !G.dc_full && !G.tt_full && !G.dr.down) {
+        int64_t left = G.dr.idle + (int64_t)G.set.screen_off * 1000 - now;
+        if (left <= 0)
+            droid_screen_off();
+        else
+            timeout = MIN(timeout, (int)MIN(left + 1, 60000));
+    }
+    return droid_tick(timeout);
+}
+
+/* the new dialogs; 1 = it was one of them */
+static int droid_confirm(int d)
+{
+    switch (d) {
+    case DLG_THREAD_DELETE:
+        phone_thread_delete(G.dialog_arg);
+        G.dr.thread[0] = 0;
+        return 1;
+    case DLG_CONTACT_ADD: {
+        const char *n = G.dr.text[FD_NAME];
+        while (*n == ' ')
+            n++;
+        if (!*n) {
+            G.dialog = d; /* stays open */
+            toast("Type a name");
+            return 1;
+        }
+        toast(phone_contact_add(n, G.dialog_arg) == 0 ? "Contact saved" : "The contact could not be saved");
+        return 1;
+    }
+    case DLG_CONTACT_DELETE: {
+        int n;
+        const ph_contact_t *c = phone_contacts(&n);
+        const char *nm = phone_name(G.dialog_arg);
+        for (int i = 0; i < n; i++)
+            if (phone_same(c[i].num, G.dialog_arg) && !strcmp(c[i].name, nm)) {
+                phone_contact_delete(i);
+                break;
+            }
+        G.dr.sheet = 0;
+        return 1;
+    }
+    case DLG_PIN:
+        if (strlen(G.dr.text[FD_PIN]) < 4) {
+            G.dialog = d;
+            toast("The PIN has 4 to 8 digits");
+            return 1;
+        }
+        phone_pin(G.dr.text[FD_PIN]);
+        memset(G.dr.text[FD_PIN], 0, sizeof G.dr.text[FD_PIN]);
+        return 1;
+    case DLG_USSD: return 1;
+    }
+    return 0;
+}
+
+/* the finger and the keys, for the tests */
+static void dt_swipe(int x0, int y0, int x1, int y1, int ms)
+{
+    G.mouse_x = x0, G.mouse_y = y0;
+    droid_begin();
+    for (int i = 1; i <= 8; i++) {
+        usleep((useconds_t)ms * 1000 / 8);
+        G.mouse_x = x0 + (x1 - x0) * i / 8, G.mouse_y = y0 + (y1 - y0) * i / 8;
+        if (G.dr.down)
+            droid_move();
+    }
+    if (G.dr.down)
+        droid_end();
+    for (int i = 0; i < 400 && G.dr.fling; i++)
+        droid_tick(10), usleep(5000);
+    ui_render(1);
+}
+
+static int dt_tap(int action, int arg, int hold)
+{
+    for (int i = G.nhits - 1; i >= 0; i--) {
+        hit_t h = G.hits[i];
+        if (h.action != action || (arg != -99 && h.arg != arg) || h.h < 8)
+            continue;
+        G.mouse_x = h.x + h.w / 2, G.mouse_y = h.y + h.h / 2;
+        droid_begin();
+        if (hold)
+            usleep(500000), droid_tick(10);
+        droid_end();
+        ui_render(1);
+        return 1;
+    }
+    return 0;
+}
+
+static int droid_selftest(void)
+{
+    int bad = 0, w = gfx_surface()->w, h = gfx_surface()->h;
+#define CK(what, c) do { int ok_ = (c); printf("android layout: %s: %s\n", what, ok_ ? "ok" : "FAILED"); bad += !ok_; } while (0)
+    G.view = V_HOME;
+    nbacks = 0;
+    ui_render(1);
+    dt_swipe(w / 2, h * 3 / 4, w / 2, h / 4, 80);
+    CK("swipe up = all apps", G.dr.drawer && G.view == V_HOME);
+    CK("app opens", dt_tap(A_D_APP, V_SETTINGS, 0) && G.view == V_SETTINGS && !G.dr.drawer);
+    dt_swipe(w / 2, h * 3 / 4, w / 2, h / 3, 150);
+    CK("page scrolls", *droid_scroll() > 0 && G.view == V_SETTINGS);
+    dt_tap(A_D_SETPAGE, SP_SYSTEM, 0);
+    CK("settings page", G.dr.set_page == SP_SYSTEM);
+    int st = G.set.stats;
+    dt_tap(A_D_SETROW, SET_STATS, 0);
+    CK("switch", G.set.stats == !st);
+    G.set.stats = st;
+    droid_back();
+    CK("back in settings", G.view == V_SETTINGS && !G.dr.set_page);
+    droid_back();
+    CK("back to home", G.view == V_HOME);
+    dt_swipe(w / 2, 4, w / 2, h / 2, 100);
+    CK("swipe down = quick settings", G.dr.shade);
+    int li = G.set.light;
+    dt_tap(A_D_TILE, QT_LIGHT, 0);
+    CK("tile", G.set.light == !li && G.dr.shade);
+    G.set.light = li;
+    ui_render(1);
+    G.set.brightness = 90;
+    dt_tap(A_D_BRIGHT, 0, 0);
+    CK("brightness slider", G.set.brightness > 50 && G.set.brightness < 70);
+    G.set.brightness = 100;
+    dt_swipe(w / 2, h * 3 / 4, w / 2, h / 3, 80);
+    CK("quick settings close", !G.dr.shade);
+    droid_launch(V_LIBRARY);
+    ui_render(1);
+    int q = G.qn;
+    CK("hold a song = queue", dt_tap(A_D_ROW, 0, 1) && G.qn == q + 1);
+    CK("tabs", dt_tap(A_VIEW, V_QUEUE, 0) && G.view == V_QUEUE && !nbacks);
+    dt_tap(A_VIEW, V_EQ, 0);
+    CK("equalizer, and back", G.view == V_EQ && nbacks == 1 && (droid_back(), G.view == V_QUEUE));
+    ui_render(1);
+    dt_swipe(w / 2, h - 3, w / 2, h / 2, 60);
+    CK("swipe from the lower edge = home", G.view == V_HOME);
+    droid_recents();
+    ui_render(1);
+    CK("recent apps", G.dr.recents && dt_tap(A_D_RECENT, 1, 0) && !G.dr.recents && G.view == V_EQ);
+    dt_swipe(4, h / 2, w / 2, h / 2, 60);
+    CK("swipe from the side = back", G.view != V_EQ);
+    G.dr.lock = 1;
+    ui_render(1);
+    droid_back();
+    CK("locked: back does nothing", G.dr.lock);
+    dt_swipe(w / 2, h * 3 / 4, w / 2, h / 3, 80);
+    CK("swipe up = open", !G.dr.lock);
+    if (G.phone) {
+        int n;
+        droid_launch(V_MESSAGES);
+        ui_render(1);
+        CK("conversation", dt_tap(A_D_THREAD, 0, 0) && G.dr.thread[0]);
+        dt_tap(A_D_FIELD, FD_DRAFT, 0);
+        CK("keyboard", osk_visible() && dt_tap(A_OSK, 1 * 32 + 0, 0) && !strcmp(G.dr.text[FD_DRAFT], "Q"));
+        CK("after one capital small letters", dt_tap(A_OSK, 1 * 32 + 0, 0) && !strcmp(G.dr.text[FD_DRAFT], "Qq"));
+        droid_back();
+        CK("back closes the keyboard first", !osk_visible() && G.dr.thread[0]);
+        droid_back();
+        CK("then the conversation", !G.dr.thread[0] && G.view == V_MESSAGES);
+        droid_launch(V_PHONE);
+        G.dr.tab = 1;
+        ui_render(1);
+        dt_tap(A_D_KEY, '9', 0);
+        dt_tap(A_D_KEY, '0', 1);
+        CK("keypad, 0 held = +", !strcmp(G.dr.dial, "9+"));
+        dt_tap(A_D_KEY, 8, 0);
+        CK("keypad, delete", !strcmp(G.dr.dial, "9"));
+        dt_tap(A_D_ADDNUM, -99, 0);
+        str_copy(G.dr.dial, sizeof G.dr.dial, "5551234");
+        ui_render(1);
+        phone_contacts(&n);
+        int n0 = n;
+        CK("new contact asks for the name", dt_tap(A_D_ADDNUM, -99, 0) && G.dialog == DLG_CONTACT_ADD && osk_visible());
+        dt_tap(A_OSK, 1 * 32 + 1, 0);
+        CK("contact saved", dt_tap(A_DLG_YES, 0, 0) && (phone_contacts(&n), n == n0 + 1) && !strcmp(phone_name("5551234"), "W") && !G.dialog &&
+                                !osk_visible());
+        PHN.ncalls = 1;
+        PHN.call[0] = (ph_call_t){ 0, 1, PH_INCOMING, 1, "5551234", 0 };
+        int was = G.as.state == AS_PLAYING;
+        droid_calls_changed();
+        phone_ring_stop();
+        handle_audio();
+        audio_get_status(&G.as);
+        ui_render(1);
+        CK("call: shown, music waits", droid_call_up() && (!was || DP.paused));
+        droid_home();
+        CK("call rings: Home only silences", !G.dr.call_small);
+        PHN.call[0].state = PH_ACTIVE;
+        PHN.call[0].since = now_ms();
+        droid_calls_changed();
+        ui_render(1);
+        droid_home();
+        ui_render(1);
+        CK("during a call Home works", G.dr.call_small && G.view == V_HOME);
+        CK("tap on the time = back to the call", dt_tap(A_D_CALLVIEW, 0, 0) && !G.dr.call_small);
+        PHN.ncalls = 0;
+        droid_calls_changed();
+        CK("call ended", !DP.paused && !droid_call_up());
+    }
+#undef CK
+    droid_close_layers();
+    G.view = V_HOME;
+    nbacks = 0;
+    return bad;
+}
+
+/* pictures of every screen, for the tests */
+static int droid_shots(const char *prefix)
+{
+    static const char *const songs[2] = { "9876500001", "+919876500002" };
+    char p[1024];
+    int rc = 0;
+    G.set.layout = LAYOUT_ANDROID;
+    G.dr.batt = 82;
+    G.dr.charging = 0;
+    ui_invalidate_art();
+    if (G.phone) { /* made-up people and messages */
+        phone_contact_add("Asha Patel", songs[0]);
+        phone_contact_add("Ravi Kumar", songs[1]);
+        phone_contact_add("Meera Shah", "9876500003");
+        phone_contact_add("Home", "02225550123");
+        phone_contact_add("Doctor", "9876500005");
+        phone_contact_star(1);
+        phone_demo();
+        PHN.there = 1;
+        PHN.sim[0] = (ph_sim_t){ 1, PHSIM_READY, 1, 3, -85, "BSNL Mobile" };
+        PHN.sim[1] = (ph_sim_t){ 1, PHSIM_NONE, 0, 0, 0, "" };
+    }
+    static const struct {
+        int view, page, over; /* over: 1 drawer, 2 shade, 3 lock, 4 recents, 5 volume, 6 keyboard, 7 power, 8 thread, 9 new, 10 number page */
+        const char *name;
+    } k[] = { { V_HOME, 0, 0, "home" },         { V_HOME, 0, 1, "drawer" },         { V_LIBRARY, 0, 0, "music" },
+              { V_NOW, 0, 0, "player" },        { V_QUEUE, 0, 0, "queue" },         { V_PLAYLISTS, 0, 0, "playlists" },
+              { V_EQ, 0, 0, "equalizer" },      { V_VIDEOS, 0, 0, "videos" },       { V_GAMES, 0, 0, "games" },
+              { V_FOLDERS, 0, 0, "files" },     { V_DEVICES, 0, 0, "storage" },     { V_THEMES, 0, 0, "style" },
+              { V_BT, 0, 0, "bluetooth" },      { V_NETWORK, 0, 0, "internet" },    { V_YOUTUBE, 0, 6, "youtube-keyboard" },
+              { V_YTMUSIC, 0, 0, "ytmusic" },   { V_SETTINGS, SP_HOME, 0, "settings" }, { V_SETTINGS, SP_SOUND, 5, "settings-sound" },
+              { V_SETTINGS, SP_DISPLAY, 0, "settings-display" }, { V_SETTINGS, SP_BATTERY, 0, "settings-battery" },
+              { V_SETTINGS, SP_SYSTEM, 0, "settings-system" }, { V_SETTINGS, SP_VIDEO, 0, "settings-videos" },
+              { V_SETTINGS, SP_PHONE, 0, "settings-sim" }, { V_SETTINGS, SP_ABOUT, 0, "settings-about" },
+              { V_PHONE, 0, 0, "phone-recents" }, { V_PHONE, 1, 0, "phone-keypad" }, { V_PHONE, 2, 0, "phone-contacts" },
+              { V_PHONE, 0, 10, "phone-number" }, { V_MESSAGES, 0, 0, "messages" }, { V_MESSAGES, 0, 8, "messages-chat" },
+              { V_MESSAGES, 0, 6, "messages-keyboard" }, { V_MESSAGES, 0, 9, "messages-new" }, { V_LIBRARY, 0, 2, "shade" },
+              { V_LIBRARY, 0, 3, "lock" },      { V_SETTINGS, 0, 4, "recent-apps" }, { V_LIBRARY, 0, 7, "power" } };
+#define SHOT(nm) do { int64_t t0_ = now_ms(); ui_render(1); t0_ = now_ms() - t0_; ui_render(1); int64_t t1_ = now_ms(); ui_render(1); t1_ = now_ms() - t1_; snprintf(p, sizeof p, "%s-android-%s.ppm", prefix, nm); rc |= gfx_save_ppm(p) < 0; printf("wrote %s (drawn in %d ms, first %d ms)\n", p, (int)t1_, (int)t0_); } while (0)
+    for (size_t i = 0; i < ARRAY_LEN(k); i++) {
+        if (view_hidden(k[i].view))
+            continue;
+        droid_close_layers();
+        G.dr.newmsg = G.dr.sheet = 0;
+        G.dr.thread[0] = G.dr.dial[0] = 0;
+        G.dr.vol_until = 0;
+        G.dr.set_page = G.view = V_HOME;
+        G.view = k[i].view;
+        droid_recent(G.view);
+        if (G.view == V_SETTINGS)
+            G.dr.set_page = k[i].page;
+        if (G.view == V_PHONE) {
+            G.dr.tab = k[i].page;
+            if (k[i].page == 1)
+                str_copy(G.dr.dial, sizeof G.dr.dial, "98765");
+        }
+        switch (k[i].over) {
+        case 1: G.dr.drawer = 1; break;
+        case 2: G.dr.shade = 1; break;
+        case 3: G.dr.lock = 1; break;
+        case 4: G.dr.recents = 1; break;
+        case 5: G.dr.vol_until = now_ms() + 60000; break;
+        case 6:
+            if (G.view == V_MESSAGES) {
+                str_copy(G.dr.thread, sizeof G.dr.thread, songs[0]);
+                str_copy(G.dr.text[FD_DRAFT], sizeof G.dr.text[0], "On my way, see you at the station in ten minutes");
+                droid_type(FD_DRAFT);
+            } else
+                G.search_focus[YT_VIDEO] = G.osk_want = 1;
+            break;
+        case 7: G.dialog = DLG_POWER; break;
+        case 8: str_copy(G.dr.thread, sizeof G.dr.thread, songs[0]); break;
+        case 9: G.dr.newmsg = 1; break;
+        case 10:
+            G.dr.sheet = 1;
+            str_copy(G.dr.sheet_num, sizeof G.dr.sheet_num, songs[0]);
+            break;
+        }
+        SHOT(k[i].name);
+        G.dialog = DLG_NONE;
+    }
+    droid_close_layers();
+    G.dr.vol_until = 0;
+    G.view = V_HOME;
+    if (G.phone) {
+        PHN.ncalls = 1;
+        PHN.call[0] = (ph_call_t){ 0, 1, PH_INCOMING, 1, "9876500001", 0 };
+        SHOT("call-incoming");
+        PHN.call[0].state = PH_ACTIVE;
+        PHN.call[0].since = now_ms() - 83000;
+        SHOT("call");
+        G.dr.call_keys = 1;
+        SHOT("call-keypad");
+        G.dr.call_keys = 0;
+        PHN.ncalls = 0;
+    }
+    G.set.light = 1;
+    G.view = V_SETTINGS;
+    G.dr.set_page = SP_HOME;
+    SHOT("light-settings");
+    G.view = V_HOME;
+    SHOT("light-home");
+    G.view = V_LIBRARY;
+    SHOT("light-music");
+#undef SHOT
+    G.set.light = 0;
+    rc |= droid_selftest() > 0;
+    G.view = V_HOME;
+    G.set.layout = LAYOUT_STD;
+    ui_invalidate_art();
+    return rc;
+}

@@ -227,8 +227,24 @@ typedef struct {
     int art_w, art_h;
 } open_info_t;
 
+/* The Galaxy Grand Duos' sound chip (Broadcom CAPH) is heard at 48 kHz only. At
+ * 44.1 and 32 kHz its driver plays as usual and the speaker stays silent
+ * (measured with the phone's microphone). */
+static int only_48k(void)
+{
+    static int known = -1;
+    if (known < 0) {
+        char *name = NULL;
+        known = snd_card_get_name(0, &name) == 0 && name && !strcmp(name, "Broadcom ALSA");
+        free(name);
+    }
+    return known;
+}
+
 static int pick_out_rate(int in)
 {
+    if (only_48k())
+        return 48000;
     /* the Pi's outputs handle 44.1/48 kHz; everything else is resampled once,
      * here, with swresample (better quality than ALSA's linear plug resampler) */
     if (in == 44100 || in == 48000)
@@ -1187,6 +1203,26 @@ static snd_pcm_t *pcm_open_output(const audio_output_t *o, int rate, int latency
     return NULL;
 }
 
+/* The sound driver of the Galaxy Grand Duos (Broadcom CAPH, Linux 3.0) plays on
+ * only when every write is exactly one period: with smaller ones it stops after
+ * the first full buffer, without an error. Returns the period to write at once,
+ * 0 = any size will do. */
+static size_t pcm_whole_blocks(snd_pcm_t *p)
+{
+    snd_pcm_info_t *info;
+    snd_pcm_info_alloca(&info);
+    char *name = NULL;
+    size_t block = 0;
+    if (snd_pcm_info(p, info) == 0 && snd_pcm_info_get_card(info) >= 0 &&
+        snd_card_get_name(snd_pcm_info_get_card(info), &name) == 0 && name && !strcmp(name, "Broadcom ALSA")) {
+        snd_pcm_uframes_t b = 0, per = 0;
+        if (snd_pcm_get_params(p, &b, &per) == 0)
+            block = per;
+    }
+    free(name);
+    return block;
+}
+
 static void *out_main(void *arg)
 {
     (void)arg;
@@ -1194,7 +1230,8 @@ static void *out_main(void *arg)
     int pcm_rate = 0, pcm_paused = 0, reported = 0, pcm_game = 0;
     uint32_t seen_gen = 0;
     int64_t retry_at = 0;
-    int16_t *buf = xmalloc(CHUNK_FRAMES * 2 * sizeof(int16_t));
+    size_t block = 0, bufn = CHUNK_FRAMES; /* see pcm_whole_blocks() */
+    int16_t *buf = xmalloc(bufn * 2 * sizeof(int16_t));
     eq_state_t eq;
     memset(&eq, 0, sizeof eq);
     int eq_on = 0;
@@ -1241,7 +1278,15 @@ static void *out_main(void *arg)
                 A.dec_eof = 0;
                 pthread_mutex_unlock(&A.lk);
                 if (pcm) {
-                    snd_pcm_drain(pcm);
+                    if (block) { /* draining never ends there: silence pushes the rest out */
+                        memset(buf, 0, block * 2 * sizeof(int16_t));
+                        for (int i = 0; i < 2; i++)
+                            if (snd_pcm_writei(pcm, buf, block) < 0)
+                                break;
+                        snd_pcm_drop(pcm);
+                    } else {
+                        snd_pcm_drain(pcm);
+                    }
                     snd_pcm_prepare(pcm);
                 }
                 pthread_mutex_lock(&A.lk);
@@ -1252,7 +1297,7 @@ static void *out_main(void *arg)
                 continue;
             }
             if (!playing && pcm && !pcm_paused && snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING) {
-                if (snd_pcm_pause(pcm, 1) == 0) {
+                if (!block && snd_pcm_pause(pcm, 1) == 0) { /* that driver does not go on after a pause */
                     pcm_paused = 1;
                 } else {
                     snd_pcm_drop(pcm);
@@ -1298,7 +1343,14 @@ static void *out_main(void *arg)
             seen_gen = A.gen;
             A.st.device_ok = 1;
             str_copy(A.st.device, sizeof A.st.device, used);
+            block = pcm_whole_blocks(p);
+            if (block > bufn) {
+                bufn = block;
+                buf = xrealloc(buf, bufn * 2 * sizeof(int16_t));
+            }
             LOG("audio: opened '%s' at %d Hz", used, rate);
+            if (block)
+                LOG("audio: writes blocks of %d frames", (int)block);
             notify(AEV_DEVICE);
             continue;
         }
@@ -1309,9 +1361,21 @@ static void *out_main(void *arg)
             pcm_paused = 0;
         }
 
-        size_t n = MIN(A.fill, (size_t)CHUNK_FRAMES);
-        n = MIN(n, RING_FRAMES - A.rd);
-        memcpy(buf, A.ring + A.rd * 2, n * 2 * sizeof(int16_t));
+        if (block && A.fill < block && !A.dec_eof) { /* not a whole one yet */
+            cond_wait_ms(10);
+            continue;
+        }
+        size_t n = MIN(A.fill, block ? block : (size_t)CHUNK_FRAMES), out = n;
+        if (block) {
+            size_t n1 = MIN(n, RING_FRAMES - A.rd);
+            memcpy(buf, A.ring + A.rd * 2, n1 * 2 * sizeof(int16_t));
+            memcpy(buf + n1 * 2, A.ring, (n - n1) * 2 * sizeof(int16_t));
+            memset(buf + n * 2, 0, (block - n) * 2 * sizeof(int16_t)); /* the end of a track */
+            out = block;
+        } else {
+            n = out = MIN(n, RING_FRAMES - A.rd);
+            memcpy(buf, A.ring + A.rd * 2, n * 2 * sizeof(int16_t));
+        }
         A.rd = (A.rd + n) % RING_FRAMES;
         A.fill -= n;
         pthread_cond_broadcast(&A.cv);
@@ -1333,7 +1397,7 @@ static void *out_main(void *arg)
 
         int fatal = 0;
         int16_t *p = buf;
-        snd_pcm_sframes_t left = (snd_pcm_sframes_t)n;
+        snd_pcm_sframes_t left = (snd_pcm_sframes_t)out;
         while (left > 0) {
             snd_pcm_sframes_t w = snd_pcm_writei(pcm, p, (snd_pcm_uframes_t)left);
             if (w == -EAGAIN)
@@ -1362,7 +1426,7 @@ static void *out_main(void *arg)
             notify(AEV_DEVICE);
         }
         if (g == A.gen) {
-            A.frames_out += n - (size_t)(left > 0 ? left : 0);
+            A.frames_out += n - MIN(n, (size_t)(left > 0 ? left : 0));
             A.delay = (long)d;
             A.upd_us = now_us();
         }
@@ -1767,7 +1831,8 @@ int audio_list_outputs(audio_output_t *out, int max)
             snprintf(o->pcm[1], sizeof o->pcm[1], "hdmi:CARD=%s,DEV=0", id);
         } else {
             snprintf(o->id, sizeof o->id, "card:%s", id);
-            str_copy(o->label, sizeof o->label, name);
+            /* "Broadcom ALSA": the sound part of the Galaxy Grand Duos */
+            str_copy(o->label, sizeof o->label, !strcmp(name, "Broadcom ALSA") ? "Phone" : name);
             snprintf(o->pcm[0], sizeof o->pcm[0], "plughw:CARD=%s,DEV=0", id);
             snprintf(o->pcm[1], sizeof o->pcm[1], "default:CARD=%s", id);
         }

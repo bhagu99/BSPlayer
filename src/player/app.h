@@ -12,6 +12,7 @@
 #include "gfx.h"
 #include "input.h"
 #include "library.h"
+#include "phone.h"
 #include "settings.h"
 #include "theme.h"
 #include "touchdrv.h"
@@ -24,9 +25,10 @@
 #define TM_VERSION "dev"
 #endif
 
-/* sidebar order; keys 1-9 select the first nine, 0 = Settings */
+/* sidebar order; keys 1-9 select the first nine, 0 = Settings. Phone and Messages
+ * are there on a phone only, and only the Android layout draws them. */
 enum { V_HOME, V_NOW, V_LIBRARY, V_VIDEOS, V_GAMES, V_YOUTUBE, V_YTMUSIC, V_AAUTO, V_FOLDERS, V_QUEUE, V_PLAYLISTS,
-       V_DEVICES, V_BT, V_NETWORK, V_EQ, V_THEMES, V_SETTINGS, V_COUNT };
+       V_DEVICES, V_BT, V_NETWORK, V_EQ, V_THEMES, V_SETTINGS, V_MENUS, V_PHONE = V_MENUS, V_MESSAGES, V_COUNT };
 
 /* search boxes: the two YouTube views, then Retro Games */
 #define SEARCH_GAMES YT_KINDS
@@ -42,12 +44,12 @@ enum { FE_DIR, FE_AUDIO, FE_PLAYLIST, FE_VOLUME };
 
 enum { DLG_NONE, DLG_SHUTDOWN, DLG_REBOOT, DLG_DELETE_PLAYLIST, DLG_CLEAR_QUEUE, DLG_BT_FORGET, DLG_BT_RESET,
        DLG_BT_PAIR, DLG_RESUME, DLG_HEAVY, DLG_WIFI_PASS, DLG_WIFI_FORGET, DLG_ABOUT, DLG_PADMAP, DLG_BOX_BACKUP, DLG_BOX_INSTALL,
-       DLG_BOX_RESTORE };
+       DLG_BOX_RESTORE, DLG_POWER, DLG_THREAD_DELETE, DLG_CONTACT_ADD, DLG_CONTACT_DELETE, DLG_PIN, DLG_USSD };
 
 /* clickable regions registered while drawing */
 enum {
     A_NONE, A_VIEW, A_LIST, A_PLAY, A_PREV, A_NEXT, A_STOP, A_SHUFFLE, A_REPEAT, A_OUTPUT,
-    A_SEEKBAR, A_VOLBAR, A_MUTE, A_VOL_STEP, A_DLG_YES, A_DLG_NO,
+    A_SEEKBAR, A_VOLBAR, A_MUTE, A_VOL_STEP, A_DLG_YES, A_DLG_NO, A_DLG_CLOSE,
     A_EQ_TOGGLE, A_EQ_PRESET, A_EQ_BAND, A_THEME,
     A_BT_POWER, A_BT_VISIBLE, A_BT_SCAN, A_BT_FORGET, A_BT_RESET,
     A_SEARCH, A_SEARCH_BOX, A_NET_SCAN, A_NET_FORGET, A_WIFI_SHOW, A_OSK,
@@ -61,7 +63,22 @@ enum {
     A_HOME_TILE, A_G_CHIP, A_G_SYNC, A_G_MENU, A_G_PAD, A_G_OPEN_MENU,
     /* touch screen test (handled by tt_click, not mouse_down) */
     A_TT_DEV, A_TT_CHIP, A_TT_BACK, A_TT_ORIENT, A_TT_CLEAR, A_TT_KEEP, A_TT_REVERT,
+    /* the Android layout (droid_logic.h) */
+    A_D_FIRST,
+    A_D_BACK = A_D_FIRST, A_D_HOME, A_D_DRAWER, A_D_APP, A_D_SHADE, A_D_TILE, A_D_BRIGHT, A_D_CLEAR, A_D_POWER, A_D_UNLOCK,
+    A_D_RECENT, A_D_RECENTS_CLEAR, A_D_SETPAGE, A_D_SETROW, A_D_OPT, A_D_RINGVOL, A_D_FIELD, A_D_FIELD_CLEAR, A_D_TAB,
+    A_D_ROW, A_D_GRID, A_D_KEY, A_D_DIAL, A_D_NUMBER, A_D_CALLBTN, A_D_ANSWER, A_D_HANGUP, A_D_CALLVIEW, A_D_LOG, A_D_CONTACT,
+    A_D_STAR, A_D_MESSAGE, A_D_THREAD, A_D_NEWMSG, A_D_SEND, A_D_RESEND, A_D_PICK, A_D_SIM, A_D_DIALOG, A_D_FOLDER_UP,
+    A_D_SHEET, A_D_ADDNUM, A_D_SAVEQ,
 };
+/* text fields of the Android layout */
+enum { FD_NONE, FD_APPS, FD_CONTACT, FD_TO, FD_DRAFT, FD_NAME, FD_PIN, FD_COUNT };
+/* pages of Settings in the Android layout */
+enum { SP_HOME, SP_CONNECTED, SP_SOUND, SP_DISPLAY, SP_STORAGE, SP_BATTERY, SP_SYSTEM, SP_VIDEO, SP_ONLINE, SP_ABOUT, SP_PHONE, SP_COUNT };
+/* switches and choices that only the Android layout shows (A_D_OPT) */
+enum { OPT_VIBRATE, OPT_SCREENOFF, OPT_LIGHT, OPT_AIRPLANE, OPT_MUTE, OPT_LOCK };
+/* tiles of the quick settings */
+enum { QT_NET, QT_BT, QT_SOUND, QT_AIR, QT_LIGHT, QT_EQ, QT_LOCK, QT_SHUFFLE };
 enum { HIT_CONTENT, HIT_BAR, HIT_DIALOG };
 
 typedef struct {
@@ -140,8 +157,45 @@ typedef struct {
     double pending_pos;
 } vplay_t;
 
+/* the Android layout: what is open on top of the view, and the finger */
+typedef struct {
+    int drawer, shade, lock, recents;
+    int set_page;
+    int tab;              /* Phone: 0 recent calls, 1 keypad, 2 contacts */
+    char dial[48];
+    int sheet;            /* Phone: a number's page is open: sheet_num */
+    char sheet_num[64];
+    char thread[64];      /* Messages: the open conversation, "" = the list */
+    int newmsg;           /* Messages: a new one: whom to */
+    int field;            /* FD_ that takes the typing */
+    char text[FD_COUNT][1300];
+    int call_small;       /* the call goes on behind the other screens */
+    int call_keys;        /* the keypad during a call */
+    int64_t notif_from;   /* notifications older than this were cleared (time) */
+    int64_t vol_until;    /* the volume panel is up */
+    int scroll[V_COUNT + 48], smax, supside; /* pixels; the open page's end; supside: 0 is the bottom end */
+    int again;            /* the page got shorter while it was drawn: draw it once more */
+    int recent[8], nrecent;   /* the last views, newest first */
+    uint32_t *shot[8];        /* their pictures, half size */
+    int anim;             /* how the next picture comes in: DA_ */
+    /* the finger */
+    int down, x0, y0, moved, mode, s0;
+    int64_t t0, lt;
+    int call_vol;         /* loudness of a call, 0..5 */
+    int focus, fx, fy;    /* keys: the button under this point has the frame */
+    int ly;
+    float vy, fling;      /* pixels per ms */
+    int64_t fling_t;
+    hit_t press;
+    int pressed;          /* the press is shown */
+    int64_t idle;         /* the last touch or key */
+    int batt, charging;   /* percent, -1 = no battery */
+} droid_t;
+enum { DA_NONE, DA_OPEN, DA_CLOSE, DA_UP, DA_DOWN, DA_SHADE, DA_SHADE_UP };
+
 typedef struct {
     settings_t set;
+    droid_t dr;
     char data_dir[512];
     char settings_file[600], queue_file[600], playlist_dir[600];
     int data_ok;
@@ -228,6 +282,9 @@ typedef struct {
     int theme_cols; /* cards per row in the Themes view (set by ui.c) */
     char diag_status[240]; /* last diagnostics report result (Settings info panel) */
 
+    int no_aa; /* the board cannot run Android Auto: its menu is not shown */
+    int phone; /* a phone (Galaxy Grand Duos GT-I9082): its Home key goes to Home */
+
     /* RK3328 TV box: backup / install / restore of the internal memory */
     int box;       /* the board has these Settings rows */
     int box_state; /* BOX_ */
@@ -310,6 +367,27 @@ typedef struct {
 
 extern app_t G;
 
+/* menus the board does not have, and Home's tiles (every menu but Home itself) */
+static inline int view_hidden(int v)
+{
+    return (v == V_AAUTO && G.no_aa) || (v >= V_MENUS && !G.phone);
+}
+static inline int view_step(int v, int d)
+{
+    do
+        v = (v + d + V_MENUS) % V_MENUS;
+    while (view_hidden(v));
+    return v;
+}
+static inline int home_tiles(void)
+{
+    return V_MENUS - 1 - (G.no_aa ? 1 : 0);
+}
+static inline int home_view(int tile)
+{
+    return tile + 1 + (G.no_aa && tile + 1 >= V_AAUTO);
+}
+
 /* Settings: the row kind (SET_) of fixed row k, and how many fixed rows there are */
 static inline int set_kind(int k)
 {
@@ -335,6 +413,12 @@ void ui_render_touchtest(void); /* Settings > Touch screen test */
 enum { SPLASH_START, SPLASH_OFF, SPLASH_RESTART, SPLASH_BYE };
 void ui_render_splash(int mode, double t, double out);
 int ui_bar_top(void);
+/* the Android layout (droid_ui.h) */
+int droid_on(void);
+int *droid_scroll(void);
+int droid_dp(float v);
+void droid_shade_drag(int y, int start); /* the shade follows the finger */
+int droid_shade_max(void);
 int ui_row_h(void); /* list row height in pixels */
 int osk_visible(void); /* main.c: the on-screen keyboard is up */
 extern const char *const touch_orient_names[8];

@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Quick cross build of what the player needs, for tests on the phone. Not the release build:
+# that is Buildroot's. Needs Zig 0.13 (pip: ziglang) and the sources unpacked in $W/src.
+#   W=~/gt9082 bash build-deps.sh [zlib freetype alsa busybox ffmpeg]
+set -euo pipefail
+W="${W:-$HOME/gt9082}"
+ZIG="$W/zig/ziglang/zig"
+P="$W/out"
+J="${J:-$(nproc)}"
+mkdir -p "$W/bin" "$P"
+T="-target arm-linux-musleabihf -mcpu=cortex_a9+neon"
+mk() { printf '#!/bin/sh\nexec %s %s "$@"\n' "$ZIG" "$2" > "$W/bin/$1"; chmod +x "$W/bin/$1"; }
+# Zig names the processor its own way, loses the dependency file of -Wp,-MD,FILE
+# and does not know some flags of the linker that only print things
+cat > "$W/bin/arm-cc" <<X
+#!/bin/bash
+a=()
+for x in "\$@"; do
+	case "\$x" in
+	-mcpu=*|-march=*|-mtune=*|-Wl,--warn-common|-Wl,-Map,*|-Wl,--verbose) ;;
+	-Wp,-MD,*) a+=(-MD -MF "\${x#-Wp,-MD,}") ;;
+	*) a+=("\$x") ;;
+	esac
+done
+exec $ZIG cc $T -fno-sanitize=all "\${a[@]}"
+X
+chmod +x "$W/bin/arm-cc"
+mk arm-ar ar
+mk arm-ranlib ranlib
+mk arm-strip "objcopy"
+export PATH="$W/bin:$PATH" CC=arm-cc AR=arm-ar RANLIB=arm-ranlib CFLAGS="-O2 -w"
+for t in ${*:-zlib freetype alsa busybox ffmpeg}; do
+	echo "== $t"
+	case $t in
+	zlib) cd "$W"/src/zlib-*; CHOST=arm-linux ./configure --static --prefix="$P"; make -j"$J" libz.a; make install ;;
+	freetype)
+		cd "$W"/src/freetype-*
+		./configure --host=arm-linux-musleabihf --prefix="$P" --disable-shared --enable-static --with-zlib=no --with-bzip2=no \
+			--with-png=no --with-harfbuzz=no --with-brotli=no
+		make -j"$J"; make install ;;
+	alsa)
+		cd "$W"/src/alsa-lib-*
+		# the files of alsa-lib are found in the phone's BSPlayer folder, not in a build path
+		./configure --host=arm-linux-musleabihf --prefix=/usr --disable-shared --enable-static --disable-python --disable-topology \
+			--disable-rawmidi --disable-hwdep --disable-seq --disable-ucm --disable-alisp --disable-old-symbols --without-debug \
+			--with-configdir=/usr/share/alsa --with-plugindir=/usr/lib/alsa-lib --without-versioned --with-libdl=no
+		make -j"$J"; make install DESTDIR="$P/alsa" ;;
+	busybox)
+		cd "$W"/src/busybox-*
+		make defconfig >/dev/null
+		sed -i -e 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' -e 's/^CONFIG_TC=y/# CONFIG_TC is not set/' \
+			-e 's/^CONFIG_CROSS_COMPILER_PREFIX=.*/CONFIG_CROSS_COMPILER_PREFIX=""/' .config
+		yes '' 2>/dev/null | make oldconfig >/dev/null || true
+		make -j"$J" CC=arm-cc AR=arm-ar HOSTCC=gcc STRIP=true SKIP_STRIP=y busybox_unstripped
+		make CC=arm-cc AR=arm-ar HOSTCC=gcc busybox.links
+		cp busybox_unstripped "$P/busybox" ;;
+	ffmpeg)
+		cd "$W"/src/ffmpeg-*
+		EXT="$(sed -n 's/^BR2_PACKAGE_FFMPEG_DECODERS="\(.*\)"/\1/p' "$FRAGMENT" | sed 's/h264_v4l2m2m//')"
+		DEMUX="$(sed -n 's/^BR2_PACKAGE_FFMPEG_DEMUXERS="\(.*\)"/\1/p' "$FRAGMENT")"
+		PARS="$(sed -n 's/^BR2_PACKAGE_FFMPEG_PARSERS="\(.*\)"/\1/p' "$FRAGMENT")"
+		BSFS="$(sed -n 's/^BR2_PACKAGE_FFMPEG_BSFS="\(.*\)"/\1/p' "$FRAGMENT")"
+		o=()
+		for x in $EXT; do o+=(--enable-decoder=$x); done
+		for x in $DEMUX; do o+=(--enable-demuxer=$x); done
+		for x in $PARS; do o+=(--enable-parser=$x); done
+		for x in $BSFS; do o+=(--enable-bsf=$x); done
+		./configure --prefix="$P" --enable-cross-compile --target-os=linux --arch=arm --cpu=cortex-a9 --cc=arm-cc --ar=arm-ar \
+			--ranlib=arm-ranlib --nm=nm --host-cc=gcc --disable-stripping --enable-static --disable-shared --disable-everything \
+			--disable-programs --disable-doc --disable-debug --disable-avdevice --disable-avfilter --disable-postproc --disable-autodetect \
+			--enable-swresample --enable-swscale --enable-neon --disable-thumb --enable-encoder=mjpeg --enable-protocol=file,http,tcp \
+			"${o[@]}"
+		make -j"$J"; make install ;;
+	esac
+done

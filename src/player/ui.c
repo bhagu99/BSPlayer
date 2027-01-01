@@ -49,6 +49,8 @@ static int CAR, TV; /* the car or the TV box layout (Settings): set at the start
 static float SC = 1.0f;
 static int W, H;
 
+static const theme_t *droid_theme(void); /* droid_ui.h */
+
 static int S(float v)
 {
     return (int)(v * SC + 0.5f);
@@ -62,12 +64,12 @@ static font_t *F(int bold, int size)
 static const char *view_names[V_COUNT] = { "Home",      "Now Playing", "Library",   "Videos",       "Retro Games",
                                             "YouTube",   "YouTube Music", "Android Auto", "Folders",   "Queue",
                                             "Playlists", "Devices",     "Bluetooth", "Network",      "Equalizer",
-                                            "Themes",    "Settings" };
+                                            "Themes",    "Settings",     "Phone",         "Messages" };
 
 /* each menu's colour (icons on the sidebar and the Home tiles) */
 static const uint32_t view_hue[V_COUNT] = { 0x6C8CFF, 0x3DDC97, 0x5B9CFF, 0xFF7A59, 0xB36BFF, 0xFF4E45,
                                             0xFF5C8A, 0x34C3A0, 0xF2B544, 0x4FC3F7, 0x9C7CFF, 0x8FA3B8,
-                                            0x3D8BFF, 0x2EC4B6, 0xFF9F43, 0xE76BD6, 0x94A3B8 };
+                                            0x3D8BFF, 0x2EC4B6, 0xFF9F43, 0xE76BD6, 0x94A3B8, 0x34A853, 0x4285F4 };
 
 /* ---------------- hit regions ---------------- */
 
@@ -551,15 +553,25 @@ static void draw_sidebar(surface_t *s)
      * lines separate the groups while there is room for them */
     int nsep = (int)ARRAY_LEN(side_group_end) - 1;
     int y = S(60), gap = MAX(1, S(1)), sep = S(12);
-    int ih = (h - y - S(6) - nsep * sep) / V_COUNT - gap;
+    int nv = home_tiles() + 1;
+    int ih = (h - y - S(6) - nsep * sep) / nv - gap;
     if (ih < S(24)) {
         sep = 0;
-        ih = (h - y - S(6)) / V_COUNT - gap;
+        ih = (h - y - S(6)) / nv - gap;
     }
     ih = CLAMP(ih, S(16), S(38));
     int fs = ih >= S(26) ? 17 : 15;
     int gi = 0;
-    for (int v = 0; v < V_COUNT; v++) {
+    for (int v = 0; v < V_MENUS; v++) {
+        if (view_hidden(v)) {
+            if (gi < nsep && v == side_group_end[gi]) { /* the group's line all the same */
+                if (sep)
+                    draw_rect(s, S(22), y + sep / 2, w - S(44), MAX(1, S(1)), C_LINE);
+                y += sep;
+                gi++;
+            }
+            continue;
+        }
         int act = v == G.view;
         if (act) {
             draw_rrect(s, S(10), y, w - S(20), ih, S(8), C_ROW_SEL);
@@ -779,7 +791,8 @@ static void row_settings(surface_t *s, int i, int x, int y, int w, int h, int se
     int k = set_kind(i - G.nouts);
     switch (k) {
     case SET_LAYOUT: {
-        static const char *const n[LAYOUT_COUNT] = { "standard", "car (large touch buttons)", "TV box (remote control)" };
+        static const char *const n[LAYOUT_COUNT] = { "standard", "car (large touch buttons)", "TV box (remote control)",
+                                                         "Android (phone)" };
         row_text(s, x, y, w, h, "Layout", NULL, n[CLAMP(G.set.layout, 0, LAYOUT_COUNT - 1)], 0, sel, C_TEXT);
         break;
     }
@@ -2333,7 +2346,7 @@ static void draw_home(surface_t *s, int x, int y, int w, int h)
     }
 
     /* a tile for every menu */
-    int ntiles = V_COUNT - 1;
+    int ntiles = home_tiles();
     int cols = w >= S(900) ? 4 : w >= S(620) ? 3 : 2;
     if (CAR) { /* every menu on one page (a finger cannot scroll this grid): four small tiles a row */
         cols = 4;
@@ -2349,7 +2362,7 @@ static void draw_home(surface_t *s, int x, int y, int w, int h)
     int srow = G.home_sel / cols, top = srow >= vis ? srow - vis + 1 : 0;
     gfx_clip(s, x - S(4), y - S(4), w + S(8), h + S(8));
     for (int i = 0; i < ntiles; i++) {
-        int r = i / cols - top, c = i % cols, v = i + 1;
+        int r = i / cols - top, c = i % cols, v = home_view(i);
         if (r < 0 || r >= vis + 1)
             continue;
         int tx = x + c * (tw + gap), ty = y + r * (th + gap);
@@ -3041,9 +3054,13 @@ static void draw_toast(surface_t *s, int x, int w)
 
 /* ---------------- on-screen keyboard ---------------- */
 
+static int droid_osk_height(void);
+
 /* height of the keyboard panel at the bottom of the screen */
 static int osk_height(void)
 {
+    if (droid_on())
+        return droid_osk_height();
     return MIN(S(5 * 62 + 24), H * 11 / 20);
 }
 
@@ -3202,6 +3219,172 @@ static void draw_padmap(surface_t *s, int bx, int by, int bw)
     text(s, 0, 15, lx, y, C_FAINT, l, cw);
 }
 
+/* what a question says; m = room for 700 characters */
+typedef struct {
+    const char *title, *msg, *yes, *no;
+    int danger;
+} dlg_t;
+
+static void dialog_texts(dlg_t *d, char *m)
+{
+    *d = (dlg_t){ "", "", "OK", "Cancel  (Esc)", 0 };
+    switch (G.dialog) {
+    case DLG_BT_PAIR:
+        if (BT.prompt.kind == BT_PROMPT_CONFIRM) {
+            d->title = "Bluetooth pairing";
+            snprintf(m, 700, "Does %s show this code? Confirm on both devices.", BT.prompt.name);
+            d->yes = "Pair";
+            d->no = "Reject";
+        } else if (BT.prompt.kind == BT_PROMPT_AUTHORIZE) {
+            d->title = "Bluetooth pairing";
+            snprintf(m, 700, "%s wants to pair with " TM_PLAYER_NAME ". Allow it?", BT.prompt.name);
+            d->yes = "Allow";
+            d->no = "Reject";
+        } else {
+            d->title = "Bluetooth pairing code";
+            snprintf(m, 700, "Type this code on %s:", BT.prompt.name);
+            d->yes = "OK";
+            d->no = "Hide";
+        }
+        d->msg = m;
+        break;
+    case DLG_SHUTDOWN:
+        d->title = "Shut down?";
+        d->msg = "Playback position is saved. Unplug power when the green LED stops blinking.";
+        d->yes = "Shut down";
+        d->danger = 1;
+        break;
+    case DLG_POWER: /* a phone: Home held down */
+        d->title = "Shut down or restart?";
+        d->msg = "To start again after shutting down: connect a charger and hold Home for 3 seconds.";
+        d->yes = "Shut down";
+        d->no = "Restart";
+        d->danger = 1;
+        break;
+    case DLG_BOX_BACKUP:
+        d->title = "Back up the box's system?";
+        d->msg = "Copies the internal memory (Android) to the USB drive or card with most free space. "
+              "Takes up to an hour.";
+        d->yes = "Back up";
+        break;
+    case DLG_BOX_INSTALL:
+        d->title = "Install to the internal memory?";
+        d->msg = "Android and everything else in the internal memory is erased. Back up the box's system first.";
+        d->yes = "Erase and install";
+        d->danger = 1;
+        break;
+    case DLG_BOX_RESTORE:
+        d->title = "Restore the box's system?";
+        d->msg = "Writes the newest backup to the internal memory. BSPlayer installed there is erased.";
+        d->yes = "Restore";
+        d->danger = 1;
+        break;
+    case DLG_REBOOT:
+        d->title = "Restart?";
+        d->msg = "The player will be back in a few seconds.";
+        d->yes = "Restart";
+        break;
+    case DLG_DELETE_PLAYLIST:
+        d->title = "Delete playlist?";
+        snprintf(m, 700, "\xE2\x80\x9C%s\xE2\x80\x9D will be removed. Songs are not deleted.", G.dialog_arg);
+        d->msg = m;
+        d->yes = "Delete";
+        d->danger = 1;
+        break;
+    case DLG_BT_FORGET: {
+        const bt_dev_t *dev = bt_find(G.dialog_arg);
+        d->title = "Forget this Bluetooth device?";
+        snprintf(m, 700, "%s is unpaired. To pair again, also remove " TM_PLAYER_NAME
+                 " from its Bluetooth list.", dev && dev->name[0] ? dev->name : G.dialog_arg);
+        d->msg = m;
+        d->yes = "Forget";
+        d->danger = 1;
+        break;
+    }
+    case DLG_BT_RESET:
+        d->title = "Forget all Bluetooth devices?";
+        d->msg = "Every paired phone, speaker and headphone is removed. Also remove " TM_PLAYER_NAME
+              " from your phone's Bluetooth list before pairing again.";
+        d->yes = "Forget all";
+        d->danger = 1;
+        break;
+    case DLG_CLEAR_QUEUE:
+        d->title = "Clear the queue?";
+        d->msg = "Playback stops and all tracks are removed from the queue.";
+        d->yes = "Clear";
+        d->danger = 1;
+        break;
+    case DLG_RESUME: {
+        char ts[32];
+        fmt_time(ts, sizeof ts, G.vp.pending_pos);
+        d->title = "Continue watching?";
+        snprintf(m, 700, "\xE2\x80\x9C%s\xE2\x80\x9D stopped at %s.", G.dialog_arg, ts);
+        d->msg = m;
+        d->yes = "Resume";
+        d->no = "Start over";
+        break;
+    }
+    case DLG_WIFI_PASS:
+        d->title = "Wi-Fi password";
+        snprintf(m, 700, "Password for \xE2\x80\x9C%s\xE2\x80\x9D:", G.wifi_ssid);
+        d->msg = m;
+        d->yes = "Connect";
+        break;
+    case DLG_WIFI_FORGET:
+        d->title = "Forget this Wi-Fi network?";
+        snprintf(m, 700, "\xE2\x80\x9C%s\xE2\x80\x9D and its password are removed.", G.dialog_arg);
+        d->msg = m;
+        d->yes = "Forget";
+        d->danger = 1;
+        break;
+    case DLG_PADMAP:
+        d->title = "Game controller buttons";
+        d->yes = "Standard layout";
+        break;
+    case DLG_ABOUT:
+        d->title = "About " TM_PLAYER_NAME;
+        d->yes = "Close";
+        break;
+    case DLG_THREAD_DELETE:
+        d->title = "Delete this conversation?";
+        snprintf(m, 700, "All messages with %s are removed from this phone.", phone_name(G.dialog_arg));
+        d->msg = m;
+        d->yes = "Delete";
+        d->danger = 1;
+        break;
+    case DLG_CONTACT_ADD:
+        d->title = "New contact";
+        snprintf(m, 700, "Name for %s:", G.dialog_arg);
+        d->msg = m;
+        d->yes = "Save";
+        break;
+    case DLG_CONTACT_DELETE:
+        d->title = "Delete this contact?";
+        snprintf(m, 700, "%s is removed from this phone.", phone_name(G.dialog_arg));
+        d->msg = m;
+        d->yes = "Delete";
+        d->danger = 1;
+        break;
+    case DLG_PIN:
+        d->title = "SIM card locked";
+        d->msg = "Type the PIN of the SIM card. After three wrong ones it is blocked.";
+        d->yes = "Unlock";
+        break;
+    case DLG_USSD:
+        d->title = "From the network";
+        d->msg = phone_ussd_text;
+        d->yes = "OK";
+        d->no = "Close";
+        break;
+    case DLG_HEAVY:
+        d->title = "This video may stutter";
+        snprintf(m, 700, "%s", G.dialog_arg);
+        d->msg = m;
+        d->yes = "Play anyway";
+        break;
+    }
+}
+
 static void draw_dialog(surface_t *s)
 {
     draw_rect(s, 0, 0, W, H, 0xB0000000u);
@@ -3211,126 +3394,11 @@ static void draw_dialog(surface_t *s)
     int kbh = osk_visible() ? osk_height() : 0; /* above the on-screen keyboard */
     int bx = (W - bw) / 2, by = kbh ? MAX(S(8), (H - kbh - bh) / 2) : (H - bh) / 2;
     draw_rrect(s, bx, by, bw, bh, S(18), C_PANEL2);
-    const char *title = "", *msg = "", *yes = "OK", *no = "Cancel  (Esc)";
-    int danger = 0;
     char m[700];
-    switch (G.dialog) {
-    case DLG_BT_PAIR:
-        if (BT.prompt.kind == BT_PROMPT_CONFIRM) {
-            title = "Bluetooth pairing";
-            snprintf(m, sizeof m, "Does %s show this code? Confirm on both devices.", BT.prompt.name);
-            yes = "Pair";
-            no = "Reject";
-        } else if (BT.prompt.kind == BT_PROMPT_AUTHORIZE) {
-            title = "Bluetooth pairing";
-            snprintf(m, sizeof m, "%s wants to pair with " TM_PLAYER_NAME ". Allow it?", BT.prompt.name);
-            yes = "Allow";
-            no = "Reject";
-        } else {
-            title = "Bluetooth pairing code";
-            snprintf(m, sizeof m, "Type this code on %s:", BT.prompt.name);
-            yes = "OK";
-            no = "Hide";
-        }
-        msg = m;
-        break;
-    case DLG_SHUTDOWN:
-        title = "Shut down?";
-        msg = "Playback position is saved. Unplug power when the green LED stops blinking.";
-        yes = "Shut down";
-        danger = 1;
-        break;
-    case DLG_BOX_BACKUP:
-        title = "Back up the box's system?";
-        msg = "Copies the internal memory (Android) to the USB drive or card with most free space. "
-              "Takes up to an hour.";
-        yes = "Back up";
-        break;
-    case DLG_BOX_INSTALL:
-        title = "Install to the internal memory?";
-        msg = "Android and everything else in the internal memory is erased. Back up the box's system first.";
-        yes = "Erase and install";
-        danger = 1;
-        break;
-    case DLG_BOX_RESTORE:
-        title = "Restore the box's system?";
-        msg = "Writes the newest backup to the internal memory. BSPlayer installed there is erased.";
-        yes = "Restore";
-        danger = 1;
-        break;
-    case DLG_REBOOT:
-        title = "Restart?";
-        msg = "The player will be back in a few seconds.";
-        yes = "Restart";
-        break;
-    case DLG_DELETE_PLAYLIST:
-        title = "Delete playlist?";
-        snprintf(m, sizeof m, "\xE2\x80\x9C%s\xE2\x80\x9D will be removed. Songs are not deleted.", G.dialog_arg);
-        msg = m;
-        yes = "Delete";
-        danger = 1;
-        break;
-    case DLG_BT_FORGET: {
-        const bt_dev_t *d = bt_find(G.dialog_arg);
-        title = "Forget this Bluetooth device?";
-        snprintf(m, sizeof m, "%s is unpaired. To pair again, also remove " TM_PLAYER_NAME
-                 " from its Bluetooth list.", d && d->name[0] ? d->name : G.dialog_arg);
-        msg = m;
-        yes = "Forget";
-        danger = 1;
-        break;
-    }
-    case DLG_BT_RESET:
-        title = "Forget all Bluetooth devices?";
-        msg = "Every paired phone, speaker and headphone is removed. Also remove " TM_PLAYER_NAME
-              " from your phone's Bluetooth list before pairing again.";
-        yes = "Forget all";
-        danger = 1;
-        break;
-    case DLG_CLEAR_QUEUE:
-        title = "Clear the queue?";
-        msg = "Playback stops and all tracks are removed from the queue.";
-        yes = "Clear";
-        danger = 1;
-        break;
-    case DLG_RESUME: {
-        char ts[32];
-        fmt_time(ts, sizeof ts, G.vp.pending_pos);
-        title = "Continue watching?";
-        snprintf(m, sizeof m, "\xE2\x80\x9C%s\xE2\x80\x9D stopped at %s.", G.dialog_arg, ts);
-        msg = m;
-        yes = "Resume";
-        no = "Start over";
-        break;
-    }
-    case DLG_WIFI_PASS:
-        title = "Wi-Fi password";
-        snprintf(m, sizeof m, "Password for \xE2\x80\x9C%s\xE2\x80\x9D:", G.wifi_ssid);
-        msg = m;
-        yes = "Connect";
-        break;
-    case DLG_WIFI_FORGET:
-        title = "Forget this Wi-Fi network?";
-        snprintf(m, sizeof m, "\xE2\x80\x9C%s\xE2\x80\x9D and its password are removed.", G.dialog_arg);
-        msg = m;
-        yes = "Forget";
-        danger = 1;
-        break;
-    case DLG_PADMAP:
-        title = "Game controller buttons";
-        yes = "Standard layout";
-        break;
-    case DLG_ABOUT:
-        title = "About " TM_PLAYER_NAME;
-        yes = "Close";
-        break;
-    case DLG_HEAVY:
-        title = "This video may stutter";
-        snprintf(m, sizeof m, "%s", G.dialog_arg);
-        msg = m;
-        yes = "Play anyway";
-        break;
-    }
+    dlg_t d;
+    dialog_texts(&d, m);
+    const char *title = d.title, *msg = d.msg, *yes = d.yes, *no = d.no;
+    int danger = d.danger;
     text(s, 1, 28, bx + S(32), by + S(28), C_TEXT, title, bw - S(64));
     if (about)
         draw_about(s, bx, by, bw);
@@ -3386,7 +3454,10 @@ static void draw_dialog(surface_t *s)
                 btw);
     /* hit testing walks the list backwards: the catcher must come first */
     hits_clear(HIT_DIALOG);
-    hit_add(0, 0, W, H, A_NONE, 0, HIT_DIALOG); /* swallow clicks elsewhere */
+    /* swallow clicks elsewhere; the power menu has no Cancel, a tap beside it closes it */
+    hit_add(0, 0, W, H, G.dialog == DLG_POWER ? A_DLG_CLOSE : A_NONE, 0, HIT_DIALOG);
+    if (G.dialog == DLG_POWER)
+        hit_add(bx, by, bw, bh, A_NONE, 0, HIT_DIALOG);
     if (pass) {
         int fx = bx + S(32), fy = by + S(118), fh = S(50);
         hit_add(fx, fy + fh + S(4), text_w(0, 14, "Tap here to hide the password") + S(10), S(28), A_WIFI_SHOW, 0,
@@ -3414,6 +3485,9 @@ static void frame_begin(surface_t *s)
     W = s->w;
     H = s->h;
     TH = &themes[CLAMP(G.theme_idx, 0, nthemes - 1)];
+    font_family(G.set.layout == LAYOUT_ANDROID);
+    if (G.set.layout == LAYOUT_ANDROID)
+        TH = droid_theme();
     SC = MIN(H / 720.0f, W / 1000.0f);
     if (SC < 0.6f) /* small panels (480x320): keep text and touch targets usable */
         SC = 0.6f;
@@ -3863,11 +3937,17 @@ void ui_render_video(int dirty)
     gfx_present(0, 0, W, H);
 }
 
+#include "droid_ui.h"
+
 void ui_render(int full)
 {
     surface_t *s = gfx_surface();
     if (!s)
         return;
+    if (droid_on()) {
+        droid_render(s, full);
+        return;
+    }
     frame_begin(s);
     if (live_bt()) { /* show the phone's track info (AVRCP) */
         str_copy(G.as.album, sizeof G.as.album, BT.album);

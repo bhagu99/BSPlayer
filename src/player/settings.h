@@ -27,16 +27,21 @@ typedef struct {
     int v_next;     /* play the next video in the folder */
     int v_subs;     /* 0 off, 1..3: subtitles when available, small/medium/large */
     int brightness; /* screen brightness in percent, 20..100 */
-    int layout;     /* LAYOUT_*: standard, car (touch at arm's length), TV box (remote, seen from a sofa) */
+    int layout;     /* LAYOUT_*: standard, car (touch at arm's length), TV box (remote, seen from a sofa), Android */
     int v_fit;      /* VFIT_* (video.h): fit, fill, stretch */
     int v_hw;       /* hardware decoding: 1 auto, 0 off */
     int v_delay_ms; /* Bluetooth audio delay: -1 auto, else 0..500 ms */
     int yt_maxh;    /* YouTube video quality: highest picture (360..1080), 0 = automatic */
     int yt_aq;      /* YouTube Music sound quality: YT_AQ_* (yt.h) */
     int stats;      /* system statistics panel in the corner of the screen */
+    /* the Android layout */
+    int light;      /* light colours */
+    int screen_off; /* seconds without a touch until the screen goes off (phones), 0 = never */
+    int ring_vol, vibrate;
+    int android_once; /* a phone was switched to the Android layout (once; the user may leave it) */
 } settings_t;
 
-enum { LAYOUT_STD, LAYOUT_CAR, LAYOUT_TV, LAYOUT_COUNT };
+enum { LAYOUT_STD, LAYOUT_CAR, LAYOUT_TV, LAYOUT_ANDROID, LAYOUT_COUNT };
 enum { VRESUME_ASK, VRESUME_CONTINUE, VRESUME_RESTART };
 
 void settings_defaults(settings_t *s);
