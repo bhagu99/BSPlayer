@@ -3,6 +3,18 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.16.1 - 2027-01-02
+
+**The images for the Raspberry Pi 3B, the Orange Pi 5 Plus and the H96 Max+ that were missing
+from 1.16.0. They have everything new of 1.16.0 that is for all boards.**
+
+- 1.16.0 was published for the phone GT-I9082 only: two places in the player did not build with
+  the FFmpeg version of the other boards
+- The boards show the right version again (1.16.0 would have said 1.15.0)
+- The player is now tested with both FFmpeg versions at every change, and a release is
+  published only when every board was built
+- GT-I9082: same functions as 1.16.0
+
 ## 1.16.0 - 2027-01-02
 
 **New board: the Samsung Galaxy Grand Duos GT-I9082. BSPlayer is the phone's system:

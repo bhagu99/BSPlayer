@@ -4,7 +4,7 @@
 #
 ################################################################################
 
-TINYMUSIC_VERSION = 1.15.0
+TINYMUSIC_VERSION := $(shell cat $(BR2_EXTERNAL_TINYMUSICOS_PATH)/../VERSION)
 TINYMUSIC_SITE = $(BR2_EXTERNAL_TINYMUSICOS_PATH)/../src/player
 TINYMUSIC_SITE_METHOD = local
 TINYMUSIC_LICENSE = MIT

@@ -96,6 +96,17 @@ static int layout_from_frame(const AVFrame *f, tm_layout_t *t)
 #endif
 }
 
+static void layout_stereo(tm_layout_t *t)
+{
+    memset(t, 0, sizeof *t);
+#ifdef TM_CH_LAYOUT_API
+    av_channel_layout_default(&t->l, 2);
+#else
+    t->mask = AV_CH_LAYOUT_STEREO;
+    t->nb = 2;
+#endif
+}
+
 static int layout_equal(const tm_layout_t *a, const tm_layout_t *b)
 {
 #ifdef TM_CH_LAYOUT_API
@@ -824,6 +835,17 @@ static int dec_step_video(dec_t *D, char *err, size_t errn)
     return D->nout;
 }
 
+/* the entry of the file's table of pictures at ts (flags as in av_seek_frame), or NULL */
+static const AVIndexEntry *index_at(AVStream *st, int64_t ts, int flags)
+{
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(58, 78, 100)
+    return avformat_index_get_entry_from_timestamp(st, ts, flags);
+#else
+    int i = av_index_search_timestamp(st, ts, flags);
+    return i >= 0 && i < st->nb_index_entries ? &st->index_entries[i] : NULL;
+#endif
+}
+
 /* Where a skip to pos in a video really goes. Everything from the key picture
  * before pos has to be decoded first, and these can be 10 s apart: seconds of
  * waiting on a slow decoder. A key picture close enough (slack, seconds) is
@@ -832,8 +854,8 @@ static double key_near(const dec_t *D, double pos, double slack)
 {
     AVStream *st = D->fmt->streams[D->vidx];
     int64_t ts = (int64_t)((pos + D->t0) / av_q2d(st->time_base));
-    const AVIndexEntry *a = avformat_index_get_entry_from_timestamp(st, ts, AVSEEK_FLAG_BACKWARD);
-    const AVIndexEntry *b = avformat_index_get_entry_from_timestamp(st, ts, 0);
+    const AVIndexEntry *a = index_at(st, ts, AVSEEK_FLAG_BACKWARD);
+    const AVIndexEntry *b = index_at(st, ts, 0);
     /* MP4 has the times of decoding there: a key picture is shown that many pictures later */
     double fps = av_q2d(st->avg_frame_rate), late = fps > 1 ? MAX(st->codecpar->video_delay, 0) / fps : 0;
     double ta = a ? ts_sec(a->timestamp, st->time_base, D->t0) + late : -1e9;
@@ -1252,11 +1274,11 @@ static int bto_connect(void)
 
 static snd_pcm_t *bto_open(int rate)
 {
-    AVChannelLayout st = AV_CHANNEL_LAYOUT_STEREO;
+    tm_layout_t st;
+    layout_stereo(&st);
     bto.rate = rate;
     swr_free(&bto.swr);
-    if (rate != BT_RATE && (swr_alloc_set_opts2(&bto.swr, &st, AV_SAMPLE_FMT_S16, BT_RATE, &st, AV_SAMPLE_FMT_S16, rate, 0, NULL) < 0 ||
-                            swr_init(bto.swr) < 0))
+    if (rate != BT_RATE && !(bto.swr = swr_create(&st, AV_SAMPLE_FMT_S16, rate, BT_RATE)))
         return NULL;
     return bto_connect() == 0 ? BTP : NULL;
 }
