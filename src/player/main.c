@@ -7,6 +7,7 @@
 #include "dc.h"
 #include "taxi.h"
 #include "input.h"
+#include "loud.h"
 #include "media.h"
 #include "net.h"
 #include "osk.h"
@@ -599,6 +600,7 @@ static void libview_rebuild(void)
             G.libv[G.libn++] = t;
     }
     G.lib_gen_seen = L.gen;
+    G.libv_gen++;
     qsort(G.vidv, (size_t)G.vidn, sizeof *G.vidv, cmp_track);
     /* top-level folder of each video on its drive: the folder chips */
     G.vtop = xrealloc(G.vtop, (size_t)(G.vidn + 1) * sizeof *G.vtop);
@@ -844,6 +846,19 @@ static int cmp_str(const void *a, const void *b)
     return natcmp(*(char *const *)a, *(char *const *)b);
 }
 
+static int m3u_count(const char *name)
+{
+    char *p = xasprintf("%s/%s", G.playlist_dir, name), line[4200];
+    FILE *f = fopen(p, "r");
+    int n = 0;
+    free(p);
+    while (f && fgets(line, sizeof line, f))
+        n += line[0] != '#' && line[strspn(line, " \r\n\t")] != 0;
+    if (f)
+        fclose(f);
+    return n;
+}
+
 static void playlists_reload(void)
 {
     for (int i = 0; i < G.pln; i++)
@@ -867,6 +882,73 @@ static void playlists_reload(void)
     }
     closedir(d);
     qsort(G.pl, (size_t)G.pln, sizeof *G.pl, cmp_str);
+    G.pl_songs = xrealloc(G.pl_songs, (size_t)(G.pln + 1) * sizeof *G.pl_songs);
+    for (int i = 0; i < G.pln; i++)
+        G.pl_songs[i] = m3u_count(G.pl[i]);
+}
+
+/* ---------------- the heart: a playlist of its own ---------------- */
+
+static char fav_path[4096]; /* the song asked for last, and the answer */
+static int fav_is;
+
+static char *fav_file(void)
+{
+    return xasprintf("%s/" FAV_NAME ".m3u", G.playlist_dir);
+}
+
+int fav_has(const char *path)
+{
+    if (!strcmp(path, fav_path))
+        return fav_is;
+    str_copy(fav_path, sizeof fav_path, path);
+    fav_is = 0;
+    char *p = fav_file(), line[4200];
+    FILE *f = fopen(p, "r");
+    free(p);
+    while (f && !fav_is && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        fav_is = !strcmp(line, path);
+    }
+    if (f)
+        fclose(f);
+    return fav_is;
+}
+
+/* puts a song into Favourites, or takes it out */
+static void fav_toggle(const char *path, const char *title, const char *artist, int dur)
+{
+    if (!G.data_ok) {
+        toast("Cannot save: settings storage unavailable");
+        return;
+    }
+    int had = fav_has(path);
+    char *p = fav_file(), line[4200], info[1100] = "";
+    strbuf_t sb = { 0 };
+    sb_printf(&sb, "#EXTM3U\n");
+    FILE *f = fopen(p, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, "#EXTINF:", 8))
+            str_copy(info, sizeof info, line);
+        else if (line[0] && line[0] != '#') {
+            if (strcmp(line, path))
+                sb_printf(&sb, "%s%s%s\n", info, info[0] ? "\n" : "", line);
+            info[0] = 0;
+        }
+    }
+    if (f)
+        fclose(f);
+    if (!had)
+        sb_printf(&sb, "#EXTINF:%d,%s%s%s\n%s\n", dur > 0 ? dur : -1, artist, artist[0] ? " - " : "", title, path);
+    if (write_file_atomic(p, sb.data, sb.len) == 0) {
+        toast(had ? "Removed from " FAV_NAME : "Added to " FAV_NAME);
+        fav_path[0] = 0;
+        playlists_reload();
+    } else
+        toast("Could not save the playlist");
+    sb_free(&sb);
+    free(p);
 }
 
 static void playlist_save_queue(void)
@@ -1161,9 +1243,10 @@ static void video_start(const char *path, double pos)
     }
 
     int sw, sh;
+    gfx_set_turn(G.set.v_turn);
     video_screen(&sw, &sh);
     video_set_screen(sw, sh, v->fit);
-    video_set_planes(1); /* the display scales the picture, where it can */
+    video_set_planes(!gfx_turn()); /* the display scales the picture, where it can */
     video_apply_delay();
     video_opts_t o = { -1, v->sstream, G.set.v_hw, yt_quality() };
     audio_take_events(); /* not yet handled events of what played before are not the video's */
@@ -1217,6 +1300,7 @@ static void video_exit(void)
         return;
     video_save_pos();
     v->active = 0;
+    gfx_set_turn(0);
     v->sheet = 0;
     v->upnext = -1;
     audio_stop();
@@ -1395,6 +1479,24 @@ static void video_set_fit(int f)
     video_bubble("%s", names[G.vp.fit]);
 }
 
+/* the whole video screen on its side, with its buttons; -1 = the next way */
+static void video_set_turn(int deg)
+{
+    if (deg < 0) /* upside down is only in the Options */
+        deg = G.set.v_turn == 0 ? 90 : G.set.v_turn == 90 ? 270 : 0;
+    int sw, sh;
+    G.set.v_turn = deg;
+    mark_settings();
+    gfx_set_turn(deg);
+    video_screen(&sw, &sh);
+    video_set_screen(sw, sh, G.vp.fit);
+    video_set_planes(!gfx_turn());
+    G.mouse_x = sw / 2, G.mouse_y = sh / 2;
+    if (G.vp.controls)
+        video_show_controls(3000);
+    video_bubble("%s", deg == 90 ? "Turned right" : deg == 270 ? "Turned left" : deg ? "Upside down" : "Not turned");
+}
+
 static void video_set_delay_ms(int ms)
 {
     G.vp.delay_ms = ms < 0 ? -1 : CLAMP(ms, 0, 500);
@@ -1462,6 +1564,7 @@ static void video_action(int action, int arg)
     case A_V_SHEET_AUDIO: video_set_audio(arg); break;
     case A_V_SHEET_SUB: video_set_sub(arg); break;
     case A_V_SHEET_FIT: video_set_fit(arg); break;
+    case A_V_TURN: video_set_turn(arg); break;
     case A_V_DELAY: video_set_delay_ms((G.vp.delay_ms < 0 ? 0 : G.vp.delay_ms) + arg * 25); break;
     case A_V_DELAY_AUTO: video_set_delay_ms(-1); break;
     case A_V_SHEET_CLOSE: video_open_sheet(0); break;
@@ -1537,6 +1640,10 @@ static void video_key(int code, int rep)
     case KEY_F:
         if (!rep)
             video_set_fit(v->fit + 1);
+        break;
+    case KEY_R:
+        if (!rep)
+            video_set_turn(-1);
         break;
     case KEY_O: case KEY_TAB:
         if (!rep)
@@ -4575,6 +4682,7 @@ static void on_input(const in_event_t *e, void *ud)
         int ax = e->ax, ay = e->ay;
         if (e->touch)
             touch_transform(&ax, &ay);
+        gfx_turn_point(&ax, &ay);
         G.mouse_x = (int)((int64_t)ax * (sw - 1) / 65535);
         G.mouse_y = (int)((int64_t)ay * (sh - 1) / 65535);
         if ((e->touch && G.touch_down) || G.dr.down)
@@ -4789,7 +4897,7 @@ static int periodic(void)
     if (mgen != G.meta_gen_seen && now - last_meta_redraw > 1000) {
         G.meta_gen_seen = mgen;
         last_meta_redraw = now;
-        if (G.view == V_LIBRARY || G.view == V_VIDEOS)
+        if (G.view == V_LIBRARY || G.view == V_VIDEOS || (droid_on() && (G.view == V_QUEUE || G.view == V_PLAYLISTS)))
             G.dirty |= DIRTY_FULL;
     }
     /* network: every 2 s, every second while joining a Wi-Fi network */
@@ -4898,6 +5006,52 @@ static int periodic(void)
 
 /* ---------------- render test (CI screenshots) ---------------- */
 
+/* the video screen turned to both sides: pictures of it, and taps land on its buttons */
+static int video_turn_test(const char *prefix)
+{
+    char path[1024];
+    int rc = 0, pw = gfx_surface()->w, ph = gfx_surface()->h;
+    char *vp = xstrdup(G.vidv[0]->path);
+    for (int i = 0; i < 3; i++) {
+        static const struct { int deg; const char *name; } k[3] = { { 0, "0" }, { 90, "right" }, { 270, "left" } };
+        G.set.v_turn = i == 2 ? 90 : k[i].deg;
+        video_start(vp, 0);
+        if (i == 2) /* turned while it plays */
+            video_action(A_V_TURN, -1);
+        vframe_t f;
+        int w = k[i].deg ? ph : pw, h = k[i].deg ? pw : ph, got = 0;
+        for (int64_t t1 = now_ms(); now_ms() - t1 < 8000 && !got && G.vp.active; usleep(20000)) {
+            handle_audio();
+            video_take(NULL, NULL);
+            got = video_current(&f) && f.px && f.w <= w && f.h <= h && (f.w == w || f.h == h);
+        }
+        video_show_controls(600000);
+        G.vp.bubble[0] = 0;
+        ui_render_video(DIRTY_FULL);
+        snprintf(path, sizeof path, "%s-video-turn-%s.ppm", prefix, k[i].name);
+        rc |= gfx_save_ppm(path) < 0;
+        printf("wrote %s\n", path);
+        int tap = 0;
+        for (int n = 0; n < G.nhits; n++)
+            if (G.hits[n].action == A_V_FWD) { /* its middle on the screen, and back */
+                int x = (G.hits[n].x + G.hits[n].w / 2) * 65535 / (w - 1), y = (G.hits[n].y + G.hits[n].h / 2) * 65535 / (h - 1);
+                int sx = k[i].deg == 90 ? 65535 - y : k[i].deg == 270 ? y : x, sy = k[i].deg == 90 ? x : k[i].deg == 270 ? 65535 - x : y;
+                gfx_turn_point(&sx, &sy);
+                const hit_t *q = ui_hit_test(sx * (w - 1) / 65535, sy * (h - 1) / 65535);
+                tap = q && q->action == A_V_FWD;
+            }
+        int size = gfx_surface()->w == w && gfx_surface()->h == h;
+        printf("video turned (%s): picture %s, size %s, taps %s\n", k[i].name, got ? "ok" : "MISSING", size ? "ok" : "WRONG", tap ? "ok" : "WRONG");
+        rc |= !got || !size || !tap;
+        video_exit();
+    }
+    G.set.v_turn = 0;
+    rc |= gfx_turn() != 0 || gfx_surface()->w != pw;
+    G.view = V_HOME;
+    free(vp);
+    return rc;
+}
+
 static int run_render_test(const char *prefix)
 {
     int64_t t0 = now_ms();
@@ -4924,7 +5078,14 @@ static int run_render_test(const char *prefix)
     toast_visible = 0;
     G.toast_until = 0;
     if (getenv("TM_ANDROID_SHOTS")) { /* only these: quick to look at while drawing */
+        const char *what = getenv("TM_ANDROID_SHOTS"); /* "video" = only the video screen */
+        if (!strcmp(what, "video")) {
+            G.set.layout = LAYOUT_ANDROID;
+            return G.vidn > 0 ? video_turn_test(prefix) : 1;
+        }
         int bad = droid_shots(prefix);
+        if (G.vidn > 0)
+            bad |= video_turn_test(prefix);
         audio_stop();
         return bad;
     }
@@ -5358,6 +5519,7 @@ static int run_render_test(const char *prefix)
             G.set.stats = 0;
             video_exit();
         }
+        rc |= video_turn_test(prefix);
         str_copy(G.vp.pending, sizeof G.vp.pending, vp);
         G.vp.pending_pos = 754;
         G.view = V_VIDEOS;
@@ -5500,7 +5662,7 @@ int main(int argc, char **argv)
             decode_from = i + 1;
             break;
         } else if (!strcmp(argv[i], "--eq-test")) {
-            return eq_selftest();
+            return eq_selftest() | loud_selftest();
         } else if (!strcmp(argv[i], "--touch-driver-test") && i + 1 < argc) {
             touchdrv_init(argv[i + 1]);
             return touchdrv_selftest();
@@ -5559,6 +5721,7 @@ int main(int argc, char **argv)
     if (G.data_ok) {
         char *td = xasprintf("%s/thumbs", G.data_dir);
         lib_set_thumb_dir(td);
+        lib_set_covers(G.phone);
         free(td);
     }
     settings_defaults(&G.set);

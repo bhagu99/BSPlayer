@@ -12,6 +12,7 @@
  * discard work belonging to an old generation. */
 #include "audio.h"
 #include "eq.h"
+#include "loud.h"
 #include "media.h"
 #include "util.h"
 #include "video.h"
@@ -897,6 +898,8 @@ static struct {
     int out_changed;
     int gain_q15;
     float gain_f;
+    int vol, vol_muted;
+    float boost; /* > 1: for a small loudspeaker, see loud.h */
 
     int eq_on, eq_dirty;
     int eq_gains[EQ_BANDS];
@@ -909,6 +912,8 @@ static struct {
     .evfd = -1,
     .gain_q15 = 32768,
     .gain_f = 1.0f,
+    .vol = 100,
+    .boost = 1.0f,
     .rate = 44100,
 };
 
@@ -1233,6 +1238,8 @@ static void *out_main(void *arg)
     size_t block = 0, bufn = CHUNK_FRAMES; /* see pcm_whole_blocks() */
     int16_t *buf = xmalloc(bufn * 2 * sizeof(int16_t));
     eq_state_t eq;
+    loud_t loud;
+    loud_reset(&loud);
     memset(&eq, 0, sizeof eq);
     int eq_on = 0;
 
@@ -1268,6 +1275,7 @@ static void *out_main(void *arg)
             }
             pcm_paused = 0;
             eq_reset(&eq); /* no ringing from the previous position */
+            loud_reset(&loud);
         }
 
         int playing = A.st.state == AS_PLAYING && !A.paused;
@@ -1381,7 +1389,7 @@ static void *out_main(void *arg)
         pthread_cond_broadcast(&A.cv);
         uint32_t g = A.gen;
         int gain = A.gain_q15;
-        float gain_f = A.gain_f;
+        float gain_f = A.gain_f, boost = A.boost;
         if (A.eq_dirty || eq.rate != pcm_rate) {
             A.eq_dirty = 0;
             eq_on = A.eq_on;
@@ -1394,6 +1402,8 @@ static void *out_main(void *arg)
         else if (gain < 32768)
             for (size_t i = 0; i < n * 2; i++)
                 buf[i] = (int16_t)((buf[i] * gain) >> 15);
+        if (boost > 1.0f)
+            loud_process(&loud, buf, out, boost);
 
         int fatal = 0;
         int16_t *p = buf;
@@ -1667,11 +1677,24 @@ void audio_set_volume(int volume, int muted)
 {
     /* cubic curve: perceptually even steps, -60 dB at 10 % */
     double v = CLAMP(volume, 0, 100) / 100.0;
-    int g = muted ? 0 : (int)(v * v * v * 32768.0 + 0.5);
     pthread_mutex_lock(&A.lk);
+    A.vol = volume;
+    A.vol_muted = muted;
+    /* a phone's loudspeaker is small: the low steps would hardly be heard */
+    int g = muted ? 0 : (int)(v * v * (A.boost > 1.0f ? 1.0 : v) * 32768.0 + 0.5);
     A.gain_q15 = g;
     A.gain_f = g / 32768.0f;
     pthread_mutex_unlock(&A.lk);
+}
+
+void audio_set_speaker_boost(float boost)
+{
+    pthread_mutex_lock(&A.lk);
+    int same = A.boost == boost, v = A.vol, m = A.vol_muted;
+    A.boost = boost;
+    pthread_mutex_unlock(&A.lk);
+    if (!same)
+        audio_set_volume(v, m);
 }
 
 void audio_set_eq(int on, const int *gains_db)

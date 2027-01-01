@@ -50,5 +50,9 @@ int media_load_art(struct AVFormatContext *fmt, const char *path, int maxdim, ui
 /* Writes a tw x th JPEG of a frame about 10 % into the video (cropped to
  * fill, skips black frames). Needs FFmpeg's MJPEG encoder. */
 int media_video_thumb(const char *path, double dur, int tw, int th, const char *out);
+/* The cover of a song as a JPEG of sz x sz. -1 = it has none. */
+int media_cover_thumb(const char *path, int sz, const char *out);
+/* The words of a song: SONG.lrc next to it, else its own tag. malloc'd, NULL = none. */
+char *media_lyrics(const char *path);
 
 #endif

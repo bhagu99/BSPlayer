@@ -7,6 +7,7 @@
 #include "app.h"
 #include "taxi.h"
 #include "dc.h"
+#include "icons.h"
 #include "input.h"
 #include "media.h"
 #include "net.h"
@@ -3591,6 +3592,10 @@ static void draw_sheet(surface_t *s)
     static const char *const fits[VFIT_COUNT] = { "Fit (black bars)", "Fill (crop)", "Stretch" };
     for (int f = 0; f < VFIT_COUNT; f++)
         SHEET_ROW(0, fits[f], "", A_V_SHEET_FIT, f, f == v->fit);
+    SHEET_ROW(1, "Turn the picture", "", 0, 0, 0);
+    static const char *const turns[4] = { "Not turned", "To the right", "Upside down", "To the left" };
+    for (int q = 0; q < 4; q++)
+        SHEET_ROW(0, turns[q], q ? "" : "R", A_V_TURN, q * 90, G.set.v_turn == q * 90);
     SHEET_ROW(1, "Audio delay", "", 0, 0, 0);
     char d[48];
     if (v->delay_ms < 0)
@@ -3694,6 +3699,27 @@ static void draw_upnext(surface_t *s)
     vbutton(s, px + S(32) + bw, by, bw, bh, "Play now", A_V_UPNEXT, 1, 1);
 }
 
+/* an upright screen and a lying one behind it */
+static void icon_turn(surface_t *s, float cx, float cy, float sz, uint32_t c)
+{
+    float w = MAX(1.5f, sz * 0.09f), a = sz * 0.5f, b = sz * 0.28f;
+    const float r[2][4] = { { cx - a, cy - a, cx - a + 2 * b, cy + a * 0.5f }, { cx - a * 0.55f, cy + a - 2 * b, cx + a, cy + a } };
+    for (int i = 0; i < 2; i++) {
+        float x0 = r[i][0], y0 = r[i][1], x1 = r[i][2], y1 = r[i][3];
+        if (i) { /* only what the upright one does not cover */
+            line_w(s, x0 + 2 * b - a * 0.45f + w * 2, y0, x1, y0, w, c);
+            line_w(s, x0, r[0][3] + w * 2, x0, y1, w, c);
+        } else {
+            line_w(s, x0, y0, x1, y0, w, c);
+            line_w(s, x0, y0, x0, y1, w, c);
+            line_w(s, x1, y0, x1, y1, w, c);
+        }
+        if (i)
+            line_w(s, x1, y0, x1, y1, w, c);
+        line_w(s, x0, y1, x1, y1, w, c);
+    }
+}
+
 static void draw_video_controls(surface_t *s)
 {
     vplay_t *v = &G.vp;
@@ -3706,14 +3732,18 @@ static void draw_video_controls(surface_t *s)
     vbutton(s, S(24), top, backw, btn, "\xE2\x80\xB9  Back", A_V_BACK, 0, 0);
     int optw = text_w(1, 15, "Options") + S(40);
     vbutton(s, W - optw - S(24), top, optw, btn, "Options", A_V_OPTIONS, 0, v->sheet);
+    int tcx = W - optw - S(24) - S(12) - btn / 2, tcy = top + btn / 2; /* turn the picture */
+    draw_circle(s, (float)tcx, (float)tcy, btn / 2.0f, G.set.v_turn ? C_ACCENT : 0x70000000u | (TH->sel & 0xFFFFFF));
+    icon_turn(s, (float)tcx, (float)tcy, (float)S(22), G.set.v_turn ? C_DARK : 0xFFFFFFFFu);
+    hit_add(tcx - btn / 2 - S(4), top - S(4), btn + S(8), btn + S(8), A_V_TURN, -1, HIT_CONTENT);
     int tx = S(24) + backw + S(20);
-    text(s, 1, 22, tx, top + (btn - text_h(1, 22)) / 2, 0xFFFFFFFFu, v->title, W - tx - optw - S(70));
+    text(s, 1, 22, tx, top + (btn - text_h(1, 22)) / 2, 0xFFFFFFFFu, v->title, tcx - btn / 2 - S(16) - tx);
 
     /* seek strip */
     double dur = G.as.dur > 0 ? G.as.dur : v->dur, pos = G.as.pos;
     if (G.drag == A_V_STRIP && dur > 0)
         pos = G.drag_frac * dur;
-    int sx0 = S(120), sx1 = W - S(120), sy = H - S(128);
+    int side = W < S(640) ? S(78) : S(120), sx0 = side, sx1 = W - side, sy = H - S(128);
     char tp[16], td[16];
     fmt_time(tp, sizeof tp, pos);
     fmt_time(td, sizeof td, dur > 0 ? dur : -1);
@@ -3756,6 +3786,8 @@ static void draw_video_controls(surface_t *s)
     }
     if (W >= S(1000))
         text(s, 0, 14, S(28), cy - text_h(0, 14) / 2, 0xFFCCCCCCu, info, cx - 2 * st - S(80));
+    if (droid_on() && W < S(900)) /* a phone: no room beside the buttons, and it has volume keys */
+        return;
     /* volume: speaker (tap to mute), a slider to drag, the level */
     int rx = W - S(24);
     int vol = G.drag == A_VOLBAR ? (int)(G.drag_frac * 100 + 0.5f) : G.set.volume;
@@ -3893,10 +3925,13 @@ static void leave_video_planes(void)
 
 void ui_render_video(int dirty)
 {
+    gfx_set_turn(G.set.v_turn);
     surface_t *s = gfx_surface();
     if (!s)
         return;
     frame_begin(s);
+    if (droid_on()) /* for a finger, on a phone's screen upright and on its side */
+        SC = MIN(W / 430.0f, H / 400.0f);
     audio_get_status(&G.as);
     gfx_unclip(s);
 

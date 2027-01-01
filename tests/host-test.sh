@@ -7,7 +7,7 @@
 #     and test videos (H.264/AAC MP4 with an .srt, MPEG-4 MKV with subtitles, two audio tracks)
 #  3. --decode-test: decodes every file, checks seeking and tag/art reading
 #     --video-test: decodes every video picture, converts it, checks seeking and subtitles
-#     --eq-test: measures the equalizer's response at every band
+#     --eq-test: measures the equalizer's response at every band, and the limiter of the louder phone speaker
 #     --game-test: runs generated Game Boy and Game Boy Color ROMs (tests/make-gb-rom.py)
 #     --touch-driver-test: switches the driver of a fake USB touch controller (fake sysfs)
 #     ubislate-test.sh: the UbiSlate 7DC Star's tools, and the player on a fake mtkfb / mtk-tpd

@@ -13,7 +13,7 @@ get() { # FILE SHA256 URL
 		mv "$f.part" "$f"
 	}
 	case "$1" in
-	*.pem) cp "$f" "$W/src/$1" ;;
+	*.pem | yt-dlp) cp "$f" "$W/src/$1" ;;
 	*) [ -d "$d" ] || tar -C "$W/src" -xf "$f" ;;
 	esac
 	echo "$1"
@@ -26,5 +26,10 @@ get ffmpeg-6.1.2.tar.xz 3b624649725ecdc565c903ca6643d41f33bd49239922e45c9b1442c6
 get dejavu-fonts-ttf-2.37.tar.bz2 fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7 https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2
 get mbedtls-3.6.8.tar.bz2 bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
 get curl-8.24.0.tar.xz fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174 https://curl.se/download/curl-8.24.0.tar.xz
+get openssl-3.5.10.tar.gz 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+get quickjs-2026-06-04.tar.xz b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz
+get Python-3.12.16.tar.xz b5796915dc45ff745cfb4e990a7e7c93d6f546328a102ce31448d69ebc37575c https://www.python.org/ftp/python/3.12.16/Python-3.12.16.tar.xz
+# the version the other boards have (package/yt-dlp)
+get yt-dlp e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c5256 https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp
 # the certificates of the internet's authorities, from Mozilla
 get cacert.pem e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12 https://curl.se/ca/cacert-2026-12-03.pem

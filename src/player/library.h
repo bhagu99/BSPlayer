@@ -21,6 +21,7 @@ typedef struct track {
     float fps;
     char vcodec[16];
     char *thumb; /* cached JPEG thumbnail, NULL = none (yet) */
+    long long mtime; /* of the file, 0 until probed */
 } track_t;
 
 #define MAX_VOLUMES 16
@@ -76,6 +77,8 @@ int lib_busy(void); /* scanning or probing */
 /* Video thumbnails are cached as JPEG files in dir (NULL: no thumbnails). */
 void lib_set_thumb_dir(const char *dir);
 void lib_pause_thumbs(int paused);
+/* small pictures of the covers of songs as well (the Android layout shows them) */
+void lib_set_covers(int on);
 int lib_thumbs_pending(void);
 
 #define THUMB_W 320

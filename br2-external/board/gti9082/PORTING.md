@@ -5,7 +5,7 @@ calls, messages, Android layout) confirmed by the owner. Since 1.16.0 BSPlayer i
 start partition.** Tested on the phone: installing and updating with the Windows file, Wi-Fi (joined 10 s after it is
 switched on), an update over the air from a test server, going back by itself after an update that does not run,
 Android once and back. Not tried: *Remove* and *online* in the Windows file, an update from a real release, starting
-with Home while charging (the files for it are the same as Android's). No YouTube, mobile data or Bluetooth in it yet. The
+with Home while charging (the files for it are the same as Android's). YouTube search, streams and decoding work on it; no mobile data or Bluetooth yet. The
 UbiSlate kit must not be used on this phone.
 
 **Goal (2027-01-01):** BSPlayer is the system. Android's interface and apps are gone, and Bluetooth, calls,
@@ -71,6 +71,17 @@ Measured on the phone over adb, with touches and keys sent into its own input dr
 `wpa_supplicant` started with `runcon u:r:init:s0` (its own SELinux domain may not read our folder). It runs as user
 `wifi` (1010), so the list of networks has its own folder `/data/wifi`, `root` and `data` must let other users pass, and the player's socket is given to that user.
 "Joined" is `operstate`; `carrier` is always 1.
+
+### YouTube
+
+The same helper as on the other boards (`ythelper.py`), with Python 3.12 as one static program, its library as
+`/usr/lib/python312.zip`, and yt-dlp compiled in advance (`dev/pyzip.py`): the phone is slow at compiling. QuickJS is
+`/usr/bin/qjs`. Everything is built by `dev/build-deps.sh`.
+
+### Loudness
+
+The speaker's hardware volume is where Android sets it (`P1-SPK-VOL` +4 dB, above the range the driver names); it is left
+there. `loud.c` adds 4 dB with a limiter, for the speaker only (`droid_speaker()` looks at the headphone switch).
 
 ### Found on the way
 
@@ -145,7 +156,7 @@ stopped after a normal start).
 | SMS | expected | Messages screen, text encoding, storage |
 | Calls | **likely, biggest risk** | Dialling is a plain request to `rild`; the sound path is set by closed code (`audio.primary.capri.so`, `VoiceSolution.ko`) |
 | Mobile data | likely | `rild` opens the connection on `rmnet0`; APN settings, routes, DNS |
-| Wi-Fi, YouTube Music, YouTube | likely | `dhd.ko`, wpa_supplicant |
+| Wi-Fi, YouTube Music, YouTube | works (480p, decoded at 2.6 times the speed needed) | `dhd.ko`, wpa_supplicant |
 | GPS position | likely | First position outdoors |
 | Map | needs its own screen | OpenStreetMap maps. Google Maps is an Android app and will not run |
 | Second SIM | likely | `rild1`; the slot is empty on the test phone |

@@ -532,3 +532,61 @@ int media_load_art(AVFormatContext *fmt, const char *path, int maxdim, uint32_t 
     }
     return folder_art(path, maxdim, px, w, h);
 }
+
+int media_cover_thumb(const char *path, int sz, const char *out)
+{
+    AVFormatContext *fmt = NULL;
+    uint32_t *px = NULL;
+    int w = 0, h = 0, r = -1;
+    if (!avcodec_find_encoder(AV_CODEC_ID_MJPEG) || avformat_open_input(&fmt, path, NULL, NULL) < 0)
+        return -1;
+    if (media_load_art(fmt, path, sz * 2, &px, &w, &h) == 0 && px && w > 0 && h > 0) {
+        int side = MIN(w, h), ox = (w - side) / 2, oy = (h - side) / 2;
+        uint32_t *sq = xmalloc((size_t)side * side * 4);
+        for (int y = 0; y < side; y++)
+            memcpy(sq + (size_t)y * side, px + (size_t)(y + oy) * w + ox, (size_t)side * 4);
+        uint32_t *sm = image_scale(sq, side, side, sz, sz);
+        r = write_jpeg(sm, sz, sz, out);
+        free(sm);
+        free(sq);
+    }
+    free(px);
+    avformat_close_input(&fmt);
+    return r;
+}
+
+#define LYRICS_MAX (256 * 1024)
+
+char *media_lyrics(const char *path)
+{
+    const char *dot = strrchr(path, '.'), *sl = strrchr(path, '/');
+    if (path[0] != '/')
+        return NULL;
+    char *lrc = xasprintf("%.*s.lrc", (int)(dot && dot > sl ? dot - path : (long)strlen(path)), path);
+    FILE *f = fopen(lrc, "r");
+    free(lrc);
+    if (f) {
+        char *b = xmalloc(LYRICS_MAX);
+        size_t n = fread(b, 1, LYRICS_MAX - 1, f);
+        fclose(f);
+        b[n] = 0;
+        if (n)
+            return b;
+        free(b);
+    }
+    AVFormatContext *fmt = NULL;
+    if (avformat_open_input(&fmt, path, NULL, NULL) < 0)
+        return NULL;
+    char *r = NULL;
+    for (int i = -1; i < (int)fmt->nb_streams && !r; i++) {
+        const AVDictionaryEntry *e = NULL;
+        while ((e = av_dict_get(i < 0 ? fmt->metadata : fmt->streams[i]->metadata, "", e, AV_DICT_IGNORE_SUFFIX)))
+            if ((!strncasecmp(e->key, "lyrics", 6) || !strcasecmp(e->key, "unsyncedlyrics") || !strcasecmp(e->key, "syncedlyrics")) &&
+                e->value[0] && strlen(e->value) < LYRICS_MAX) {
+                r = xstrdup(e->value);
+                break;
+            }
+    }
+    avformat_close_input(&fmt);
+    return r;
+}

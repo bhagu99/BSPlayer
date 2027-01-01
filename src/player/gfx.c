@@ -430,9 +430,68 @@ const char *gfx_backend(void)
     }
 }
 
+static struct {
+    int deg;
+    surface_t s;
+} TURN;
+
 surface_t *gfx_surface(void)
 {
-    return X.backend != BK_NONE ? &X.s : NULL;
+    return X.backend == BK_NONE ? NULL : TURN.deg ? &TURN.s : &X.s;
+}
+
+int gfx_turn(void)
+{
+    return TURN.deg;
+}
+
+void gfx_set_turn(int deg)
+{
+    if (X.backend == BK_NONE || (deg != 90 && deg != 180 && deg != 270))
+        deg = 0;
+    int w = deg % 180 ? X.s.h : X.s.w, h = deg % 180 ? X.s.w : X.s.h;
+    if (deg == TURN.deg && (!deg || (TURN.s.w == w && TURN.s.h == h)))
+        return;
+    TURN.deg = deg;
+    free(TURN.s.px);
+    memset(&TURN.s, 0, sizeof TURN.s);
+    if (!deg)
+        return;
+    TURN.s.w = TURN.s.stride = w;
+    TURN.s.h = h;
+    TURN.s.px = xcalloc((size_t)w * h, 4);
+    gfx_unclip(&TURN.s);
+}
+
+void gfx_turn_point(int *x, int *y)
+{
+    int a = *x, b = *y;
+    switch (TURN.deg) {
+    case 90: *x = b, *y = 65535 - a; break;
+    case 180: *x = 65535 - a, *y = 65535 - b; break;
+    case 270: *x = 65535 - b, *y = a; break;
+    }
+}
+
+/* the turned picture onto the screen's surface, in small squares: reading along
+ * one of the two is always across the memory */
+static void turn_copy(void)
+{
+    enum { B = 16 };
+    const surface_t *t = &TURN.s;
+    for (int by = 0; by < t->h; by += B)
+        for (int bx = 0; bx < t->w; bx += B) {
+            int x1 = MIN(bx + B, t->w), y1 = MIN(by + B, t->h);
+            for (int y = by; y < y1; y++) {
+                const uint32_t *p = t->px + (size_t)y * t->stride;
+                uint32_t *o = TURN.deg == 90    ? X.s.px + (size_t)bx * X.s.stride + (t->h - 1 - y)
+                              : TURN.deg == 270 ? X.s.px + (size_t)(t->w - 1 - bx) * X.s.stride + y
+                                                : X.s.px + (size_t)(t->h - 1 - y) * X.s.stride + (t->w - 1 - bx);
+                int step = TURN.deg == 90 ? X.s.stride : TURN.deg == 270 ? -X.s.stride : -1;
+                for (int x = bx; x < x1; x++, o += step)
+                    *o = p[x];
+            }
+        }
 }
 
 static inline uint32_t dim_px(uint32_t p);
@@ -535,6 +594,10 @@ static void cursor_draw(void)
 
 void gfx_present(int x, int y, int w, int h)
 {
+    if (TURN.deg) {
+        turn_copy();
+        x = y = 0, w = X.s.w, h = X.s.h;
+    }
     if (!X.map || X.released)
         return;
     copy_rect(x, y, w, h);
@@ -549,6 +612,11 @@ void gfx_set_cursor(int x, int y, int visible)
 {
     if (!X.map || X.released)
         return;
+    if (TURN.deg) {
+        int a = x, b = y;
+        x = TURN.deg == 90 ? X.s.w - 1 - b : TURN.deg == 270 ? b : X.s.w - 1 - a;
+        y = TURN.deg == 90 ? a : TURN.deg == 270 ? X.s.h - 1 - a : X.s.h - 1 - b;
+    }
     int was = X.cur_drawn;
     if (X.cur_drawn && (x != X.cur_dx || y != X.cur_dy || !visible))
         cursor_erase();

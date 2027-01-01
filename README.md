@@ -276,7 +276,7 @@ PC and a data cable.
 
 Android stays on the phone: *Settings → System → Start Android* for one time, *Remove* in the Windows menu for good.
 An installed recovery (CWM, TWRP) is replaced while BSPlayer is installed; the Windows file saves it first.
-Not working yet: YouTube, mobile data, Bluetooth, cameras, GPS, standby. Do not rely on it for emergency calls.
+Not working yet: mobile data, Bluetooth, cameras, GPS, standby. Do not rely on it for emergency calls.
 How it works: [PORTING.md](br2-external/board/gti9082/PORTING.md).
 
 ### Datawind UbiSlate 7DC Star (experimental)

@@ -28,6 +28,7 @@ typedef struct {
     int v_subs;     /* 0 off, 1..3: subtitles when available, small/medium/large */
     int brightness; /* screen brightness in percent, 20..100 */
     int layout;     /* LAYOUT_*: standard, car (touch at arm's length), TV box (remote, seen from a sofa), Android */
+    int v_turn;     /* the video screen turned: 0, 90, 180, 270 degrees */
     int v_fit;      /* VFIT_* (video.h): fit, fill, stretch */
     int v_hw;       /* hardware decoding: 1 auto, 0 off */
     int v_delay_ms; /* Bluetooth audio delay: -1 auto, else 0..500 ms */

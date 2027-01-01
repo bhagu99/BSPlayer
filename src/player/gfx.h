@@ -19,6 +19,13 @@ void gfx_shutdown(void);
 int gfx_ready(void);
 const char *gfx_backend(void);
 surface_t *gfx_surface(void);
+/* The picture on its side (a video on an upright phone): 90, 180 or 270 degrees
+ * clockwise, 0 = as the screen is. gfx_surface() is then a surface of the turned
+ * size, which gfx_present() turns onto the screen. Without the video layer. */
+void gfx_set_turn(int deg);
+int gfx_turn(void);
+/* a point of the screen (0..65535 both ways) on the turned picture */
+void gfx_turn_point(int *x, int *y);
 
 /* Copies a region of the shadow buffer to the screen. */
 void gfx_present(int x, int y, int w, int h);

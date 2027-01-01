@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Quick cross build of what the player needs, for tests on the phone. Not the release build:
 # that is Buildroot's. Needs Zig 0.13 (pip: ziglang) in $W/zig and get-sources.sh before.
-#   W=~/gt9082 bash build-deps.sh [zlib freetype alsa busybox ffmpeg mbedtls curl]
+#   W=~/gt9082 bash build-deps.sh [zlib freetype alsa busybox ffmpeg mbedtls curl openssl quickjs python ytdlp]
 set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
 W="${W:-$HOME/gt9082}"
 ZIG="$W/zig/ziglang/zig"
 P="$W/out"
@@ -29,7 +30,7 @@ mk arm-ar ar
 mk arm-ranlib ranlib
 mk arm-strip "objcopy"
 export PATH="$W/bin:$PATH" CC=arm-cc AR=arm-ar RANLIB=arm-ranlib CFLAGS="-O2 -w"
-for t in ${*:-zlib freetype alsa busybox ffmpeg mbedtls curl}; do
+for t in ${*:-zlib freetype alsa busybox ffmpeg mbedtls curl openssl quickjs python ytdlp}; do
 	echo "== $t"
 	case $t in
 	zlib) cd "$W"/src/zlib-*; CHOST=arm-linux ./configure --static --prefix="$P"; make -j"$J" libz.a; make install ;;
@@ -86,5 +87,29 @@ for t in ${*:-zlib freetype alsa busybox ffmpeg mbedtls curl}; do
 			CPPFLAGS="-I$P/include" LDFLAGS="-L$P/lib"
 		make -j"$J" LDFLAGS="-L$P/lib -all-static"
 		"$ZIG" objcopy --strip-all src/curl "$P/curl" ;;
+	openssl) # for Python
+		cd "$W"/src/openssl-*
+		./Configure linux-armv4 --prefix="$P/ssl" --openssldir=/etc/ssl --libdir=lib no-shared no-tests no-apps no-docs no-dso \
+			no-engine no-async no-legacy no-comp no-quic no-ui-console
+		make -j"$J" build_libs; make install_dev ;;
+	quickjs) # solves YouTube's JavaScript questions
+		cd "$W"/src/quickjs-*
+		f="-O2 -w -fwrapv -D_GNU_SOURCE"; v="-DCONFIG_VERSION=\"$(cat VERSION)\""
+		l="quickjs.c dtoa.c libregexp.c libunicode.c cutils.c quickjs-libc.c"
+		gcc $f "$v" '-DCONFIG_CC="gcc"' '-DCONFIG_PREFIX="/usr"' -o qjsc.host qjsc.c $l -lm -ldl -lpthread
+		./qjsc.host -s -c -o repl.c -m repl.js
+		arm-cc $f "$v" -static -s -o "$P/qjs" qjs.c repl.c $l -lm -lpthread ;;
+	python) # everything inside one program, and the library as one file
+		cd "$W"/src/Python-*
+		# the computer's own Python of the same series runs the steps of the build
+		ac_cv_file__dev_ptmx=yes ac_cv_file__dev_ptc=no ac_cv_buggy_getaddrinfo=no PKG_CONFIG=false MODULE_BUILDTYPE=static \
+			ZLIB_CFLAGS="-I$P/include" ZLIB_LIBS="-L$P/lib -lz" CONFIG_SITE=/dev/null \
+			./configure --host=arm-linux-musleabihf --build="$(uname -m)-linux-gnu" --with-build-python="$(command -v python3.12)" \
+			--prefix=/usr --disable-shared --without-ensurepip --disable-test-modules --with-openssl="$P/ssl" --with-pymalloc \
+			--without-static-libpython READELF=readelf LDFLAGS="-static" LINKFORSHARED=" "
+		make -j"$J" python pybuilddir.txt
+		"$ZIG" objcopy --strip-all python "$P/python3"
+		python3.12 "$HERE/pyzip.py" lib Lib "$(cat pybuilddir.txt)" "$P/python312.zip" ;;
+	ytdlp) python3.12 "$HERE/pyzip.py" ytdlp "$W/src/yt-dlp" "$P/yt-dlp" ;;
 	esac
 done

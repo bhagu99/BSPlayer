@@ -55,7 +55,7 @@ enum {
     A_SEARCH, A_SEARCH_BOX, A_NET_SCAN, A_NET_FORGET, A_WIFI_SHOW, A_OSK,
     /* videos */
     A_V_CHIP, A_V_BACK, A_V_PICTURE, A_V_PLAY, A_V_REW, A_V_FWD, A_V_PREV, A_V_NEXT, A_V_ATRACK, A_V_SUBS,
-    A_V_OPTIONS, A_V_SHEET_AUDIO, A_V_SHEET_SUB, A_V_SHEET_FIT, A_V_DELAY, A_V_DELAY_AUTO, A_V_SHEET_CLOSE,
+    A_V_OPTIONS, A_V_SHEET_AUDIO, A_V_SHEET_SUB, A_V_SHEET_FIT, A_V_TURN, A_V_DELAY, A_V_DELAY_AUTO, A_V_SHEET_CLOSE,
     A_V_UPNEXT, A_V_STRIP,
     /* Android Auto */
     A_AA_OPEN,
@@ -68,9 +68,13 @@ enum {
     A_D_ROW, A_D_GRID, A_D_KEY, A_D_DIAL, A_D_NUMBER, A_D_CALLBTN, A_D_ANSWER, A_D_HANGUP, A_D_CALLVIEW, A_D_LOG, A_D_CONTACT,
     A_D_STAR, A_D_MESSAGE, A_D_THREAD, A_D_NEWMSG, A_D_SEND, A_D_RESEND, A_D_PICK, A_D_SIM, A_D_DIALOG, A_D_FOLDER_UP,
     A_D_SHEET, A_D_ADDNUM, A_D_SAVEQ,
+    A_D_MUSIC, A_D_MUALBUM, A_D_MUPLAY, A_D_MUSHUFFLE, A_D_MUARTIST, A_D_MUSEARCH, A_D_MUHEART, A_D_MULYRICS,
 };
 /* text fields of the Android layout */
-enum { FD_NONE, FD_APPS, FD_CONTACT, FD_TO, FD_DRAFT, FD_NAME, FD_PIN, FD_COUNT };
+enum { FD_NONE, FD_APPS, FD_CONTACT, FD_TO, FD_DRAFT, FD_NAME, FD_PIN, FD_SONGS, FD_COUNT };
+/* the pages of the Music app (A_D_MUSIC) */
+enum { MU_HOME, MU_SONGS, MU_ALBUMS };
+#define FAV_NAME "Favourites" /* the playlist of the heart in the player */
 /* pages of Settings in the Android layout */
 enum { SP_HOME, SP_CONNECTED, SP_SOUND, SP_DISPLAY, SP_STORAGE, SP_BATTERY, SP_SYSTEM, SP_VIDEO, SP_ONLINE, SP_ABOUT, SP_PHONE, SP_UPDATE, SP_COUNT };
 /* switches and choices that only the Android layout shows (A_D_OPT) */
@@ -191,6 +195,13 @@ typedef struct {
     int pressed;          /* the press is shown */
     int64_t idle;         /* the last touch or key */
     int batt, charging;   /* percent, -1 = no battery */
+    /* music */
+    int mu_page, mu_lyrics;
+    char mu_album[256], mu_artist[256]; /* the open album, the chosen artist */
+    struct { int x, max, y0, y1; } strip[2]; /* rows that move sideways */
+    int hk, hs0, lx;      /* the one under the finger */
+    float vx, hfling;
+    int64_t hfling_t;
 } droid_t;
 enum { DA_NONE, DA_OPEN, DA_CLOSE, DA_UP, DA_DOWN, DA_SHADE, DA_SHADE_UP };
 
@@ -205,6 +216,7 @@ typedef struct {
     int view;
     list_t lists[V_COUNT];
 
+    unsigned libv_gen; /* changes with libv */
     track_t **libv; /* library view: sorted snapshot (music only) */
     int libn;
 
@@ -232,6 +244,7 @@ typedef struct {
     int opos; /* position in order[], -1 = none */
 
     char **pl;
+    int *pl_songs; /* how many songs each has */
     int pln;
 
     audio_output_t outs[16]; /* ALSA cards + connected Bluetooth speakers */
@@ -413,6 +426,13 @@ int *droid_scroll(void);
 int droid_dp(float v);
 void droid_shade_drag(int y, int start); /* the shade follows the finger */
 int droid_shade_max(void);
+/* the Android layout's music player (droid_music.h) */
+int droid_music_list(const int **out);
+const char *droid_music_album(int a);
+const char *droid_music_artist(int a);
+int droid_lyrics_line(double pos, double *next);
+void droid_lyrics_demo(const char *t);
+int fav_has(const char *path); /* main.c: the song is in Favourites */
 int ui_row_h(void); /* list row height in pixels */
 int osk_visible(void); /* main.c: the on-screen keyboard is up */
 extern const char *const touch_orient_names[8];

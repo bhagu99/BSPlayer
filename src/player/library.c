@@ -26,6 +26,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#define COVER_SZ 320 /* the largest a cover is drawn in a list */
+
 #define MAX_TRACKS 200000
 #define MAX_DEPTH  24
 #define BATCH      256
@@ -359,6 +361,8 @@ static int cmp_thumb_age(const void *a, const void *b)
     return (x->mtime > y->mtime) - (x->mtime < y->mtime);
 }
 
+static int covers;
+
 /* keeps the cache under THUMB_CACHE_MAX: the oldest thumbnails go first */
 static void thumb_trim(void)
 {
@@ -388,9 +392,10 @@ static void thumb_trim(void)
         free(p);
     }
     closedir(d);
-    if (total > THUMB_CACHE_MAX) {
+    const long most = covers ? 24 * 1024 * 1024 : THUMB_CACHE_MAX; /* each song has one */
+    if (total > most) {
         qsort(f, (size_t)n, sizeof *f, cmp_thumb_age);
-        for (int i = 0; i < n && total > THUMB_CACHE_MAX * 9L / 10; i++) {
+        for (int i = 0; i < n && total > most * 9 / 10; i++) {
             char *p = xasprintf("%s/%s", thumb_dir, f[i].name);
             if (unlink(p) == 0)
                 total -= f[i].size;
@@ -401,7 +406,7 @@ static void thumb_trim(void)
 }
 
 /* cached thumbnail for a video, made if needed (probe thread). malloc'd path or NULL. */
-static char *thumb_make(const char *path, double dur)
+static char *thumb_make(const char *path, double dur, int video)
 {
     struct stat st;
     if (!thumb_dir || stat(path, &st) < 0)
@@ -416,13 +421,14 @@ static char *thumb_make(const char *path, double dur)
     }
     if (mkdir_p(thumb_dir) == 0) {
         int64_t t0 = now_ms();
-        if (media_video_thumb(path, dur, THUMB_W, THUMB_H, out) == 0) {
+        if ((video ? media_video_thumb(path, dur, THUMB_W, THUMB_H, out) : media_cover_thumb(path, COVER_SZ, out)) == 0) {
             LOG("library: thumbnail for %s in %lld ms", path_basename(path), (long long)(now_ms() - t0));
             thumb_trim();
             return out;
         }
     }
-    LOG("library: no thumbnail for %s", path_basename(path));
+    if (video)
+        LOG("library: no thumbnail for %s", path_basename(path));
     free(out);
     return NULL;
 }
@@ -441,13 +447,24 @@ void lib_pause_thumbs(int paused)
     lib_unlock();
 }
 
+void lib_set_covers(int on)
+{
+    lib_lock();
+    if (on && !covers) {
+        L.thumb_cursor = 0;
+        pthread_cond_broadcast(&L.cv);
+    }
+    covers = on;
+    lib_unlock();
+}
+
 static track_t *next_thumb_job(void) /* locked */
 {
     if (!thumb_dir)
         return NULL;
     for (; L.thumb_cursor < L.ntracks; L.thumb_cursor++) {
         track_t *t = L.tracks[L.thumb_cursor];
-        if (t->is_video && t->probed && !t->failed && !t->thumb_tried)
+        if ((t->is_video || covers) && t->probed && !t->failed && !t->thumb_tried)
             return t;
     }
     return NULL;
@@ -485,9 +502,10 @@ static void *probe_main(void *arg)
             }
             char *path = xstrdup(v->path);
             double dur = v->duration;
+            int vid = v->is_video;
             unsigned rg = L.remove_gen;
             lib_unlock();
-            char *thumb = thumb_make(path, dur);
+            char *thumb = thumb_make(path, dur, vid);
             free(path);
             lib_lock();
             if (rg != L.remove_gen) {
@@ -506,12 +524,15 @@ static void *probe_main(void *arg)
 
         media_info_t mi;
         int r = video ? media_probe_video(path, &mi) : media_probe(path, &mi);
+        struct stat fs;
+        long long mtime = stat(path, &fs) == 0 ? (long long)fs.st_mtime : 0;
         free(path);
 
         lib_lock();
         if (rg != L.remove_gen)
             continue; /* t may have been freed: retry from the start */
         t->probed = 1;
+        t->mtime = mtime;
         if (r == 0) {
             if (mi.title[0])
                 t->title = xstrdup(mi.title);

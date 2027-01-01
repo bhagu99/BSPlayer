@@ -80,6 +80,9 @@ void audio_set_paused(int paused);
 void audio_release_device(int on);
 void audio_seek(double pos);
 void audio_set_volume(int volume, int muted);
+/* louder than the recording, without clipping, and a gentler volume curve: for the
+ * loudspeaker of a phone. 1 = off (headphones and everything else) */
+void audio_set_speaker_boost(float boost);
 /* gains_db: EQ_BANDS values in dB (see eq.h); takes effect within ~25 ms */
 void audio_set_eq(int on, const int *gains_db);
 void audio_set_output(const audio_output_t *o);

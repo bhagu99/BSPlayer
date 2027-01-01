@@ -20,7 +20,7 @@ int droid_dp(float v)
 
 /* ---------------- colours ----------------
  * Android makes its colours from one: a hue at fixed lightness steps. */
-static struct {
+static struct pal {
     uint32_t prim, onprim, pcont, onpcont, scont, onscont, tcont, ontcont, low, cont, high, highest, text, dim, outline,
         line, err, onerr, econt, onecont;
     uint32_t wall[3];
@@ -244,6 +244,10 @@ static int page_id(void)
         return V_COUNT + 3 + G.dr.set_page;
     if (G.view == V_PHONE)
         return V_COUNT + 20 + (G.dr.sheet ? 4 : G.dr.tab);
+    if (G.view == V_LIBRARY)
+        return V_COUNT + 40 + (G.dr.mu_album[0] ? 3 : G.dr.mu_page);
+    if (G.view == V_NOW && G.dr.mu_lyrics)
+        return V_COUNT + 44;
     if (G.view == V_MESSAGES)
         return V_COUNT + 30 + (G.dr.newmsg ? 2 : G.dr.thread[0] ? 1 : 0);
     return G.view;
@@ -746,23 +750,6 @@ static int media_card(surface_t *s, int x, int y, int w)
     if (G.as.dur > 0 && !live_bt())
         hit_add(x + S(56), cy - S(18), w - S(112), S(36), A_SEEKBAR, 0, HIT_CONTENT);
     return h;
-}
-
-/* the small player above the tabs of the music app */
-static int mini_player(surface_t *s, int yb)
-{
-    if (G.as.state != AS_PLAYING && G.as.state != AS_PAUSED && G.as.state != AS_LOADING)
-        return yb;
-    int h = S(60), x = S(8), y = yb - h - S(6), w = W - S(16);
-    draw_rrect(s, x, y, w, h, S(20), P.pcont);
-    hit_add(x, y, w, h, A_D_APP, V_NOW, HIT_CONTENT);
-    draw_art(s, x + S(8), y + S(8), S(44), 0);
-    round_off(s, x + S(8), y + S(8), S(44), S(44), S(12), P.pcont);
-    text(s, 1, 14, x + S(62), y + S(12), P.onpcont, now_title(), w - S(170));
-    text(s, 0, 12, x + S(62), y + S(32), P.onpcont, now_artist(), w - S(170));
-    ibtn(s, x + w - S(72), y + h / 2, 42, player_state()[0] ? IC_PAUSE : IC_PLAY_ARROW, P.prim, P.onprim, A_PLAY, 0, HIT_CONTENT);
-    ibtn(s, x + w - S(26), y + h / 2, 40, IC_SKIP_NEXT, 0, P.onpcont, A_NEXT, 0, HIT_CONTENT);
-    return y - S(2);
 }
 
 /* tabs at the bottom; returns where they begin */
@@ -1579,116 +1566,23 @@ static void d_messages(surface_t *s)
     hit_add(fx, fy, fw, S(56), A_D_NEWMSG, 0, HIT_CONTENT);
 }
 
-/* ---------------- music ---------------- */
-
-static void d_music(surface_t *s)
+static void yt_none(surface_t *s, const yt_results_t *r, int kind)
 {
-    char sub[300], dur[16];
-    const tab_t t[4] = { { IC_MUSIC_NOTE, "Songs", A_VIEW, V_LIBRARY, G.view == V_LIBRARY, 0 },
-                         { IC_QUEUE_MUSIC, "Queue", A_VIEW, V_QUEUE, G.view == V_QUEUE, 0 },
-                         { IC_PLAYLIST_PLAY, "Playlists", A_VIEW, V_PLAYLISTS, G.view == V_PLAYLISTS, 0 },
-                         { IC_EQUALIZER, "Equalizer", A_VIEW, V_EQ, 0, 0 } };
-    int bot = mini_player(s, tabs(s, t, 4));
-    int top = d_bar(s, G.view == V_QUEUE ? "Queue" : G.view == V_PLAYLISTS ? "Playlists" : "Music", 0);
-    if (G.view == V_LIBRARY && G.libn) {
-        int w = btn_w("Shuffle", 1);
-        btn(s, W - w - S(14), top - S(46), w, S(36), "Shuffle", IC_SHUFFLE, G.set.shuffle ? B_FILLED : B_TONAL, A_SHUFFLE, 0, HIT_CONTENT);
-    } else if (G.view == V_QUEUE && G.qn)
-    {
-        ibtn(s, W - S(34), top - S(28), 40, IC_CLEAR_ALL, P.cont, P.text, A_D_DIALOG, DLG_CLEAR_QUEUE, HIT_CONTENT);
-        ibtn(s, W - S(84), top - S(28), 40, IC_SAVE, P.cont, P.text, A_D_SAVEQ, 0, HIT_CONTENT);
-    }
-    pg_begin(s, 0, W, top, bot);
-    int n = list_count(G.view);
-    for (int i = 0; i < n; i++) {
-        if (G.view == V_LIBRARY) {
-            track_t *k = G.libv[i];
-            dur[0] = sub[0] = 0;
-            if (pg_vis(S(68))) {
-                snprintf(sub, sizeof sub, "%s%s%s", k->artist ? k->artist : "Unknown artist", k->album ? " \xC2\xB7 " : "", k->album ? k->album : "");
-                if (k->duration > 0)
-                    fmt_time(dur, sizeof dur, k->duration);
-            } else
-                str_copy(sub, sizeof sub, "-");
-            int on = is_active_path(k->path);
-            item(s, (it_t){ .icon = on ? IC_GRAPHIC_EQ : IC_MUSIC_NOTE, .ibg = on ? P.prim : P.pcont, .ifg = on ? P.onprim : P.onpcont,
-                            .title = track_title(k), .sub = sub, .right = dur, .on = on, .action = A_D_ROW, .arg = i }, !i, i == n - 1);
-        } else if (G.view == V_QUEUE) {
-            qitem_t *q = &G.q[i];
-            dur[0] = 0;
-            if (q->dur > 0)
-                fmt_time(dur, sizeof dur, q->dur);
-            int on = i == cur_qi() && G.as.state != AS_STOPPED;
-            item(s, (it_t){ .icon = on ? IC_GRAPHIC_EQ : IC_MUSIC_NOTE, .title = q->title ? q->title : path_basename(q->path),
-                            .sub = q->artist && q->artist[0] ? q->artist : "Unknown artist", .right = dur, .on = on, .action = A_D_ROW, .arg = i },
-                 !i, i == n - 1);
-        } else {
-            char nm[256];
-            str_copy(nm, sizeof nm, G.pl[i]);
-            char *dot = strrchr(nm, '.');
-            if (dot)
-                *dot = 0;
-            item(s, (it_t){ .icon = IC_PLAYLIST_PLAY, .ibg = P.tcont, .ifg = P.ontcont, .title = nm, .action = A_D_ROW, .arg = i }, !i,
-                 i == n - 1);
-        }
-    }
-    if (!n)
-        empty(s, G.view == V_LIBRARY ? IC_LIBRARY_MUSIC : IC_QUEUE_MUSIC,
-              G.view == V_LIBRARY ? "No music found yet" : G.view == V_QUEUE ? "The queue is empty" : "No playlists",
-              G.view == V_LIBRARY  ? "Copy songs to the phone's Music folder or a memory card."
-              : G.view == V_QUEUE ? "Hold a song in Songs to add it here."
-                                  : "The save button of the Queue makes one.");
-    pg_end(s);
+    if (G.phone && G.appliance && !yt_installed())
+        empty(s, IC_SCHEDULE, "Not ready on this phone yet", "YouTube comes with one of the next updates.");
+    else if (!NET.online)
+        empty(s, IC_WIFI_OFF, "Not connected", "Connect to a network in Internet.");
+    else if (r->busy)
+        empty(s, IC_SEARCH, "Searching\xE2\x80\xA6", YT.version[0] ? "" : "The first search takes a little longer.");
+    else if (r->error[0])
+        empty(s, IC_ERROR, "The search did not work", r->error);
+    else if (r->query[0])
+        empty(s, IC_SEARCH, "Nothing found", "Try other words.");
+    else
+        empty(s, kind == YT_MUSIC ? IC_MUSIC_VIDEO : IC_SMART_DISPLAY, kind == YT_MUSIC ? "Find a song" : "Find a video", "Tap the search field and type.");
 }
 
-static void d_now(surface_t *s)
-{
-    char a[16], b[16];
-    int top = d_bar(s, "", 1), bot = H - D_NAV;
-    const char *t = now_title();
-    text_center(s, 1, 13, W / 2, mid(D_STATUS, S(56), 1, 13), P.dim, output_short(), S(160));
-    ibtn(s, W - S(30), D_STATUS + S(28), 40, IC_QUEUE_MUSIC, P.cont, P.text, A_VIEW, V_QUEUE, HIT_CONTENT);
-    int ctl = S(222), art = MIN(W - S(64), bot - top - ctl - S(20)), x = S(28), w = W - S(56);
-    art = MAX(art, S(90));
-    int ax = (W - art) / 2, ay = top + S(6);
-    if (art_sized(art, 1)) {
-        draw_art(s, ax, ay, art, 1);
-        round_off(s, ax, ay, art, art, S(28), C_BG);
-    } else {
-        draw_rrect(s, ax, ay, art, art, S(28), P.pcont);
-        ic(s, IC_MUSIC_NOTE, W / 2.0f, (float)(ay + art / 2), 96, P.onpcont, 1);
-    }
-    int y = bot - ctl;
-    text(s, 1, 21, x, y, P.text, t[0] ? t : "Nothing playing", w);
-    text(s, 0, 15, x, y + S(29), P.dim, t[0] ? now_artist() : "Choose a song in Music", w);
-    y += S(66);
-    double f = G.as.dur > 0 ? (G.drag == A_SEEKBAR ? G.drag_frac : G.as.pos / G.as.dur) : 0;
-    d_wave(s, x, y, w, f, P.prim, P.scont);
-    if (!live_bt())
-        hit_add(x - S(8), y - S(20), w + S(16), S(40), A_SEEKBAR, 0, HIT_CONTENT);
-    fmt_time(a, sizeof a, G.as.path[0] ? f * G.as.dur : -1);
-    fmt_time(b, sizeof b, G.as.dur > 0 ? G.as.dur : -1);
-    text(s, 0, 12, x, y + S(14), P.dim, a, 0);
-    text_right(s, 0, 12, x + w, y + S(14), P.dim, b);
-    y += S(40);
-    /* previous, play, next: wide, and the middle one changes its shape */
-    int g = S(8), ph = S(64), pw = (w - 2 * g) * 42 / 100, sw = (w - 2 * g - pw) / 2, play = player_state()[0];
-    struct { int x, w; uint32_t i; int a; } k[3] = { { x, sw, IC_SKIP_PREVIOUS, A_PREV }, { x + sw + g, pw, play ? IC_PAUSE : IC_PLAY_ARROW, A_PLAY },
-                                                     { x + sw + pw + 2 * g, sw, IC_SKIP_NEXT, A_NEXT } };
-    for (int i = 0; i < 3; i++) {
-        int down = pressed(k[i].a, 0), m = i == 1;
-        draw_rrect(s, k[i].x, y, k[i].w, ph, (m && play) || down ? S(20) : ph / 2, lit(m ? P.prim : P.scont, down));
-        ic(s, k[i].i, (float)(k[i].x + k[i].w / 2), (float)(y + ph / 2), 32, m ? P.onprim : P.onscont, 1);
-        hit_add(k[i].x, y, k[i].w, ph, k[i].a, 0, HIT_CONTENT);
-    }
-    y += ph + S(8);
-    struct { uint32_t i; int on, a; } e[4] = { { IC_SHUFFLE, G.set.shuffle, A_SHUFFLE }, { G.set.repeat == REPEAT_ONE ? IC_REPEAT_ONE : IC_REPEAT, G.set.repeat != REPEAT_OFF, A_REPEAT },
-                                               { IC_EQUALIZER, G.set.eq_on, A_VIEW }, { IC_SPEAKER, 0, A_OUTPUT } };
-    for (int i = 0; i < 4; i++)
-        ibtn(s, x + w * (2 * i + 1) / 8, y + S(20), 40, e[i].i, e[i].on ? P.tcont : 0, e[i].on ? P.ontcont : P.dim, e[i].a, e[i].a == A_VIEW ? V_EQ : 0,
-             HIT_CONTENT);
-    G.dr.smax = 0;
-}
+#include "droid_music.h"
 
 static void d_eq(surface_t *s)
 {
@@ -1783,22 +1677,6 @@ static void d_videos(surface_t *s)
     pg_end(s);
 }
 
-static void yt_none(surface_t *s, const yt_results_t *r, int kind)
-{
-    if (G.phone && G.appliance && !yt_installed())
-        empty(s, IC_SCHEDULE, "Not ready on this phone yet", "YouTube comes with one of the next updates.");
-    else if (!NET.online)
-        empty(s, IC_WIFI_OFF, "Not connected", "Connect to a network in Internet.");
-    else if (r->busy)
-        empty(s, IC_SEARCH, "Searching\xE2\x80\xA6", YT.version[0] ? "" : "The first search takes a little longer.");
-    else if (r->error[0])
-        empty(s, IC_ERROR, "The search did not work", r->error);
-    else if (r->query[0])
-        empty(s, IC_SEARCH, "Nothing found", "Try other words.");
-    else
-        empty(s, kind == YT_MUSIC ? IC_MUSIC_VIDEO : IC_SMART_DISPLAY, kind == YT_MUSIC ? "Find a song" : "Find a video", "Tap the search field and type.");
-}
-
 static void d_youtube(surface_t *s)
 {
     int y = D_STATUS + S(6);
@@ -1833,30 +1711,6 @@ static void d_youtube(surface_t *s)
     }
     if (!r->n)
         yt_none(s, r, YT_VIDEO);
-    yt_unlock();
-    pg_end(s);
-}
-
-static void d_ytmusic(surface_t *s)
-{
-    int y = D_STATUS + S(6), bot = osk_visible() ? d_bottom() : mini_player(s, H - D_NAV);
-    field_search(s, S(12), y, W - S(24), YT_MUSIC, "Search songs and artists");
-    pg_begin(s, 0, W, y + S(58), bot);
-    yt_lock();
-    yt_results_t *r = &YT.res[YT_MUSIC];
-    char tb[256], d[16], path[32];
-    for (int i = 0; i < r->n; i++) {
-        const yt_item_t *it = &r->v[i];
-        d[0] = 0;
-        if (it->dur > 0)
-            fmt_time(d, sizeof d, it->dur);
-        snprintf(path, sizeof path, YT_MUSIC_PREFIX "%s", it->id);
-        const uint32_t *img = pg_vis(S(68)) ? thumb_file(yt_thumb(it->id, tb, sizeof tb), S(44), S(44)) : NULL;
-        item(s, (it_t){ .img = img, .icon = IC_MUSIC_NOTE, .ibg = P.pcont, .ifg = P.onpcont, .title = it->title, .sub = it->channel[0] ? it->channel : "-",
-                        .right = d, .on = is_active_path(path), .action = A_D_ROW, .arg = i }, !i, i == r->n - 1);
-    }
-    if (!r->n)
-        yt_none(s, r, YT_MUSIC);
     yt_unlock();
     pg_end(s);
 }
@@ -2645,6 +2499,8 @@ static void droid_shot(surface_t *s)
 
 static void droid_view(surface_t *s)
 {
+    for (int i = 0; i < 2; i++)
+        G.dr.strip[i].y0 = G.dr.strip[i].y1 = 0;
     switch (G.view) {
     case V_HOME: d_home(s); return;
     case V_NOW: d_now(s); break;
@@ -2704,6 +2560,8 @@ static void droid_layers(surface_t *s)
     hits_clear(HIT_BAR);
     hits_clear(HIT_DIALOG);
     int call = PHN.ncalls > 0 && !G.dr.call_small, keys = osk_visible(), shade = G.dr.shade && !call && !G.dr.lock;
+    int music = mu_view(G.view) && !call && !G.dr.lock && !G.dr.recents && !G.dr.drawer, light = G.set.light;
+    struct pal keep = P;
     if (!shade || haze_key != P.key)
         haze_key = -1;
     if (haze_key < 0)
@@ -2718,8 +2576,21 @@ static void droid_layers(surface_t *s)
         d_recents(s);
     else if (G.dr.drawer)
         d_drawer(s);
-    else
+    else {
+        if (music) { /* its own colours, also of the two bars */
+            P = MP;
+            G.set.light = 0;
+            mu_ground(s, G.view == V_NOW);
+        }
         droid_view(s);
+        if (music && !shade) {
+            d_status(s, P.text);
+            if (!keys)
+                d_navbar(s, 0xA0FFFFFFu);
+        }
+        P = keep;
+        G.set.light = light;
+    }
     if (!call && !G.dr.lock && !G.dr.recents && !G.dr.drawer && !G.dr.shade && !G.dialog && !keys)
         droid_shot(s);
     if (shade) {
@@ -2732,9 +2603,9 @@ static void droid_layers(surface_t *s)
         }
         hits_clear(HIT_CONTENT);
         d_shade(s);
-    } else
+    } else if (!music)
         d_status(s, P.text);
-    if (!keys)
+    if (!keys && (!music || shade))
         d_navbar(s, P.dim);
     d_volume(s);
     if (G.dialog)
@@ -2755,6 +2626,11 @@ static void droid_render(surface_t *s, int full)
         G.as.pos = bt_position_ms() / 1000.0;
     }
     /* the time of a song moves every second: only where it is seen */
+    static int covers;
+    if (!covers) {
+        covers = 1;
+        lib_set_covers(1);
+    }
     int player = G.view == V_NOW || G.view == V_HOME || G.dr.shade || G.dr.lock || G.drag;
     if (!full && !player && !PHN.ncalls)
         return;

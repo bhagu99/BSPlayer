@@ -36,6 +36,12 @@ for f in $(cd "$B/rootfs-overlay" && find . -type f); do
 	mkdir -p "$R/$(dirname "$f")"; tr -d '\r' < "$B/rootfs-overlay/$f" > "$R/$f"
 done
 tr -d '\r' < "$REPO/br2-external/board/common/rootfs-overlay/usr/lib/tinymusic/net-event" > "$R/usr/lib/tinymusic/net-event"
+# YouTube: Python in one file with its library in another, yt-dlp and a JavaScript engine for it
+mkdir -p "$R/usr/lib/python3.12/lib-dynload"
+cp "$P/python3" "$P/qjs" "$R/usr/bin/"
+cp "$P/python312.zip" "$R/usr/lib/"
+cp "$P/yt-dlp" "$R/usr/lib/tinymusic/yt-dlp"
+tr -d '\r' < "$REPO/br2-external/board/common/rootfs-overlay/usr/lib/tinymusic/ythelper.py" > "$R/usr/lib/tinymusic/ythelper.py"
 chmod 755 "$R"/usr/lib/tinymusic/*
 for f in init.bsplayer.rc bsp-start; do tr -d '\r' < "$B/boot/$f" > "$R/usr/lib/tinymusic/boot/$f"; done
 ln -s /tmp/resolv.conf "$R/etc/resolv.conf"

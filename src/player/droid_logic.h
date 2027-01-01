@@ -2,7 +2,7 @@
  * what the buttons do, and the phone's events. A part of main.c, which
  * includes it once. The screens themselves are in droid_ui.h. */
 
-enum { DM_NONE, DM_PRESS, DM_SCROLL, DM_SLIDER, DM_SHADE, DM_SWIPED, DM_KEY };
+enum { DM_NONE, DM_PRESS, DM_SCROLL, DM_STRIP, DM_SLIDER, DM_SHADE, DM_SWIPED, DM_KEY };
 
 static int backs[8], nbacks; /* the views to go back to */
 
@@ -103,6 +103,12 @@ static void droid_launch(int v)
     nbacks = 0;
     switch (v) {
     case V_SETTINGS: G.dr.set_page = SP_HOME; break;
+    case V_NOW: G.dr.mu_lyrics = 0; break;
+    case V_LIBRARY:
+        G.dr.mu_page = MU_HOME;
+        G.dr.mu_album[0] = G.dr.mu_artist[0] = G.dr.text[FD_SONGS][0] = 0;
+        G.dr.strip[0].x = G.dr.strip[1].x = 0;
+        break;
     case V_PHONE:
         G.dr.sheet = 0;
         if (phone_missed())
@@ -190,6 +196,15 @@ static void droid_back(void)
         droid_anim_set(DA_CLOSE);
     } else if (G.view == V_SETTINGS && d->set_page) {
         d->set_page = SP_HOME;
+        droid_anim_set(DA_CLOSE);
+    } else if (G.view == V_NOW && d->mu_lyrics) {
+        d->mu_lyrics = 0;
+        droid_anim_set(DA_CLOSE);
+    } else if (G.view == V_LIBRARY && (d->mu_album[0] || d->mu_page != MU_HOME)) {
+        if (d->mu_album[0])
+            d->mu_album[0] = 0;
+        else
+            d->mu_page = MU_HOME;
         droid_anim_set(DA_CLOSE);
     } else if (G.view == V_FOLDERS && G.cwd) {
         folder_up();
@@ -350,8 +365,54 @@ static void droid_pick(int i)
         droid_sheet(num);
 }
 
+/* a song of the Music app: the songs of its page become the queue. i = index into libv, -1 = from the first */
+static void droid_music_play(int i)
+{
+    const int *v;
+    int n = droid_music_list(&v), start = 0;
+    if (!n)
+        return;
+    queue_clear();
+    for (int k = 0; k < n; k++) {
+        const track_t *t = G.libv[v[k]];
+        if (v[k] == i)
+            start = k;
+        queue_push(t->path, t->title, t->artist, t->duration);
+    }
+    start_queue(i < 0 && G.set.shuffle ? rand() % n : start);
+}
+
+static void droid_music_page(int p)
+{
+    droid_unfocus();
+    G.dr.mu_album[0] = 0;
+    G.dr.mu_page = p;
+    set_view(V_LIBRARY);
+    droid_recent(V_LIBRARY);
+}
+
+/* the songs of album a, without opening it */
+static void droid_music_album_play(int a, int shuffle)
+{
+    char keep[sizeof G.dr.mu_album];
+    const char *nm = droid_music_album(a);
+    if (!nm)
+        return;
+    str_copy(keep, sizeof keep, G.dr.mu_album);
+    str_copy(G.dr.mu_album, sizeof G.dr.mu_album, nm);
+    if (G.set.shuffle != shuffle)
+        toggle_shuffle();
+    droid_music_play(-1);
+    str_copy(G.dr.mu_album, sizeof G.dr.mu_album, keep);
+}
+
 static void droid_row(int i)
 {
+    if (G.view == V_LIBRARY) {
+        droid_unfocus();
+        droid_music_play(i);
+        return;
+    }
     G.lists[G.view].sel = i;
     for (int k = 0; k < SEARCH_KINDS; k++)
         G.search_focus[k] = 0;
@@ -540,6 +601,34 @@ static void droid_action(hit_t h)
         open_dialog(a, a == DLG_CONTACT_DELETE ? d->sheet_num : a == DLG_THREAD_DELETE ? d->thread : NULL);
         return;
     case A_D_SAVEQ: playlist_save_queue(); return;
+    case A_D_MUSIC: droid_music_page(a); return;
+    case A_D_MUSEARCH:
+        droid_music_page(MU_SONGS);
+        droid_top();
+        droid_type(FD_SONGS);
+        return;
+    case A_D_MUALBUM: {
+        const char *nm = droid_music_album(a);
+        if (!nm)
+            return;
+        str_copy(d->mu_album, sizeof d->mu_album, nm);
+        droid_unfocus();
+        droid_top();
+        droid_anim_set(DA_OPEN);
+        return;
+    }
+    case A_D_MUPLAY: case A_D_MUSHUFFLE: droid_music_album_play(a, h.action == A_D_MUSHUFFLE); return;
+    case A_D_MUARTIST: {
+        const char *nm = droid_music_artist(a);
+        str_copy(d->mu_artist, sizeof d->mu_artist, nm ? nm : "");
+        droid_top();
+        return;
+    }
+    case A_D_MUHEART: fav_toggle(G.as.path, G.as.title[0] ? G.as.title : path_basename(G.as.path), G.as.artist, (int)G.as.dur); return;
+    case A_D_MULYRICS:
+        d->mu_lyrics = !d->mu_lyrics;
+        droid_top();
+        return;
     case A_D_CALLBTN:
         switch (a) {
         case 0:
@@ -674,6 +763,13 @@ static int droid_begin(void)
     d->mode = DM_PRESS;
     d->pressed = 0;
     d->press.action = A_NONE;
+    if (d->hfling && G.mouse_y >= d->strip[d->hk].y0 && G.mouse_y < d->strip[d->hk].y1) {
+        d->hfling = 0;
+        d->mode = DM_SWIPED;
+        d->moved = 1;
+        return 1;
+    }
+    d->hfling = 0;
     if (d->fling) { /* a moving page stops under the finger; that is not a tap */
         d->fling = 0;
         d->mode = DM_SCROLL;
@@ -732,6 +828,16 @@ static void droid_move(void)
         droid_slide();
         return;
     }
+    if (d->mode == DM_STRIP) {
+        if (now > d->hfling_t) {
+            d->vx = d->vx * 0.4f + (float)(G.mouse_x - d->lx) / (float)(now - d->hfling_t) * 0.6f;
+            d->lx = G.mouse_x;
+            d->hfling_t = now;
+        }
+        d->strip[d->hk].x = CLAMP(d->hs0 - dx, 0, d->strip[d->hk].max);
+        G.dirty |= DIRTY_FULL;
+        return;
+    }
     if (d->mode == DM_SCROLL) {
         droid_scroll_to(d->s0 + (d->supside ? dy : -dy));
         return;
@@ -759,8 +865,18 @@ static void droid_move(void)
         droid_back();
         return;
     }
-    if (!vert)
+    if (!vert) { /* rows that go off the side */
+        for (int k = 0; k < 2 && !d->shade && !d->lock && !d->recents && !d->drawer; k++)
+            if (d->y0 >= d->strip[k].y0 && d->y0 < d->strip[k].y1 && d->strip[k].max > 0) {
+                d->mode = DM_STRIP;
+                d->hk = k;
+                d->hs0 = d->strip[k].x;
+                d->x0 = d->lx = G.mouse_x;
+                d->vx = 0;
+                d->hfling_t = now;
+            }
         return;
+    }
     if (d->lock) {
         if (dy < 0) {
             d->lock = 0;
@@ -830,6 +946,12 @@ static void droid_end(void)
             phone_ring(TONE_MESSAGE, G.set.ring_vol, 0); /* how loud that is */
         G.dirty |= DIRTY_FULL;
         break;
+    case DM_STRIP:
+        if (fabsf(d->vx) > 0.15f && now - d->hfling_t < 80) {
+            d->hfling = CLAMP(-d->vx, -4.0f, 4.0f);
+            d->hfling_t = now;
+        }
+        break;
     case DM_SCROLL:
         if (fabsf(d->vy) > 0.15f && d->smax > 0) {
             d->fling = CLAMP(d->vy * (d->supside ? 1.0f : -1.0f), -4.0f, 4.0f);
@@ -892,6 +1014,28 @@ static int droid_tick(int timeout)
         if (fabsf(d->fling) < 0.06f || (*droid_scroll() == old && ms > 8))
             d->fling = 0;
         timeout = MIN(timeout, 12);
+    }
+    if (d->hfling) {
+        int ms = (int)MIN(now - d->hfling_t, 60), *x = &d->strip[d->hk].x, old = *x;
+        d->hfling_t = now;
+        *x = CLAMP(old + (int)(d->hfling * (float)ms), 0, d->strip[d->hk].max);
+        d->hfling *= powf(0.9955f, (float)ms);
+        if (fabsf(d->hfling) < 0.06f || (*x == old && ms > 8))
+            d->hfling = 0;
+        G.dirty |= DIRTY_FULL;
+        timeout = MIN(timeout, 12);
+    }
+    if (G.view == V_NOW && d->mu_lyrics && G.as.state == AS_PLAYING && !d->lock) { /* the next line, when it is sung */
+        static int line;
+        double next;
+        audio_get_status(&G.as);
+        int l = droid_lyrics_line(G.as.pos + 0.15, &next);
+        if (l != line) {
+            line = l;
+            G.dirty |= DIRTY_FULL;
+        }
+        if (next > 0)
+            timeout = MIN(timeout, (int)CLAMP((next - G.as.pos - 0.15) * 1000, 20, 500));
     }
     if (d->vol_until) {
         if (d->down && d->press.action == A_D_VOLUME) /* not away under the finger */
@@ -1045,6 +1189,14 @@ static void droid_read_battery(void)
     }
 }
 
+/* The loudspeaker gets 4 dB more than the recording has (loud.h); headphones never do. */
+static void droid_speaker(void)
+{
+    char t[16] = "";
+    int plugged = read_small_file("/sys/class/switch/h2w/state", t, sizeof t) > 0 && atoi(t) != 0;
+    audio_set_speaker_boost(G.phone && !plugged && !strcmp(G.set.output, "analog") ? 1.585f : 1.0f);
+}
+
 /* near the ear the screen goes off: the sensor is switched on only for a call */
 static void droid_prox(int on)
 {
@@ -1183,6 +1335,11 @@ static int droid_periodic(int timeout)
 {
     static int last_min = -1;
     int64_t now = now_ms();
+    static int64_t jack_at;
+    if (now >= jack_at) {
+        jack_at = now + 1000;
+        droid_speaker();
+    }
     if (now >= DP.batt_at) {
         int b = G.dr.batt, c = G.dr.charging;
         DP.batt_at = now + 5000;
@@ -1354,8 +1511,54 @@ static int droid_selftest(void)
     droid_launch(V_LIBRARY);
     ui_render(1);
     int q = G.qn;
+    if (G.dr.strip[1].max > 0) {
+        int y = (G.dr.strip[1].y0 + G.dr.strip[1].y1) / 2;
+        dt_swipe(w * 3 / 4, y, w / 4, y, 60);
+        CK("music: albums move sideways", G.dr.strip[1].x > 0 && G.view == V_LIBRARY);
+        G.dr.strip[1].x = 0, G.dr.hfling = 0;
+        ui_render(1);
+    }
+    const int *mv;
+    CK("music: an album opens", dt_tap(A_D_MUALBUM, -99, 0) && G.dr.mu_album[0]);
+    int mn = droid_music_list(&mv);
+    *droid_scroll() = G.dr.smax; /* the last song comes out from behind the small player */
+    ui_render(1);
+    CK("music: a song of it plays the album", mn > 0 && dt_tap(A_D_ROW, mv[mn - 1], 0) && G.qn == mn && !strcmp(G.q[G.qn - 1].path, G.libv[mv[mn - 1]]->path) &&
+                                                  cur_qi() == mn - 1);
+    droid_back();
+    CK("music: back to the first page", !G.dr.mu_album[0] && G.view == V_LIBRARY);
+    ui_render(1);
+    CK("music: songs", dt_tap(A_D_MUSIC, MU_SONGS, 0) && G.dr.mu_page == MU_SONGS);
+    str_copy(G.dr.text[FD_SONGS], sizeof G.dr.text[0], "no such song");
+    CK("music: search finds nothing", droid_music_list(&mv) == 0);
+    str_copy(G.dr.text[FD_SONGS], sizeof G.dr.text[0], track_title(G.libv[0]));
+    CK("music: search finds a song", droid_music_list(&mv) >= 1);
+    G.dr.text[FD_SONGS][0] = 0;
+    ui_render(1);
+    q = G.qn;
     CK("hold a song = queue", dt_tap(A_D_ROW, 0, 1) && G.qn == q + 1);
     CK("tabs", dt_tap(A_VIEW, V_QUEUE, 0) && G.view == V_QUEUE && !nbacks);
+    for (int k = 0; k < 200 && (G.as.state == AS_LOADING || !G.as.path[0]); k++)
+        usleep(10000), handle_audio();
+    int pn = G.pln;
+    char song[1024];
+    str_copy(song, sizeof song, G.as.path);
+    ui_render(1);
+    CK("music: the small player opens the large one", dt_tap(A_VIEW, V_NOW, 0) && G.view == V_NOW && nbacks == 1);
+    CK("music: heart", dt_tap(A_D_MUHEART, 0, 0) && fav_has(song) && G.pln == pn + 1 && dt_tap(A_D_MUHEART, 0, 0) && !fav_has(song));
+    char *fp = fav_file();
+    unlink(fp);
+    free(fp);
+    droid_lyrics_demo("[ar:Somebody]\n[00:01.00]one\n[00:03.50][00:10.00]two\n[00:05]three\n");
+    double nx;
+    CK("music: lyrics follow the song", droid_lyrics_line(0, &nx) == -1 && nx == 1 && droid_lyrics_line(4, &nx) == 1 && nx == 5 && droid_lyrics_line(11, &nx) == 3 && nx < 0);
+    droid_lyrics_demo("just words\nand more");
+    CK("music: lyrics without times", droid_lyrics_line(4, &nx) == -2);
+    droid_lyrics_demo(NULL);
+    CK("music: lyrics page", dt_tap(A_D_MULYRICS, 0, 0) && G.dr.mu_lyrics && (droid_back(), !G.dr.mu_lyrics) && G.view == V_NOW);
+    droid_back();
+    CK("music: back from the player", G.view == V_QUEUE);
+    ui_render(1);
     dt_tap(A_VIEW, V_EQ, 0);
     CK("equalizer, and back", G.view == V_EQ && nbacks == 1 && (droid_back(), G.view == V_QUEUE));
     ui_render(1);
@@ -1457,6 +1660,7 @@ static int droid_shots(const char *prefix)
         int view, page, over; /* over: 1 drawer, 2 shade, 3 lock, 4 recents, 5 volume, 6 keyboard, 7 power, 8 thread, 9 new, 10 number page */
         const char *name;
     } k[] = { { V_HOME, 0, 0, "home" },         { V_HOME, 0, 1, "drawer" },         { V_LIBRARY, 0, 0, "music" },
+              { V_LIBRARY, MU_SONGS, 0, "music-songs" }, { V_LIBRARY, MU_SONGS, 6, "music-search" }, { V_LIBRARY, MU_ALBUMS, 0, "music-albums" }, { V_LIBRARY, 3, 0, "music-album" }, { V_NOW, 1, 0, "music-lyrics" },
               { V_NOW, 0, 0, "player" },        { V_QUEUE, 0, 0, "queue" },         { V_PLAYLISTS, 0, 0, "playlists" },
               { V_EQ, 0, 0, "equalizer" },      { V_VIDEOS, 0, 0, "videos" },       { V_GAMES, 0, 0, "games" },
               { V_FOLDERS, 0, 0, "files" },     { V_DEVICES, 0, 0, "storage" },     { V_THEMES, 0, 0, "style" },
@@ -1470,6 +1674,9 @@ static int droid_shots(const char *prefix)
               { V_MESSAGES, 0, 6, "messages-keyboard" }, { V_MESSAGES, 0, 9, "messages-new" }, { V_LIBRARY, 0, 2, "shade" },
               { V_LIBRARY, 0, 3, "lock" },      { V_SETTINGS, 0, 4, "recent-apps" }, { V_LIBRARY, 0, 7, "power" } };
 #define SHOT(nm) do { int64_t t0_ = now_ms(); ui_render(1); t0_ = now_ms() - t0_; ui_render(1); int64_t t1_ = now_ms(); ui_render(1); t1_ = now_ms() - t1_; snprintf(p, sizeof p, "%s-android-%s.ppm", prefix, nm); rc |= gfx_save_ppm(p) < 0; printf("wrote %s (drawn in %d ms, first %d ms)\n", p, (int)t1_, (int)t0_); } while (0)
+    if (G.libn > 0)
+        fav_toggle(G.libv[0]->path, track_title(G.libv[0]), "", 0);
+    G.toast[0] = 0;
     for (size_t i = 0; i < ARRAY_LEN(k); i++) {
         if (view_hidden(k[i].view))
             continue;
@@ -1482,6 +1689,13 @@ static int droid_shots(const char *prefix)
         droid_recent(G.view);
         if (G.view == V_SETTINGS)
             G.dr.set_page = k[i].page;
+        G.dr.mu_page = G.view == V_LIBRARY && k[i].page < 3 ? k[i].page : MU_HOME;
+        const char *al = droid_music_album(0);
+        str_copy(G.dr.mu_album, sizeof G.dr.mu_album, G.view == V_LIBRARY && k[i].page == 3 && al ? al : "");
+        G.dr.mu_lyrics = G.view == V_NOW && k[i].page;
+        if (G.dr.mu_lyrics)
+            droid_lyrics_demo("[00:00]The lights go down along the shore\n[00:02]A quiet song is at the door\n[00:04]And every wave that comes to stay\n"
+                              "[00:06]Will carry one more night away\n[10:00]So hold the line and let it play\n[10:05]We have until the break of day\n[10:09]\n[10:12]The lights come up, the tide is low");
         if (G.view == V_PHONE) {
             G.dr.tab = k[i].page;
             if (k[i].page == 1)
@@ -1498,7 +1712,9 @@ static int droid_shots(const char *prefix)
                 str_copy(G.dr.thread, sizeof G.dr.thread, songs[0]);
                 str_copy(G.dr.text[FD_DRAFT], sizeof G.dr.text[0], "On my way, see you at the station in ten minutes");
                 droid_type(FD_DRAFT);
-            } else
+            } else if (G.view == V_LIBRARY)
+                droid_type(FD_SONGS);
+            else
                 G.search_focus[YT_VIDEO] = G.osk_want = 1;
             break;
         case 7: G.dialog = DLG_POWER; break;
@@ -1561,6 +1777,11 @@ static int droid_shots(const char *prefix)
     SHOT("light-music");
 #undef SHOT
     G.set.light = 0;
+    char *ff = fav_file();
+    unlink(ff);
+    free(ff);
+    fav_path[0] = 0;
+    playlists_reload();
     rc |= droid_selftest() > 0;
     G.view = V_HOME;
     G.set.layout = LAYOUT_STD;

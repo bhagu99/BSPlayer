@@ -20,8 +20,18 @@ were tried with a test server only.**
   a row within 30 seconds, the phone goes back by itself; settings, messages and music stay.
 - Calls, messages and contacts on SIM 1, Android's list taken over once. Do not rely on it
   for emergency calls.
-- Wi-Fi with the networks saved in Android. Not yet: YouTube, mobile data, Bluetooth,
+- YouTube and YouTube Music, up to 480p.
+- The loudspeaker is louder: 4 dB more than the recording, with a limiter so that nothing
+  clips, and the middle volume steps are no longer so quiet. Headphones are as before.
+- Wi-Fi with the networks saved in Android. Not yet: mobile data, Bluetooth,
   cameras, GPS, standby.
+- **New music player in the Android layout:** a first page with the newest albums and songs,
+  song list with search, albums, queue, playlists, covers in every list, lyrics (from the song
+  or from a `.lrc` file next to it, in time with the music) and a heart that fills the playlist
+  *Favourites*.
+- **All boards: a video can be turned** to either side or upside down: the round button next to
+  *Options* in the video player, *Options > Turn the picture*, or the key R. The choice is kept.
+  A turned picture is drawn by the processor, without the video layer.
 - **All boards:** the Android layout can be chosen in *Settings > Layout*.
 - **All boards:** files copied to or deleted from a drive show up by themselves, without
   "Search for new music and videos".

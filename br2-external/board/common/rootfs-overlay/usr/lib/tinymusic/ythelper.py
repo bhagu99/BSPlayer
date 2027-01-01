@@ -177,8 +177,17 @@ def fetch_thumb(vid, url):
     if not os.path.exists(path):
         try:
             req = urllib.request.Request(url, headers={'User-Agent': UA})
-            with urllib.request.urlopen(req, timeout=20) as r:
-                data = r.read(2 * 1024 * 1024)
+            for attempt in range(3):
+                try:
+                    with urllib.request.urlopen(req, timeout=20) as r:
+                        data = r.read(2 * 1024 * 1024)
+                    break
+                except urllib.error.HTTPError:
+                    raise
+                except OSError:  # a lost answer on a weak Wi-Fi: once more
+                    if attempt == 2:
+                        raise
+                    time.sleep(1 + attempt)
             tmp = path + '.tmp'
             with open(tmp, 'wb') as f:
                 f.write(data)
