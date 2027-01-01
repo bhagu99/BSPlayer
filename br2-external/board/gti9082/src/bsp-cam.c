@@ -155,7 +155,13 @@ static void cb_notify(int t, int a, int b, void *u)
 }
 static void photo(const uint8_t *p, size_t n)
 {
-    int f = open(file, 01 | 0100 | 01000, 0664), bad = f < 0;
+    /* under a name the gallery does not look at, until it is whole: also when the battery is taken out */
+    char t[320];
+    const char *e = file + strlen(file);
+    while (e > file && e[-1] != '/')
+        e--;
+    snprintf(t, sizeof t, "%.*s.photo.part", (int)(e - file), file);
+    int f = open(t, 01 | 0100 | 01000, 0664), bad = f < 0;
     for (size_t k = 0; !bad && k < n;) {
         ssize_t_ w = write(f, p + k, n - k);
         if (w <= 0)
@@ -168,9 +174,11 @@ static void photo(const uint8_t *p, size_t n)
         syscall(94, f, 0664);       /* fchmod */
         syscall(118, f);            /* fsync */
         bad |= close(f) != 0;
+        if (!bad && rename(t, file))
+            bad = 1;
+        if (bad)
+            unlink(t);
     }
-    if (bad && f >= 0)
-        unlink(file);
     say("camera: photo of %u bytes: %s", (unsigned)n, bad ? "NOT saved" : "saved");
     reply('s', bad ? -2 : 0, (int)n, 0);
 }
@@ -208,11 +216,11 @@ static void cb_data(int t, const mem_t *m, unsigned i, void *meta, void *u)
 static void cb_time(int64_t t, int k, const mem_t *m, unsigned i, void *u) { (void)t, (void)k, (void)m, (void)i, (void)u; }
 
 /* The driver waits for ever for Broadcom's service for the HDMI socket, which Android starts. It
- * runs from the first use of a camera until this program ends. */
+ * runs from the first use of a camera until this program ends, and is started again when it has died. */
 static void tvserver(void)
 {
     static int pid;
-    if (pid > 0)
+    if (pid > 0 && !syscall(114, pid, 0, 1, 0)) /* wait4, WNOHANG: 0 = it runs */
         return;
     pid = fork();
     if (pid == 0) {
@@ -222,8 +230,17 @@ static void tvserver(void)
     }
 }
 
+/* A driver that hangs cannot be helped: this program is ended after so many seconds and "start" runs it again.
+ * 0 = all is well. */
+static void hang_limit(int s)
+{
+    int32_t t[4] = { 0, 0, s, 0 };
+    syscall(104, 0, t, 0); /* setitimer: SIGALRM */
+}
+
 static void session(int which, int fl)
 {
+    hang_limit(14); /* the player gives up after 15 */
     tvserver();
     static const mod_t *M;
     const hw_module_t *m = NULL;
@@ -242,6 +259,7 @@ static void session(int which, int fl)
     if (r || !d) {
         say("camera: camera %d does not open: %d", which, r);
         reply('o', r ? r : -1, 0, 0);
+        hang_limit(0);
         return;
     }
     ops_t *o = d->o;
@@ -290,12 +308,15 @@ static void session(int which, int fl)
     o->msg_on(d, M_ERROR | M_SHUTTER | M_FOCUS | M_FRAME | M_JPEG);
     int r3 = W && H ? o->start(d) : -1;
     say("camera: %d: settings %d, window %d, preview %dx%d %d, photos %s, turned %d", which, r1, r2, W, H, r3, best, inf[1]);
+    hang_limit(0);
     reply('o', r3, W, H);
     reply('d', inf[1], inf[0] == 1, 0);
     msg_t q;
     while (!r3) {
+        hang_limit(0);
         pollfd_t p = { fd, P_IN, 0 };
         int k = poll(&p, 1, shooting ? 20 : 1000);
+        hang_limit(14); /* the driver can hang in each of these, too */
         if (shooting == 2) { /* the driver stops the preview for a photo */
             shooting = 0;
             o->start(d);
@@ -339,11 +360,13 @@ static void session(int which, int fl)
     for (int i = 0; shooting == 1 && i < 50; i++) /* the last photo is still saved */
         usleep(100000);
     shooting = 0;
+    hang_limit(14);
     o->msg_off(d, 0xFFFF);
     o->stop(d);
     o->release(d);
     if (d->h.close)
         d->h.close(d);
+    hang_limit(0);
     say("camera: off");
 }
 
@@ -363,6 +386,11 @@ int main(int c, char **v)
         int n = root_accept(l);
         if (n < 0) {
             usleep(100000);
+            continue;
+        }
+        pollfd_t w = { n, P_IN, 0 };
+        if (poll(&w, 1, 0) > 0 && w.rev & P_HUP) { /* the player has given up waiting: no camera for that one */
+            close(n);
             continue;
         }
         msg_t m = { 0 };

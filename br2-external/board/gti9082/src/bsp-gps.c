@@ -64,8 +64,64 @@ static void cb_sv(sv_t *s)
     out(b, snprintf(b, sizeof b, "sat\t%d\t%d\t%d\n", seen, used, (int)best));
 }
 static void cb_status(uint16_t *s) { say("gps: state %d", s[2]); }
-static void cb_nmea(int64_t t, const char *s, int n) { (void)t, (void)s, (void)n; }
-static void cb_cap(uint32_t c) { say("gps: can do %x", c); }
+static int nmea, above, clock_ok;
+static int64_t told_at; /* satellites that should be above, heard or not */
+static void cb_nmea(int64_t t, const char *s, int n)
+{
+    (void)t;
+    nmea++;
+    if (n > 12 && !memcmp(s + 3, "GSV,", 4)) { /* $GPGSV,messages,number,satellites,... */
+        int c = 0, i = 0;
+        for (; i < n && c < 3; i++)
+            c += s[i] == ',';
+        int v = 0;
+        for (; i < n && s[i] >= '0' && s[i] <= '9'; i++)
+            v = v * 10 + s[i] - '0';
+        if (v > above)
+            above = v;
+    }
+    if (n > 30 && !memcmp(s, "$PGLOR,1,UNC,", 13)) { /* ...,how wrong its clock can be; the largest number = it has none */
+        int i = 13;
+        while (i < n && s[i] != ',')
+            i++;
+        int ok = i + 11 < n && memcmp(s + i, ",4294967295", 11) != 0;
+        if (ok != clock_ok)
+            say("gps: the receiver %s the time", ok ? "knows" : "does not know");
+        clock_ok = ok;
+    }
+    if (ms() - told_at > 60000) {
+        told_at = ms();
+        say("gps: %d messages, %d satellites expected above, %d heard, %d positions", nmea, above, most, nfix);
+    }
+}
+/* the satellites' ways for the next days, from the player */
+typedef struct { size_t size; int (*init)(void *), (*inject)(char *, int); } xtra_t;
+static const xtra_t *xtra;
+static char aid[300000];
+static int aidn;
+static volatile int want_time, want_aid; /* asked for in the driver's own thread: given from main() */
+static void cb_want(void) { want_aid = 1; }
+static void cb_time(void) { want_time = 1; }
+static void cb_cap(uint32_t c) /* also when its service has started again and knows nothing */
+{
+    say("gps: can do %x", c);
+    want_time = want_aid = 1;
+}
+static void give(const gps_t *g)
+{
+    if (want_time) {
+        int32_t t[2] = { 0, 0 }, b[2] = { 0, 0 };
+        want_time = 0;
+        syscall(263, 7, b); /* the time since the start, sleep included, as Android counts it */
+        syscall(263, 0, t);
+        if (t[0] > 1700000000)
+            say("gps: time given: %d", g->time(t[0] * 1000LL + t[1] / 1000000, b[0] * 1000LL + b[1] / 1000000, 1000));
+    }
+    if (want_aid && aidn) {
+        want_aid = 0;
+        say("gps: satellite data, %d bytes: %d", aidn, xtra ? xtra->inject(aid, aidn) : -99);
+    }
+}
 static void nop(void) {}
 static unsigned long cb_thread(const char *name, void (*f)(void *), void *arg)
 {
@@ -94,6 +150,11 @@ int main(int c, char **v)
         int n = root_accept(l);
         if (n < 0)
             continue;
+        pollfd_t w = { n, P_IN, 0 };
+        if (poll(&w, 1, 0) > 0 && w.rev & P_HUP) { /* gone while it waited here: the receiver stays off */
+            close(n);
+            continue;
+        }
         if (!g) { /* loaded when it is wanted for the first time */
             static const unsigned gr[] = { 1000, 1001, 1021, 3003 };
             const hw_module_t *m = NULL;
@@ -104,25 +165,67 @@ int main(int c, char **v)
                 r = m->methods->open(m, "gps", (void **)&d);
             if (!r && d)
                 g = d->get(d);
-            static struct { size_t size; void *f[9]; } cb = { sizeof cb, { cb_loc, cb_status, cb_sv, cb_nmea, cb_cap, nop, nop, cb_thread, nop } };
+            static struct { size_t size; void *f[9]; } cb = { sizeof cb, { cb_loc, cb_status, cb_sv, cb_nmea, cb_cap, nop, nop, cb_thread, cb_time } };
             if (!g || g->size < sizeof *g || (r = g->init(&cb))) {
                 say("gps: the driver does not start: %d, size %d", r, g ? (int)g->size : 0);
                 close(n);
                 return 1;
             }
+            static struct { void *f[2]; } xc = { { cb_want, cb_thread } };
+            xtra = g->ext("gps-xtra");
+            if (xtra && (r = xtra->init(&xc))) {
+                say("gps: takes no satellite data: %d", r);
+                xtra = NULL;
+            }
         }
         LOCK(lk);
         fd = n;
         UNLOCK(lk);
-        nfix = most = 0;
-        int32_t t[2] = { 0, 0 };
-        syscall(263, 0, t); /* the clock helps with finding satellites */
-        if (t[0] > 1700000000)
-            g->time(t[0] * 1000LL + t[1] / 1000000, ms(), 2000);
+        nfix = most = nmea = above = 0;
+        told_at = ms();
         int r1 = g->mode(0, 0, 1000, 0, 0), r2 = g->start();
         say("gps: on %d %d", r1, r2);
-        char x[64];
-        while (recv(n, x, sizeof x, 0) > 0) {
+        char x[32];
+        int k = 0; /* "lto SIZE" and so many bytes */
+        /* Without the time the satellites' data is worth nothing. What is given before the driver has reached its
+         * service gets lost, so it is given after the start, and once more a little later. */
+        int64_t again = ms() + 300, started = ms();
+        for (;;) {
+            if (again && ms() >= again) {
+                want_time = want_aid = 1;
+                again = ms() - started < 2000 ? started + 3000 : 0;
+            }
+            give(g);
+            pollfd_t q = { n, P_IN, 0 };
+            int got = poll(&q, 1, 300);
+            if (!got || (got < 0 && errno == 4))
+                continue;
+            if (got < 0 || recv(n, x + k, 1, 0) != 1)
+                break;
+            if (x[k] != '\n') {
+                k = k < (int)sizeof x - 2 ? k + 1 : 0;
+                continue;
+            }
+            x[k] = 0;
+            k = 0;
+            int size = 0, at = 0;
+            aidn = 0;
+            if (memcmp(x, "lto\t", 4))
+                continue;
+            for (char *q = x + 4; *q >= '0' && *q <= '9' && size < (int)sizeof aid; q++)
+                size = size * 10 + *q - '0';
+            if (size < 1 || size > (int)sizeof aid)
+                break;
+            while (at < size) {
+                int r = (int)recv(n, aid + at, (size_t)(size - at), 0);
+                if (r <= 0)
+                    break;
+                at += r;
+            }
+            if (at < size)
+                break;
+            aidn = size;
+            want_aid = !again; /* else soon, after the time */
         }
         g->stop();
         say("gps: off after %d positions", nfix);

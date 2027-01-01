@@ -31,6 +31,9 @@ static char asked_addr[18]; /* the user asked for this connection: say so when i
 static char inbuf[8192];
 static size_t inlen;
 static int64_t retry_at, visible_until, prompt_until, now_at;
+static int64_t there_at;    /* since when the phone service is there */
+static int was_live;        /* a call was on that is more than ringing */
+static int64_t other_until; /* the call in front was hung up for the other one, which is taken when it is gone */
 static int now_state = -1;
 static double now_pos;
 static char now_text[800], phone_line[160], calls_line[1000];
@@ -69,8 +72,16 @@ static const char *label(const bt_dev_t *d)
     return d->name[0] ? d->name : d->addr;
 }
 
+/* the headset is gone: the call goes on at the phone */
+static void call_back_here(void)
+{
+    if (PHN.route == PH_BLUETOOTH)
+        phone_route(PHN.headset ? PH_HEADSET : PH_EARPIECE);
+}
+
 static void lost(void)
 {
+    call_back_here();
     if (fd >= 0)
         close(fd);
     fd = -1;
@@ -160,11 +171,50 @@ static void got_dev(char **f)
                 msg("Could not connect to %s", label(d));
         }
     }
+    if (d->connected && !strcasecmp(want_addr, d->addr)) /* it is already: not again after the user has ended it */
+        want_addr[0] = 0;
     if (d->paired && !d->connected && !d->busy && !strcasecmp(want_addr, d->addr)) {
         want_addr[0] = 0;
         cmd("connect\t%s\n", d->addr);
     }
     events |= BTEV_DEVICES;
+}
+
+static void redial(void)
+{
+    for (int i = 0; i < phone_log_count() && !PHN.ncalls; i++)
+        if (phone_log(i)->kind == LOG_OUT) {
+            phone_dial(phone_log(i)->num);
+            break;
+        }
+}
+
+static void hangup_all(int state)
+{
+    for (int i = 0; i < PHN.ncalls; i++)
+        if (PHN.call[i].state == state)
+            phone_hangup_call(&PHN.call[i]);
+}
+
+/* "end this call and take the other one": the second half, when the first is done */
+static void take_other(void)
+{
+    if (!other_until)
+        return;
+    for (int i = 0; i < PHN.ncalls; i++)
+        if (PHN.call[i].state < PH_INCOMING && PHN.call[i].state != PH_HOLDING) {
+            if (now_ms() > other_until)
+                other_until = 0;
+            return;
+        }
+    int late = now_ms() > other_until;
+    other_until = 0;
+    if (late)
+        return;
+    if (phone_ringing())
+        phone_answer();
+    else if (PHN.ncalls)
+        phone_hold(); /* no longer on hold */
 }
 
 static void got_hf(const char *w, const char *t)
@@ -183,19 +233,27 @@ static void got_hf(const char *w, const char *t)
         } else if (PHN.ncalls)
             phone_hangup();
     } else if (!strcmp(w, "dial")) {
-        if (t[0] && !PHN.ncalls)
-            phone_dial(t);
+        char num[64];
+        str_copy(num, sizeof num, t);
+        num[strcspn(num, ";")] = 0; /* ends the command of the headset, no part of the number */
+        if (num[0] == '>') /* a place in the phone's memory: the last number, as Android does it */
+            redial();
+        else if (num[0] && !PHN.ncalls)
+            phone_dial(num);
     } else if (!strcmp(w, "redial")) {
-        for (int i = 0; i < phone_log_count() && !PHN.ncalls; i++)
-            if (phone_log(i)->kind == LOG_OUT) {
-                phone_dial(phone_log(i)->num);
-                break;
-            }
+        redial();
     } else if (!strcmp(w, "chld")) {
         int k = atoi(t);
-        if (k == 0 || k == 1)
-            phone_hangup();
-        else if (k == 2 && ring)
+        if (k == 0) { /* refuse the one that waits, or else end what is on hold */
+            if (ring)
+                phone_hangup();
+            else
+                hangup_all(PH_HOLDING);
+        } else if (k == 1) { /* end this one, take the other one */
+            other_until = now_ms() + 10000;
+            hangup_all(PH_ACTIVE), hangup_all(PH_DIALING), hangup_all(PH_ALERTING);
+            take_other();
+        } else if (k == 2 && ring)
             phone_answer();
         else if (k == 2)
             phone_hold();
@@ -203,20 +261,23 @@ static void got_hf(const char *w, const char *t)
             phone_merge();
     } else if (!strcmp(w, "dtmf") && t[0])
         phone_dtmf(t[0]);
-    else if (!strcmp(w, "volume"))
-        phone_call_volume(CLAMP((atoi(t) + 2) / 3, 0, 5)); /* 0..15 */
+    /* "volume" is the headset's own loudness, which it has set already: the phone's stays as it is */
 }
 
 static void got_key(const char *k)
 {
-    int plays = now_state == 1;
-    BT.key = !strcmp(k, "next") ? KEY_NEXTSONG : !strcmp(k, "prev") ? KEY_PREVIOUSSONG : 0;
+    int plays = now_state == 1, n = BT.nkeys;
+    int key = !strcmp(k, "next") ? KEY_NEXTSONG : !strcmp(k, "prev") ? KEY_PREVIOUSSONG : 0;
     /* headphones taken off say pause, whether something plays or not */
     if (!strcmp(k, "play") && !plays)
-        BT.key = KEY_PLAYPAUSE, now_state = 1;
+        key = KEY_PLAYPAUSE, now_state = 1;
     else if ((!strcmp(k, "pause") || !strcmp(k, "stop")) && plays)
-        BT.key = KEY_PLAYPAUSE, now_state = 2;
-    if (BT.key)
+        key = KEY_PLAYPAUSE, now_state = 2;
+    if (key == KEY_PLAYPAUSE && n && BT.keys[n - 1] == key) /* play and pause at once: nothing */
+        BT.nkeys--;
+    else if (key && n < (int)ARRAY_LEN(BT.keys))
+        BT.keys[BT.nkeys++] = key;
+    if (BT.nkeys)
         events |= BTEV_KEY;
 }
 
@@ -243,6 +304,7 @@ static void line(char *l)
         }
         if (!on) {
             prompt_clear();
+            call_back_here();
             BT.headset = BT.call_sound = 0;
             for (int i = 0; i < BT.ndev; i++)
                 BT.dev[i].connected = BT.dev[i].busy = 0;
@@ -277,8 +339,8 @@ static void line(char *l)
         BT.call_sound = atoi(f[1]) != 0;
         if (BT.call_sound && PHN.ncalls)
             phone_route(PH_BLUETOOTH);
-        else if (!BT.call_sound && PHN.route == PH_BLUETOOTH)
-            phone_route(PHN.headset ? PH_HEADSET : PH_EARPIECE);
+        else if (!BT.call_sound)
+            call_back_here();
         events |= BTEV_DEVICES;
     } else if (!strcmp(f[0], "note") && f[1][0])
         msg("%s", f[1]);
@@ -362,7 +424,7 @@ void bt_prompt_answer(int accept)
         return;
     /* hiding a code that is being typed on the other side leaves it valid */
     if (BT.prompt.kind != BT_PROMPT_SHOW || !accept)
-        cmd("answer\t%d\n", accept != 0);
+        cmd("answer\t%d\t%s\n", accept != 0, BT.prompt.addr);
     prompt_clear();
 }
 
@@ -476,6 +538,8 @@ void bt_now(const bt_now_t *n)
 void bt_call_state(int batt)
 {
     char b[1000], net[48], num[64] = "";
+    take_other();
+    there_at = !PHN.there ? 0 : there_at ? there_at : now_ms();
     if (fd < 0 || !BT.powered)
         return;
     const ph_sim_t *s = &PHN.sim[PHN.use & 1];
@@ -500,13 +564,21 @@ void bt_call_state(int batt)
             clean(num, sizeof num, c->num);
         }
     }
+    /* The first call ended and the one that waited is answered: the headset has kept the sound and says
+     * nothing new, but the phone service starts every call at the phone itself */
+    int live = act || held || setup == PH_DIALING || setup == PH_ALERTING;
+    if (live && !was_live && BT.call_sound)
+        phone_route(PH_BLUETOOTH);
+    was_live = live;
     z = (size_t)snprintf(b, sizeof b, "calls\t%d\t%d\t%d\t%d\t%s\n", n, act, held, setup, num);
     for (int i = 0; i < n && z < sizeof b - 100; i++) {
         char k[64];
         clean(k, sizeof k, PHN.call[i].num);
         z += (size_t)snprintf(b + z, sizeof b - z, "call\t%d\t%d\t%d\t%s\n", i + 1, PHN.call[i].incoming, PHN.call[i].state, k);
     }
-    if (!calls_line[0] && !n) /* nothing to tell at the start */
+    /* A new connection: the service may still have a call from before the player was started again. That
+     * there is none is said only when the phone service has had the time to tell of one. */
+    if (!calls_line[0] && !n && (!there_at || now_ms() - there_at < 3000))
         return;
     if (strcmp(b, calls_line)) {
         str_copy(calls_line, sizeof calls_line, b);
@@ -516,6 +588,8 @@ void bt_call_state(int batt)
 
 void bt_call_sound(int on)
 {
+    if (on && BT.call_sound) /* the headset has it still and says nothing new */
+        phone_route(PH_BLUETOOTH);
     cmd("sco\t%d\n", on != 0);
 }
 #endif

@@ -10,6 +10,8 @@ static void mouse_down(void);
 static void mouse_up(void);
 static void pointer_moved(int touch);
 static void phone_screen(int on);
+static int phone_input(const in_event_t *e);
+static int phone_keys_tick(int timeout);
 
 static void droid_anim_set(int kind)
 {
@@ -29,6 +31,10 @@ static void droid_unfocus(void)
 static void droid_type(int f)
 {
     G.dr.field = f;
+    if (f == FD_MAP && G.view == V_MAP && G.dr.map_sheet != MS_FOUND) {
+        G.dr.map_sheet = MS_FOUND;
+        *droid_scroll() = 0;
+    }
     G.osk_want = 1;
     G.osk_page = 0;
     G.osk_shift = (f == FD_DRAFT && !G.dr.text[f][0]) || f == FD_NAME;
@@ -98,6 +104,7 @@ static void droid_show(int v, int anim)
 }
 
 static void droid_push(int v);
+#include "droid_map_logic.h"
 #include "droid_apps_logic.h"
 
 /* from the launcher, the shade or a notification: the app from its first page */
@@ -210,6 +217,8 @@ static void droid_back(void)
         else
             d->mu_page = MU_HOME;
         droid_anim_set(DA_CLOSE);
+    } else if (G.view == V_MAP && map_back()) {
+        droid_anim_set(DA_NONE);
     } else if (G.view == V_PHOTOS && d->ph_path[0]) {
         photo_close();
         droid_anim_set(DA_CLOSE);
@@ -660,7 +669,7 @@ static void droid_action(hit_t h)
         droid_anim_set(DA_OPEN);
         return;
     case A_D_PHOTOV: photo_tap(G.mouse_x, G.mouse_y); return;
-    case A_D_PHBTN: open_dialog(DLG_PHOTO_DELETE, NULL); return;
+    case A_D_PHBTN: open_dialog(DLG_PHOTO_DELETE, d->ph_path); return;
     case A_D_MAP:
         if (second_tap(G.mouse_x, G.mouse_y)) {
             surface_t *s = gfx_surface();
@@ -669,6 +678,8 @@ static void droid_action(hit_t h)
         }
         return;
     case A_D_MAPBTN: map_button(a); return;
+    case A_D_MAPROW: map_row(a); return;
+    case A_D_MAPGO: map_go(a); return;
     case A_D_CALLBTN:
         switch (a) {
         case 0:
@@ -719,6 +730,14 @@ static void droid_action(hit_t h)
     }
 }
 
+/* does a finger that stays down mean something there? Elsewhere it stays a tap, however long it takes */
+static int droid_holds(const hit_t *h)
+{
+    int v = G.view;
+    return h->action == A_D_KEY || h->action == A_D_MAP || (h->action == A_D_THREAD && v == V_MESSAGES) ||
+           (h->action == A_D_ROW && (v == V_QUEUE || v == V_PLAYLISTS || v == V_LIBRARY || v == V_FOLDERS || v == V_YTMUSIC || v == V_YOUTUBE));
+}
+
 /* a finger that stays down */
 static void droid_hold(void)
 {
@@ -739,6 +758,10 @@ static void droid_hold(void)
         const ph_thread_t *t = phone_threads(&n);
         const ph_msg_t *m = phone_msgs(&n);
         open_dialog(DLG_THREAD_DELETE, m[t[i].last].num);
+        return;
+    }
+    if (h.action == A_D_MAP) {
+        map_hold(G.mouse_x, G.mouse_y);
         return;
     }
     if (h.action != A_D_ROW)
@@ -1057,7 +1080,7 @@ static int droid_tick(int timeout)
 {
     droid_t *d = &G.dr;
     int64_t now = now_ms();
-    if (d->down && d->mode == DM_PRESS && d->pressed) {
+    if (d->down && d->mode == DM_PRESS && d->pressed && droid_holds(&d->press)) {
         int64_t left = d->t0 + 480 - now;
         if (left <= 0)
             droid_hold();
@@ -1169,6 +1192,10 @@ static void droid_enter(void)
             droid_pick(-1);
         break;
     }
+    case FD_MAP:
+        map_search_now();
+        droid_unfocus();
+        break;
     default: droid_unfocus();
     }
 }
@@ -1433,8 +1460,9 @@ static void droid_battery_low(void)
         told = at;
     }
     empty = b <= 1 ? empty + 1 : 0;
-    if (empty == 12 && !phone_front()) {
+    if (empty >= 12 && !phone_front() && !powering) { /* after a call, when it fell into one */
         LOG("main: battery empty, switching off");
+        standby_wake(); /* not asleep in the middle of it */
         power_action(0);
     }
 }
@@ -1463,6 +1491,7 @@ static int droid_periodic(int timeout)
         if (droid_on())
             G.dirty |= DIRTY_FULL;
     }
+    timeout = storage_tick(timeout);
     if (!G.phone)
         return droid_tick(timeout);
     timeout = apps_tick(timeout);
@@ -1478,8 +1507,11 @@ static int droid_periodic(int timeout)
         droid_prox_read();
         timeout = MIN(timeout, 250);
     }
+    if (map_guiding() && app_seen(V_MAP) && GPS.at && now - GPS.at < 600000) /* guidance is looked at without touching */
+        G.dr.idle = now;
     if (G.set.screen_off && !PH.dark && !c && !G.vp.active && !G.game_full && !G.dc_full && !G.dr.down) {
-        int64_t left = G.dr.idle + (int64_t)G.set.screen_off * 1000 - now;
+        int secs = app_seen(V_MAP) ? MAX(G.set.screen_off, 300) : G.set.screen_off; /* the receiver needs its time */
+        int64_t left = G.dr.idle + (int64_t)secs * 1000 - now;
         if (left <= 0)
             droid_screen_off();
         else
@@ -1490,7 +1522,7 @@ static int droid_periodic(int timeout)
     int keys = !PH.dark && !((G.vp.active && now >= G.vp.controls_until) || G.game_full || G.dc_full);
     if (keys != lit)
         gfx_keylight(lit = keys);
-    if (!PH.dark || DP.near_ || c)
+    if (!PH.dark || DP.near_ || c || powering)
         standby_tick(0, 1);
     else {
         int busy = G.as.state == AS_PLAYING || G.as.state == AS_LOADING || G.sysup_state == SU_RUNNING || CAM.shooting || lib_busy();
@@ -1533,7 +1565,7 @@ static int droid_confirm(int d)
         G.dr.sheet = 0;
         return 1;
     }
-    case DLG_PHOTO_DELETE: photo_delete(); return 1;
+    case DLG_PHOTO_DELETE: photo_delete(G.dialog_arg); return 1;
     case DLG_PIN:
         if (strlen(G.dr.text[FD_PIN]) < 4) {
             G.dialog = d;
@@ -1603,7 +1635,7 @@ static int droid_selftest(void)
     CK("app opens", dt_tap(A_D_APP, V_SETTINGS, 0) && G.view == V_SETTINGS && !G.dr.drawer);
     dt_swipe(w / 2, h * 3 / 4, w / 2, h / 3, 150);
     CK("page scrolls", *droid_scroll() > 0 && G.view == V_SETTINGS);
-    dt_tap(A_D_SETPAGE, SP_SYSTEM, 0);
+    CK("a finger that stays long is still a tap", dt_tap(A_D_SETPAGE, SP_SYSTEM, 1) && G.dr.set_page == SP_SYSTEM);
     CK("settings page", G.dr.set_page == SP_SYSTEM);
     int st = G.set.stats;
     dt_tap(A_D_SETROW, SET_STATS, 0);
@@ -1763,6 +1795,17 @@ static int droid_selftest(void)
             G.dr.ph_bars = 1;
             ui_render(1);
             str_copy(del, sizeof del, G.dr.ph_path);
+            dt_tap(A_D_PHBTN, 0, 0);
+            photo_open(2); /* as when the list has changed meanwhile */
+            CK("another photo is not deleted", G.dialog == DLG_PHOTO_DELETE && dt_tap(A_DLG_YES, 0, 0) && access(G.dr.ph_path, F_OK) == 0 && access(del, F_OK) == 0 &&
+                                                   photos_list(&pv) == pn);
+            dt_tap(A_D_PHBTN, 0, 0);
+            str_copy(G.dr.ph_path, sizeof G.dr.ph_path, "/gone.jpg");
+            photo_find();
+            CK("the question goes with its photo", !G.dialog && G.dr.ph_path[0] && strcmp(G.dr.ph_path, "/gone.jpg"));
+            photo_open(1);
+            G.dr.ph_bars = 1;
+            ui_render(1);
             CK("a photo is deleted", dt_tap(A_D_PHBTN, 0, 0) && G.dialog == DLG_PHOTO_DELETE && dt_tap(A_DLG_YES, 0, 0) && access(del, F_OK) < 0 &&
                                      photos_list(&pv) == pn - 1 && G.dr.ph_path[0] && strcmp(del, G.dr.ph_path));
             droid_back();
@@ -1775,16 +1818,97 @@ static int droid_selftest(void)
         dt_swipe(w / 2, h / 3, w / 2 - 100, h / 3, 100);
         CK("the map moves", MAP.lon > lo && G.view == V_MAP);
         CK("the map's buttons", dt_tap(A_D_MAPBTN, 1, 0) && MAP.z == 11 && dt_tap(A_D_MAPBTN, 2, 0) && MAP.z == 10);
+        gps_t gk = GPS;
+        apps_tick(1000);
+        GPS.on = 1;
+        G.view = V_HOME;
+        apps_tick(1000);
+        int stays = GPS.on;
+        PH.dark = 1;
+        apps_tick(1000);
+        PH.dark = 0;
+        CK("the receiver stays on for a moment, but not in the dark", stays && !GPS.on);
+        GPS = gk;
+        G.view = V_MAP;
+        RT.offline = 1;
+        GPS = (gps_t){ .have = 0 };
+        CK("the map's search", dt_tap(A_D_FIELD, FD_MAP, 0) && G.dr.map_sheet == MS_FOUND && osk_visible() && dt_tap(A_OSK, 1 * 32 + 0, 0) && G.dr.text[FD_MAP][0]);
+        G.dr.field = FD_MAP;
+        droid_enter();
+        CK("is sent with Enter", RT.searching && !osk_visible() && G.dr.map_sheet == MS_FOUND);
+        route_demo();
+        ui_render(1);
+        CK("a place is chosen", dt_tap(A_D_MAPROW, 1, 0) && G.dr.map_sheet == MS_PLACE && fabs(MAP.lat - 20.0071) < 1e-6);
+        CK("no way without a position", dt_tap(A_D_MAPGO, MG_WAY, 0) && G.dr.map_sheet == MS_PLACE);
+        CK("but from another place", dt_tap(A_D_MAPGO, MG_FROM, 0) && G.dr.map_from_set && G.dr.map_sheet == MS_NONE);
+        G.mouse_x = w / 2, G.mouse_y = h / 2;
+        G.dr.press = (hit_t){ .action = A_D_MAP };
+        droid_hold();
+        ui_render(1);
+        CK("a finger that rests chooses a place", G.dr.map_sheet == MS_PLACE && fabs(G.dr.map_to.lat - MAP.lat) < 1e-6 && fabs(G.dr.map_to.lon - MAP.lon) < 1e-6);
+        CK("the way is asked for", dt_tap(A_D_MAPGO, MG_WAY, 0) && G.dr.map_sheet == MS_ROUTE && RT.routing);
+        route_demo();
+        map_fit_way();
+        ui_render(1);
+        {
+            double fx, fy;
+            int in = 1;
+            map_xy(20.00055, 77.99887, ui_map_square(), &fx, &fy);
+            in &= fabs(fx) < w / 2 && fabs(fy) < h / 2;
+            map_xy(20.01664, 78.00986, ui_map_square(), &fx, &fy);
+            in &= fabs(fx) < w / 2 && fabs(fy) < h / 2;
+            CK("all of it is on the screen", in);
+        }
+        CK("its steps, and back", dt_tap(A_D_MAPGO, MG_STEPS, 0) && G.dr.map_sheet == MS_STEPS && (droid_back(), G.dr.map_sheet == MS_ROUTE && RT.n > 1));
+        ui_render(1);
+        CK("no guidance without a position", dt_tap(A_D_MAPGO, MG_GO, 0) && !RT.go);
+        GPS = (gps_t){ .have = 1, .lat = 20.00116, .lon = 78.000, .alt = -1, .acc = 8, .speed = 9, .bearing = 90, .at = now_ms() };
+        G.dr.map_from_set = 0;
+        CK("guidance", dt_tap(A_D_MAPGO, MG_GO, 0) && map_guiding() && G.dr.map_follow && RT.next == 1);
+        GPS.lon = 78.0041;
+        map_guide();
+        CK("the next turn is announced", map_buzzed == 1 && G.view == V_MAP);
+        GPS.lat = 20.02;
+        for (int i = 0; i < 4; i++)
+            map_guide();
+        CK("another road: a new way", RT.lost == 4 && !RT.routing);
+        G.dr.map_asked = now_ms() - 20000;
+        map_guide();
+        CK("after 15 seconds", RT.routing);
+        ui_render(1);
+        CK("the end of it", dt_tap(A_D_MAPGO, MG_END, 0) && !RT.go && !RT.n && G.dr.map_sheet == MS_NONE);
+        GPS = (gps_t){ .have = 0 };
         cam_demo(1);
         droid_launch(V_CAMERA);
         ui_render(1);
         CAM.flash = 0;
         CK("the camera's buttons", dt_tap(A_D_CAM, 2, 0) && CAM.flash == 1 && dt_tap(A_D_CAM, 3, 0) && G.dr.cam_timer == 1 && dt_tap(A_D_CAM, 0, 0) && G.dr.cam_at);
         CK("a second tap stops its clock", dt_tap(A_D_CAM, 0, 0) && !G.dr.cam_at);
+        CAM.state = CAM_STARTING;
+        CK("no other camera while one starts", dt_tap(A_D_CAM, 1, 0) && CAM.state == CAM_STARTING && !CAM.front);
+        CAM.state = CAM_ON;
+        in_event_t vk = { .type = IE_KEY, .code = KEY_VOLUMEUP, .value = 1 };
+        phone_input(&vk);
+        PH.vol_at = PH.vol ? 1 : 0; /* as if it were held for long */
+        phone_keys_tick(5000);
+        CK("the volume key held is one photo", G.dr.cam_at && !PH.vol);
+        vk.value = 0;
+        phone_input(&vk);
+        CK("and its end is none", G.dr.cam_at);
         CAM.flash = G.dr.cam_timer = 0;
+        G.dr.cam_at = 0;
         cam_demo(0);
         cam_close();
         droid_home();
+        int vw = G.set.volume;
+        vk.value = 1;
+        phone_input(&vk);
+        int held = PH.vol;
+        phone_screen(0);
+        CK("a volume key held ends with the screen", held && !PH.vol);
+        phone_screen(1);
+        set_volume(vw);
+        G.dr.vol_until = 0;
         PHN.ncalls = 1;
         PHN.call[0] = (ph_call_t){ 0, 1, PH_INCOMING, 1, "5551234", 0 };
         int was = G.as.state == AS_PLAYING;
@@ -1906,6 +2030,11 @@ static int droid_shots(const char *prefix)
             str_copy(G.dr.sheet_num, sizeof G.dr.sheet_num, songs[0]);
             break;
         }
+        if (k[i].view == V_DEVICES) {
+            storage_count();
+            for (int w_ = 0; w_ < 200 && storage_busy(); w_++)
+                usleep(10000);
+        }
         SHOT(k[i].name);
         G.dialog = DLG_NONE;
     }
@@ -1962,6 +2091,35 @@ static int droid_shots(const char *prefix)
         GPS = (gps_t){ .seen = 5, .best = 31 };
         G.dr.map_follow = 0;
         SHOT("map-looking");
+        RT.offline = 1;
+        GPS = (gps_t){ .have = 1, .lat = 20.00055, .lon = 77.99887, .alt = -1, .acc = 8, .at = now_ms() };
+        route_demo();
+        str_copy(G.dr.text[FD_MAP], sizeof G.dr.text[0], "gateway");
+        str_copy(G.dr.map_words, sizeof G.dr.map_words, "gateway");
+        G.dr.map_sheet = MS_FOUND;
+        SHOT("map-search");
+        G.dr.map_to = RT.found[1];
+        G.dr.map_sheet = MS_PLACE;
+        MAP.lat = 20.003, MAP.lon = 78.006;
+        SHOT("map-place");
+        G.dr.map_sheet = MS_ROUTE;
+        map_fit_way();
+        SHOT("map-route");
+        G.dr.map_sheet = MS_STEPS;
+        SHOT("map-steps");
+        G.dr.map_sheet = MS_NONE;
+        GPS = (gps_t){ .have = 1, .lat = 20.00117, .lon = 78.0021, .alt = -1, .acc = 8, .speed = 9, .bearing = 90, .at = now_ms() };
+        RT.go = 1;
+        route_follow(GPS.lat, GPS.lon, GPS.acc);
+        MAP.lat = GPS.lat, MAP.lon = GPS.lon;
+        MAP.z = 16, MAP.k = 1;
+        G.dr.map_follow = 1;
+        SHOT("map-guide");
+        RT.arrived = 1;
+        SHOT("map-there");
+        route_clear();
+        G.dr.map_follow = 0;
+        G.dr.text[FD_MAP][0] = 0;
         G.view = V_HOME;
         PHN.ncalls = 1;
         PHN.call[0] = (ph_call_t){ 0, 1, PH_INCOMING, 1, "9876500001", 0 };

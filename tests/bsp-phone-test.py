@@ -33,6 +33,7 @@ class Modem:
     def __init__(s, name, card):
         s.card, s.calls, s.got, s.c, s.buf = card, [], [], None, b""
         s.fail, s.reg, s.up, s.datasim, s.radio, s.later = {}, "1", 0, None, 1, []
+        s.start, s.imsi, s.hold = 10, "404550123456789", None
         s.l = socket.socket(socket.AF_UNIX)
         s.l.bind(f"{D}/{name}")
         s.l.listen(1)
@@ -77,7 +78,7 @@ class Modem:
         elif req == 22:
             return i(3) + ps("BSNL Mobile" if s.card else "") + ps("BSNL") + ps("40455")
         elif req == 11:
-            return ps("404550123456789")
+            return ps(s.imsi)
         elif req == 21:
             return i(4) + ps(s.reg if s.datasim == b"BRCM\x000" else "0") + ps("00A1") + ps("0000BEEF") + ps("3")
         elif req == 27:
@@ -104,7 +105,7 @@ class Modem:
     def read(s):
         if s.c is None:
             s.c = s.l.accept()[0]
-            s.news(1000, struct.pack("<i", 10))
+            s.news(1000, struct.pack("<i", s.start))
             return
         s.buf += s.c.recv(65536)
         while len(s.buf) >= 4:
@@ -115,7 +116,11 @@ class Modem:
             req, ser = struct.unpack_from("<2i", b)
             s.got.append((req, b[8:]))
             e = s.fail.pop(req, 0) or (9 if req == 27 and s.datasim != b"BRCM\x000" else 0)
-            s.send(struct.pack("<3i", 0, ser, e) + (b"" if e else s.reply(req, b[8:])))
+            r = struct.pack("<3i", 0, ser, e) + (b"" if e else s.reply(req, b[8:]))
+            if req == 27 and s.hold is not None: # the network takes its time
+                s.hold.append(r)
+                continue
+            s.send(r)
             while s.later:
                 s.news(*s.later.pop())
 
@@ -132,7 +137,15 @@ HEAD = "Iface\tDestination\tGateway\n"
 open(f"{D}/route", "w").write(HEAD + "wlan0\t00000000\t0101A8C0\n")
 open(f"{D}/mobile", "w").write(f'#!/bin/sh\necho "$@" >> {D}/mobile.log\n')
 os.chmod(f"{D}/mobile", 0o755)
-args = [sys.argv[1], "--apns", f"{D}/apns", "--route", f"{D}/route", "--root", "", "--mobile", f"{D}/mobile", "--dir", D, "--sock", f"{D}/s", "--spool", f"{D}/spool", "--ctl", f"{D}/none"]
+os.makedirs(f"{D}/net/wlan0")
+
+
+def wlan(state):
+    open(f"{D}/net/wlan0/operstate", "w").write(state + "\n")
+
+
+wlan("up")
+args = [sys.argv[1], "--net", f"{D}/net", "--settings", f"{D}/settings", "--apns", f"{D}/apns", "--route", f"{D}/route", "--root", "", "--mobile", f"{D}/mobile", "--dir", D, "--sock", f"{D}/s", "--spool", f"{D}/spool", "--ctl", f"{D}/none"]
 err = open(f"{D}/err", "w")
 p = subprocess.Popen(args, stderr=err)
 cl, lines, cbuf = None, [], b""
@@ -273,8 +286,8 @@ turn(1.2)
 check("no data unless switched on", not asked(27) and not asked(11))
 cmd("data", 1, 0, 0)
 check("not while Wi-Fi is there", want("data\t0\t1\t3G\t\tWi-Fi is used", 9) is not None and not asked(27), lines)
-open(f"{D}/route", "w").write(HEAD)
-check("connected", want("data\t0\t3\t3G\tinternet.good", 50) is not None, lines)
+wlan("dormant")  # out of reach: its address and its way stay
+check("connected when Wi-Fi is out of reach", want("data\t0\t3\t3G\tinternet.good", 50) is not None, lines)
 check("the list's access points, one after the other", [gs(a, gs(a, gs(a, 4)[1])[1])[0] for a in asked(27)] == ["internet.old", "internet.good"])
 check("the radio off, the card for data, the radio on", [(r, a[4:8] if r == 23 else a[4:10]) for r, a in m0.got if r in (23, 59)][-3:] == [(23, b"\0" * 4), (59, b"BRCM\x000"), (23, b"\1\0\0\0")], [x for x in m0.got if x[0] in (23, 59)])
 check("user name, password and kind", m0.asked_data[2:] == ["internet.good", "u1", "p1", "1", "IP"], m0.asked_data)
@@ -289,7 +302,7 @@ check("off when roaming", want("data\t0\t1\t3G\tinternet.good\tOff abroad", 4) i
 cmd("data", 1, 1, 0)
 check("roaming allowed", want("data\t0\t3", 5) is not None, lines)
 m0.reg = "1"
-open(f"{D}/route", "w").write(HEAD + "wlan0\t00000000\t0101A8C0\n")
+wlan("up")
 check("off a little after Wi-Fi comes", want("data\t0\t1\t3G\tinternet.good\tWi-Fi is used", 10) is not None, lines)
 open(f"{D}/route", "w").write(HEAD)
 cmd("apn", "typed.in", "", "")
@@ -299,6 +312,27 @@ check("switched off", want("data\t0\t0", 3) is not None, lines)
 n = len(asked(27))
 turn(1.5)
 check("stays off", len(asked(27)) == n)
+
+# answers that come when nobody waits for them any more
+m0.hold, n, k = [], len(asked(41)), len(mob())
+cmd("apn", "internet.good", "u1", "p1")
+cmd("data", 1, 1, 0)
+check("connecting", want("data\t0\t2", 5) is not None, lines)
+cmd("data", 0, 1, 0)
+check("switched off while connecting", want("data\t0\t0", 3) is not None and len(m0.hold) == 1, lines)
+m0.send(m0.hold.pop())
+turn(0.3)
+check("the late connection is closed", len(asked(41)) == n + 1 and gs(asked(41)[-1], 4)[0] == "1" and len(mob()) == k, asked(41)[n:])
+cmd("data", 1, 1, 0)
+want("data\t0\t2", 5)
+cmd("apn", "typed.in", "", "")
+check("another access point while connecting", want("data\t0\t2\t3G\ttyped.in", 5) is not None and len(m0.hold) == 2, lines)
+m0.send(m0.hold.pop(0))
+turn(0.3)
+check("the answer to the first one is not taken for it", len(asked(41)) == n + 2 and len(mob()) == k, mob()[k:])
+m0.send(m0.hold.pop(0))
+check("its own one is", want("data\t0\t1\t3G\ttyped.in\tThe access point name is not right", 3) is not None, lines)
+m0.hold = None
 e = open(f"{D}/err").read()
 check("the card's number is not in the log", "0123456789" not in e and "40455" not in e)
 
@@ -309,6 +343,66 @@ check("modem gone is told", l is not None, lines)
 l = want("sim\t0\t1\t1\t1", 6)
 check("and found again", l is not None, lines)
 check("still running", p.poll() is None)
+
+
+def again(settings, start):
+    global p, cl, cbuf
+    p.terminate()
+    p.wait()
+    for m in (m0, m1):
+        if m.c:
+            m.c.close()
+        m.c, m.buf, m.got, m.start, m.up, m.datasim, m.radio = None, b"", [], start, 0, None, start == 10
+    cl.close()
+    cl, cbuf = None, b""
+    lines.clear()
+    open(f"{D}/settings", "w").write(settings)
+    os.unlink(f"{D}/s")
+    p = subprocess.Popen(args, stderr=err)
+    end = time.monotonic() + 5
+    while cl is None and time.monotonic() < end:
+        turn(0.1)
+    turn(1.0)
+
+
+# airplane mode from the player's settings, before the player has said anything
+power = lambda m: [struct.unpack_from("<2i", a)[1] for r, a in m.got if r == 23]
+again("volume=70\nairplane=1\napn=\n", 0)
+check("airplane mode: the radio stays off", m0.c and m1.c and not power(m0) and not power(m1), power(m0))
+cmd("radio", 1)
+check("airplane mode ends", power(m0) == [1] and power(m1) == [1] and want("sim\t0\t1") is not None, lines)
+cmd("radio", 1)
+check("a radio that is on is left alone", power(m0) == [1], power(m0))
+
+# a card without an entry in the list
+m0.imsi = "310260123456789"
+open(f"{D}/route", "w").write(HEAD)
+cmd("data", 1, 0, 0)
+check("no access point known", want("data\t0\t1\t3G\t\tNo access point known", 12) is not None, lines)
+turn(6)
+check("the card is asked only once", len(asked(11)) == 1, len(asked(11)))
+m0.imsi = "404550123456789"
+
+# two cards: the other one is chosen while the radio of the first is off for a moment
+m1.card = 1
+again("airplane=0\n", 0)
+check("radios on at the start", power(m0) == [1] and power(m1) == [1], (power(m0), power(m1)))
+cmd("data", 1, 0, 0)
+end = time.monotonic() + 30
+while power(m0)[-1:] != [0] and time.monotonic() < end:
+    turn(0.05)
+turn(0.2)
+lines.clear()
+m0.card = 0  # a card is not ready without its radio
+m0.news(1019)
+turn(0.3)
+check("the card is not reported as gone", not [l for l in lines if l.startswith("sim\t0") and l.split("\t")[3] != "1"], lines)
+m0.card = 1
+cmd("data", 1, 0, 1)
+check("the radio of the card before is on again", power(m0) == [1, 0, 1], power(m0))
+turn(4)
+check("and the other one was not touched", power(m0) == [1, 0, 1] and power(m1) == [1], (power(m0), power(m1)))
+
 p.terminate()
 p.wait()
 e = open(f"{D}/err").read()

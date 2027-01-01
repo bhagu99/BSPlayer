@@ -200,7 +200,12 @@ mapfile -d '' FILES < <(find "$MUSIC" -type f \( -name '*.mp3' -o -name '*.flac'
 "$PLAYER" --decode-test "${FILES[@]}" | tee "$OUT/decode-test.txt"
 
 echo "==> video test"
-mapfile -d '' VIDEOS < <(find "$MUSIC" -type f \( -name '*.mp4' -o -name '*.mkv' \) -print0 | sort -z)
+# not for the library: no display times and pictures out of order (AVI), no whole blocks of 16, pixels with holes
+mkdir -p "$OUT/clips"
+ff -f lavfi -i "testsrc2=s=640x360:r=25:d=4" -c:v libx264 -preset veryfast -bf 2 -pix_fmt yuv420p "$OUT/clips/reordered.avi"
+ff -f lavfi -i "testsrc2=s=854x480:r=25:d=3" -c:v libx264 -preset veryfast -pix_fmt yuvj420p -color_range pc "$OUT/clips/full-range.mp4"
+ff -f lavfi -i "color=red@0.3:s=320x240:r=5:d=3,format=rgba" -c:v png "$OUT/clips/holes.mkv"
+mapfile -d '' VIDEOS < <(find "$MUSIC" "$OUT/clips" -type f \( -name '*.mp4' -o -name '*.mkv' -o -name '*.avi' \) -print0 | sort -z)
 "$PLAYER" --video-test "${VIDEOS[@]}" | tee "$OUT/video-test.txt"
 
 echo "==> video test with the decoder of a phone's chip (a stand-in for bsp-codec): every picture comes, as with FFmpeg's"

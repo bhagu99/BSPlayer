@@ -376,6 +376,12 @@ static int decode_image(const uint8_t *data, size_t size, int maxdim, int lowres
     if (!cc || !pkt || !f)
         goto done;
     cc->lowres = id == AV_CODEC_ID_MJPEG ? MIN(lowres, codec->max_lowres) : 0;
+    /* Refused before there is memory for it: a small file can be a giant picture. FFmpeg compares the size
+     * before lowres; 16 bits a colour (in the PNG's head) need twice as much. */
+    if (id == AV_CODEC_ID_MJPEG)
+        cc->max_pixels = MIN(40000000LL << (2 * cc->lowres), 250000000LL);
+    else
+        cc->max_pixels = size > 24 && data[24] == 16 ? 20000000 : 40000000;
     if (avcodec_open2(cc, codec, NULL) < 0)
         goto done;
     if (av_new_packet(pkt, (int)size) < 0) /* allocates the required zero padding */
@@ -476,7 +482,7 @@ static int load_file(const char *path, uint8_t **data, size_t *size)
 
 /* what a JPEG says about itself: its size, how a viewer must turn it, the small picture inside */
 typedef struct {
-    int w, h, turn, mirror;
+    int w, h, turn, mirror, steps; /* steps: progressive */
     const uint8_t *thumb;
     size_t thumb_n;
 } jpeg_t;
@@ -526,6 +532,7 @@ static int jpeg_read(const uint8_t *p, size_t n, jpeg_t *j)
         if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
             j->h = p[i + 5] << 8 | p[i + 6];
             j->w = p[i + 7] << 8 | p[i + 8];
+            j->steps = (m & 3) == 2;
             return 0;
         }
         i += 2 + l;
@@ -548,7 +555,8 @@ int media_load_photo(const char *path, int atleast, int maxdim, int thumb, uint3
         while (low < 3 && MIN(j.w, j.h) >> (low + 1) >= atleast)
             low++;
     }
-    if (r < 0)
+    /* a progressive one needs 3 bytes and more for each pixel of its full size, also with lowres */
+    if (r < 0 && !(j.steps && (long long)j.w * j.h > 40000000))
         r = decode_image(data, size, maxdim, low, px, w, h);
     free(data);
     if (r == 0 && j.turn) {

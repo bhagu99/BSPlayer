@@ -9,16 +9,17 @@
  *
  * events:
  *   state ON VISIBLE SEARCHING NAME
- *   dev ADDR PAIRED CONNECTED CLASS RSSI NAME   CONNECTED: 1 music, 2 calls, 4 busy; RSSI 0 = not seen now
+ *   dev ADDR PAIRED CONNECTED CLASS RSSI NAME   CONNECTED: 1 music, 2 calls, 4 busy and neither yet; RSSI 0 = not seen now
  *   gone ADDR
  *   pair KIND ADDR CODE NAME      1 compare the code, 2 allow?, 3 type it there, 0 over
  *   key NAME                      play pause next prev stop, of headphones without a keyboard of their own
- *   hf WHAT TEXT                  answer, hangup, dial NUMBER, redial, chld N, dtmf C, volume N, key
+ *   hf WHAT TEXT                  answer, hangup, dial NUMBER as it is sent (";" at the end, ">N"), redial, chld N, dtmf C,
+ *                                 volume N, key
  *   sco ON ADDR                   the headset has the sound of the call
  *   note TEXT
  * commands:
  *   power 0/1 | visible 0/1 | scan 0/1 | name TEXT | pair ADDR | connect ADDR | disconnect ADDR | forget ADDR
- *   answer 0/1                    to "pair"
+ *   answer 0/1 ADDR               to "pair" of this device
  *   track STATE POS LEN TITLE ARTIST ALBUM        STATE 0 stopped 1 plays 2 pause; milliseconds
  *   phone SERVICE ROAMING SIGNAL BATTERY NETWORK  SIGNAL and BATTERY 0..5
  *   calls N ACTIVE HELD SETUP NUMBER              SETUP as in Android: 2 dialing 3 rings there 4 incoming 5 waiting 6 none
@@ -110,13 +111,16 @@ static const rc_t *RC;
 enum { ND = 48 };
 typedef struct {
     addr_t a;
-    int used, bonded, conn, cod, rssi, want; /* want: connect when it is paired */
-    int64_t busy;
+    int used, bonded, conn, cod, rssi;
+    int trying;         /* connections that are being made, bits as in conn */
+    int64_t busy, want; /* want: pairing was asked for here, at this time; connect when it is done */
     char name[100];
 } dev_t;
 static dev_t D[ND];
 static lock_t lk, out_lk;
 static int on, visible, searching, want_on;
+static int going_to, switching; /* what the library was told last, on or off; it has not answered yet */
+static int64_t switch_at;       /* not told again before this time */
 static char my_name[100] = "BSPlayer";
 static int cfd = -1, wake[2];
 static addr_t pair_a;
@@ -180,7 +184,7 @@ static void emit_dev(const dev_t *d)
 {
     char h[18];
     hex(&d->a, h);
-    emit("dev\t%s\t%d\t%d\t%d\t%d\t%s", h, d->bonded, d->conn | (d->busy ? 4 : 0), d->cod, d->rssi, d->name);
+    emit("dev\t%s\t%d\t%d\t%d\t%d\t%s", h, d->bonded, d->conn ? d->conn : d->busy ? 4 : 0, d->cod, d->rssi, d->name);
 }
 
 static dev_t *dev(const addr_t *a, int make) /* lk held */
@@ -231,9 +235,12 @@ static void cb_state(int s)
     say("bluetooth: %s", s == 1 ? "on" : "off");
     LOCK(lk);
     on = s == 1;
+    /* done: another wish can follow at once. Failed, or off by itself: again after a while */
+    switching = 0;
+    switch_at = on == going_to ? 0 : ms() + 30000;
     if (!on) {
         for (int i = 0; i < ND; i++)
-            D[i].conn = D[i].busy = 0;
+            D[i].conn = D[i].trying = 0, D[i].busy = D[i].want = 0;
         visible = searching = hf_on = sco = 0;
     }
     UNLOCK(lk);
@@ -314,15 +321,23 @@ static void ask(int kind, const addr_t *a, int variant, uint32_t code, const cha
     emit("pair\t%d\t%s\t%s\t%s", kind, h, t, name[0] ? name : h);
 }
 
+/* the user chose this device a moment ago. Every other one that wants to pair needs a yes:
+ * its class and its name are only what it says itself */
+static int asked_here(const addr_t *a)
+{
+    LOCK(lk);
+    dev_t *d = dev(a, 1);
+    int yes = d && d->want && ms() - d->want < 60000;
+    UNLOCK(lk);
+    return yes;
+}
+
 static void cb_pin(addr_t *a, uint8_t *name, uint32_t cod, uint8_t secure)
 {
     (void)secure;
-    LOCK(lk);
-    dev_t *d = dev(a, 1);
-    int mine = d && d->want;
-    UNLOCK(lk);
+    int mine = asked_here(a);
     say("bluetooth: an old device asks for a PIN");
-    if (mine || audio_class((int)cod)) { /* headphones without keys: always 0000 */
+    if (mine && audio_class((int)cod)) { /* headphones without keys: always 0000 */
         uint8_t pin[16] = { '0', '0', '0', '0' };
         I->pin_reply(a, 1, 4, pin);
     } else
@@ -331,10 +346,7 @@ static void cb_pin(addr_t *a, uint8_t *name, uint32_t cod, uint8_t secure)
 
 static void cb_ssp(addr_t *a, uint8_t *name, uint32_t cod, int variant, uint32_t code)
 {
-    LOCK(lk);
-    dev_t *d = dev(a, 1);
-    int mine = d && d->want;
-    UNLOCK(lk);
+    int mine = asked_here(a);
     say("bluetooth: pairing asks, kind %d", variant);
     if (mine && (variant == 2 || (variant == 0 && audio_class((int)cod)))) /* asked for here, and it has no screen */
         I->ssp_reply(a, variant, 1, 0);
@@ -360,7 +372,9 @@ static void cb_bond(int st, addr_t *a, int s)
     if (d) {
         fail = s == 0 && d->want;
         d->bonded = s == 2;
-        if (s != 1)
+        if (s == 2 && d->want) /* the main loop connects it now: still busy */
+            d->busy = ms();
+        else if (s != 1)
             d->busy = 0;
         if (s == 0)
             d->want = 0;
@@ -382,9 +396,8 @@ static void cb_acl(int st, addr_t *a, int s)
     LOCK(lk);
     dev_t *d = dev(a, 0);
     dev_t c;
-    if (d && s == 1) {
+    if (d && s == 1) { /* busy stays: pairing and connecting say by themselves how they end */
         d->conn = 0;
-        d->busy = 0;
         c = *d;
     }
     UNLOCK(lk);
@@ -399,7 +412,8 @@ static void linked(addr_t *a, int bit, int up, int busy)
     dev_t c;
     if (d) {
         d->conn = up ? d->conn | bit : d->conn & ~bit;
-        d->busy = busy ? ms() : 0;
+        d->trying = busy ? d->trying | bit : d->trying & ~bit;
+        d->busy = d->trying || d->want ? ms() : 0; /* music has failed, but calls may still come */
         if (up)
             d->bonded = 1;
         c = *d;
@@ -440,7 +454,7 @@ static void cb_hf(int s, addr_t *a) /* 0 gone, 1 connecting, 2 connected, 3 read
     if (hf_on)
         hf_a = *a;
     UNLOCK(lk);
-    linked(a, 2, s == 3, s == 1);
+    linked(a, 2, s == 3, s == 1 || s == 2);
 }
 
 static void cb_hf_audio(int s, addr_t *a)
@@ -678,11 +692,14 @@ static void connect_to(addr_t *a, int again)
 {
     LOCK(lk);
     dev_t *d = dev(a, 1);
-    int bonded = d && d->bonded, conn = d ? d->conn : 0;
+    int pair = d && !d->bonded && !again, go = 0;
     dev_t c;
     if (d) {
-        d->busy = ms();
-        d->want = bonded ? 0 : 1;
+        if (!pair)
+            go = (d->conn & 1 ? 0 : 1) | (HF && !(d->conn & 2) ? 2 : 0);
+        d->trying = go;
+        d->want = pair ? ms() : 0;
+        d->busy = pair || go ? ms() : 0;
         c = *d;
     }
     UNLOCK(lk);
@@ -691,14 +708,48 @@ static void connect_to(addr_t *a, int again)
     emit_dev(&c);
     if (searching)
         I->discover_stop();
-    if (!bonded && !again) {
-        I->bond(a, 1);
+    if (pair) {
+        int r = I->bond(a, 1);
+        if (!r)
+            return;
+        say("bluetooth: pairing does not start: %d", r);
+        LOCK(lk);
+        if ((d = dev(a, 0))) {
+            d->want = d->busy = 0;
+            c = *d;
+        }
+        UNLOCK(lk);
+        emit_dev(&c);
+        emit("note\tPairing did not work");
         return;
     }
-    if (!(conn & 1))
-        AV->connect(a);
-    if (HF && !(conn & 2))
-        HF->connect(a);
+    /* refused at once: nothing is called back for it */
+    if ((go & 1) && AV->connect(a))
+        linked(a, 1, 0, 0);
+    if ((go & 2) && HF->connect(a))
+        linked(a, 2, 0, 0);
+}
+
+/* The library switches in its own time and forgets a wish that comes meanwhile: the main loop compares */
+static void power_check(void)
+{
+    LOCK(lk);
+    int go = want_on != on && ms() >= switch_at, w = want_on;
+    if (go) {
+        going_to = w;
+        switching = 1;
+        switch_at = ms() + 30000; /* until it says that it is done */
+    }
+    UNLOCK(lk);
+    if (!go)
+        return;
+    int r = w ? I->enable(false) : I->disable();
+    say("bluetooth: switching %s: %d", w ? "on" : "off", r);
+    if (r) { /* no answer will come */
+        LOCK(lk);
+        switching = 0;
+        UNLOCK(lk);
+    }
 }
 
 static void command(char *l)
@@ -715,9 +766,11 @@ static void command(char *l)
     addr_t a;
     int has = n > 1 && strlen(f[1]) == 17 && unhex(f[1], &a) == 0;
     if (!strcmp(c, "power")) {
+        LOCK(lk);
         want_on = atoi(f[1]) != 0;
-        if (want_on != on)
-            say("bluetooth: switching %s: %d", want_on ? "on" : "off", want_on ? I->enable(false) : I->disable());
+        if (!switching) /* the user does not wait for the next try */
+            switch_at = 0;
+        UNLOCK(lk);
     } else if (!strcmp(c, "name")) {
         if (f[1][0] && strlen(f[1]) < 90) {
             snprintf(my_name, sizeof my_name, "%s", f[1]);
@@ -752,11 +805,12 @@ static void command(char *l)
         if (HF && on && hf_on)
             HF->status(N.svc, N.roam, N.sig, N.batt);
     } else if (!strcmp(c, "calls")) {
+        int had = C.n;
         C.n = MIN(atoi(f[1]), 8);
         C.got = 0;
         C.active = atoi(f[2]), C.held = atoi(f[3]), C.setup = atoi(f[4]);
         snprintf(C.num, sizeof C.num, "%s", f[5]);
-        if (HF && on)
+        if (HF && on && (had || C.n)) /* a new player says that there is none, too */
             HF->state(C.active, C.held, C.setup, C.num, C.num[0] == '+' ? 0x91 : 0x81);
     } else if (!strcmp(c, "call") && C.got < 8) {
         int k = C.got++;
@@ -800,16 +854,24 @@ static void command(char *l)
             d->used = 0;
         UNLOCK(lk);
         emit("gone\t%s", f[1]);
-    } else if (!strcmp(c, "answer") && pair_kind) {
+    } else if (!strcmp(c, "answer")) {
         int yes = atoi(f[1]) != 0;
         uint8_t pin[16] = { '0', '0', '0', '0' };
-        if (pair_variant < 0)
-            I->pin_reply(&pair_a, (uint8_t)yes, 4, pin);
-        else if (pair_kind != 3)
-            I->ssp_reply(&pair_a, pair_variant, (uint8_t)yes, 0);
+        /* a yes is for the device that was on the screen: another one may ask by now */
+        int known = strlen(f[2]) == 17 && unhex(f[2], &a) == 0;
+        LOCK(lk);
+        int k = known && !memcmp(&pair_a, &a, 6) ? pair_kind : 0, variant = pair_variant;
+        if (k)
+            pair_kind = 0;
+        UNLOCK(lk);
+        if (!k)
+            return;
+        if (variant < 0)
+            I->pin_reply(&a, (uint8_t)yes, 4, pin);
+        else if (k != 3)
+            I->ssp_reply(&a, variant, (uint8_t)yes, 0);
         else if (!yes)
-            I->bond_cancel(&pair_a);
-        pair_kind = 0;
+            I->bond_cancel(&a);
         emit("pair\t0\t\t\t");
     } else if (!strcmp(c, "sco") && HF && hf_on) {
         addr_t h = hf_a;
@@ -835,6 +897,10 @@ static void player_new(int fd)
         if (c.used && (c.bonded || c.conn || c.rssi))
             emit_dev(&c);
     }
+    if (sco)
+        emit("sco\t1\t");
+    if (on && visible) /* only the player before knew until when, and the library never ends it */
+        set_visible(0);
 }
 
 static int start(void)
@@ -939,7 +1005,7 @@ int main(int c, char **v)
             if (go)
                 D[i].want = 0;
             if (late)
-                D[i].busy = 0;
+                D[i].busy = D[i].trying = 0;
             dev_t d = D[i];
             UNLOCK(lk);
             if (go) {
@@ -948,6 +1014,7 @@ int main(int c, char **v)
             } else if (late)
                 emit_dev(&d);
         }
+        power_check();
         static int was_on;
         if (on && !was_on) {
             prop_t p = { 1, (int)strlen(my_name), my_name };

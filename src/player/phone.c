@@ -172,7 +172,8 @@ static unsigned hash_of(const char *k)
 
 static void contacts_index(void)
 {
-    qsort(contacts, (size_t)ncontacts, sizeof *contacts, contact_cmp);
+    if (ncontacts)
+        qsort(contacts, (size_t)ncontacts, sizeof *contacts, contact_cmp);
     int k = 0;
     for (int i = 0; i < ncontacts; i++) { /* the same number twice under one name */
         if (k && !strcasecmp(contacts[k - 1].name, contacts[i].name) && phone_same(contacts[k - 1].num, contacts[i].num)) {
@@ -598,6 +599,8 @@ void phone_data(int on, int roaming, const char *apn)
     data_tell();
 }
 
+static int screen_on = 1;
+
 static void try_connect(void)
 {
     const char *p = getenv("TM_PHONE_SOCK");
@@ -613,8 +616,9 @@ static void try_connect(void)
     fd = s;
     PHN.there = 1;
     LOG("phone: connected to the phone service");
-    if (dw.radio_off)
-        cmd("radio\t0");
+    /* everything it has to know: it may be new, or still have what the player before said */
+    cmd("radio\t%d", !dw.radio_off);
+    cmd("screen\t%d", screen_on);
     data_tell();
     changed(PHEV_STATE);
 }
@@ -891,6 +895,11 @@ void phone_hangup(void)
         cmd("hangup\t%d\t%d", c->slot, c->idx);
 }
 
+void phone_hangup_call(const ph_call_t *c)
+{
+    cmd("hangup\t%d\t%d", c->slot, c->idx);
+}
+
 void phone_hold(void)
 {
     const ph_call_t *c = phone_front();
@@ -935,6 +944,7 @@ void phone_radio(int on)
 
 void phone_screen_state(int on)
 {
+    screen_on = on;
     cmd("screen\t%d", on);
 }
 
@@ -1009,6 +1019,11 @@ static void buzz(int ms_)
         }
         close(v);
     }
+}
+
+void phone_buzz(int ms_)
+{
+    buzz(ms_);
 }
 
 typedef struct { float at; int note; } tune_t;

@@ -19,6 +19,14 @@
 #define NBITS(x) ((((x) - 1) / (8 * sizeof(long))) + 1)
 #define TEST_BIT(bit, arr) ((arr[(bit) / (8 * sizeof(long))] >> ((bit) % (8 * sizeof(long)))) & 1)
 
+static int norm(int v, const struct input_absinfo *a)
+{
+    if (a->maximum <= a->minimum)
+        return 0;
+    long r = (long)(v - a->minimum) * 65535 / (a->maximum - a->minimum);
+    return (int)CLAMP(r, 0, 65535);
+}
+
 typedef struct {
     int fd;
     char name[32];
@@ -33,6 +41,9 @@ typedef struct {
     struct input_absinfo ax, ay;
     int absx, absy, abs_dirty;
     int slot, mt_down, mt_pending; /* mt_pending: -1 none, 0 up, 1 down */
+    /* two fingers: all slots, whichever one leads */
+    int slots, sl, pinch, pa, pb, son[10], sx[10], sy[10];
+    struct input_absinfo mx, my;
     int rdx, rdy;
     /* button changes of the current frame: delivered at SYN_REPORT, after the
      * position (touch drivers send BTN_TOUCH before ABS_X/ABS_Y) */
@@ -198,8 +209,30 @@ static void dev_open(const char *name)
         d->tool_btn = !has_btn && has_tool;
         d->touch = TEST_BIT(BTN_TOUCH, keys) || has_mt || TEST_BIT(BTN_TOOL_FINGER, keys);
         d->mt_pending = -1;
+        struct input_absinfo sl = { 0 };
+        d->slots = d->touch && has_mt && TEST_BIT(ABS_MT_SLOT, abs) && ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &d->mx) == 0 &&
+                   ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &d->my) == 0 && ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &sl) == 0;
+        d->sl = sl.value;
         ioctl(fd, EVIOCGABS(d->mt ? ABS_MT_POSITION_X : ABS_X), &d->ax);
         ioctl(fd, EVIOCGABS(d->mt ? ABS_MT_POSITION_Y : ABS_Y), &d->ay);
+        /* The kernel sends only what changes: a finger that comes down on the line of the one
+         * before the player started has no x or no y of its own. (Older than 3.5: not known.) */
+        d->absx = norm(d->ax.value, &d->ax);
+        d->absy = norm(d->ay.value, &d->ay);
+#ifdef EVIOCGMTSLOTS
+        struct {
+            uint32_t code;
+            int32_t v[10];
+        } at = { .code = ABS_MT_POSITION_X };
+        if (d->slots && ioctl(fd, EVIOCGMTSLOTS(sizeof at), &at) >= 0) {
+            for (int i = 0; i < 10; i++)
+                d->sx[i] = norm(at.v[i], &d->mx);
+            at.code = ABS_MT_POSITION_Y;
+            if (ioctl(fd, EVIOCGMTSLOTS(sizeof at), &at) >= 0)
+                for (int i = 0; i < 10; i++)
+                    d->sy[i] = norm(at.v[i], &d->my);
+        }
+#endif
     }
     d->map = -1;
     if (pad) {
@@ -338,14 +371,6 @@ int input_pollfds(struct pollfd *pfd, int max)
     return n;
 }
 
-static int norm(int v, const struct input_absinfo *a)
-{
-    if (a->maximum <= a->minimum)
-        return 0;
-    long r = (long)(v - a->minimum) * 65535 / (a->maximum - a->minimum);
-    return (int)CLAMP(r, 0, 65535);
-}
-
 /* a pad axis as -1 / 0 / 1 (the stick needs more than half of its travel) */
 static int pad_axis(const dev_t_ *d, int k, int v)
 {
@@ -454,6 +479,17 @@ static void read_dev(int i, input_cb cb, void *ud)
                     pad_dirs(d, cb, ud);
                 }
             } else if (e->type == EV_ABS && d->is_abs) {
+                if (d->slots) {
+                    int k2 = d->sl >= 0 && d->sl < 10 ? d->sl : -1;
+                    if (e->code == ABS_MT_SLOT)
+                        d->sl = e->value;
+                    else if (k2 >= 0 && e->code == ABS_MT_TRACKING_ID)
+                        d->son[k2] = e->value >= 0;
+                    else if (k2 >= 0 && e->code == ABS_MT_POSITION_X)
+                        d->sx[k2] = norm(e->value, &d->mx);
+                    else if (k2 >= 0 && e->code == ABS_MT_POSITION_Y)
+                        d->sy[k2] = norm(e->value, &d->my);
+                }
                 if (!d->mt && e->code == ABS_X) {
                     d->absx = norm(e->value, &d->ax);
                     d->abs_dirty = 1;
@@ -489,6 +525,13 @@ static void read_dev(int i, input_cb cb, void *ud)
                     d->rdx = d->rdy = 0;
                     cb(&o, ud);
                 }
+                if (d->mt_pending == 1 && !d->mt_down) { /* always say where a finger comes down */
+                    if (d->slots && d->first >= 0 && d->first < 10) {
+                        d->absx = d->sx[d->first];
+                        d->absy = d->sy[d->first];
+                    }
+                    d->abs_dirty = 1;
+                }
                 if (d->abs_dirty) {
                     o.type = IE_ABS;
                     o.ax = d->absx;
@@ -522,6 +565,23 @@ static void read_dev(int i, input_cb cb, void *ud)
                     cb(&b, ud);
                 }
                 d->mt_pending = -1;
+                if (d->slots) {
+                    int a = -1, b = -1;
+                    for (int i = 0; i < 10; i++)
+                        if (d->son[i]) {
+                            if (a < 0)
+                                a = i;
+                            else if (b < 0)
+                                b = i;
+                        }
+                    in_event_t p = { .type = IE_PINCH, .value = b < 0 ? 0 : !d->pinch ? 1 : a != d->pa || b != d->pb ? 3 : 2, .touch = 1 };
+                    if (b >= 0)
+                        p.ax = d->sx[a], p.ay = d->sy[a], p.bx = d->sx[b], p.by = d->sy[b];
+                    if (b >= 0 || d->pinch)
+                        cb(&p, ud);
+                    d->pinch = b >= 0;
+                    d->pa = a, d->pb = b;
+                }
             }
         }
     }

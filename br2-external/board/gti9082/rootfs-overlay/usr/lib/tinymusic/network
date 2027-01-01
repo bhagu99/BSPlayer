@@ -6,7 +6,12 @@
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 CONF=/data/wifi/wpa_supplicant.conf
 IF=wlan0
+V6=/proc/sys/net/ipv6/conf/$IF/disable_ipv6
 RUN=/run/tinymusic/net
+resolv() { # the new file has a name that the * does not find: cat would read what it writes, for ever
+	cat /tmp/resolv.conf.* > /tmp/.resolv.$$ 2>/dev/null
+	mv /tmp/.resolv.$$ /tmp/resolv.conf
+}
 log() { echo "$(date '+%H:%M:%S') $*"; echo "<5>bsplayer: $*" > /dev/kmsg; }
 echo $$ > /run/network.pid
 mkdir -p $RUN
@@ -38,6 +43,7 @@ wifi_up() {
 	conf
 	killall wpa_supplicant 2>/dev/null && sleep 1
 	rm -f /run/wpa_supplicant/$IF
+	echo 1 > $V6
 	ifconfig $IF up
 	# not in the SELinux domain Android has for it: that one may not read our folder
 	/system/bin/runcon u:r:init:s0 /system/bin/wpa_supplicant -B -i$IF -Dnl80211 -c$CONF \
@@ -54,11 +60,12 @@ wifi_down() {
 	sleep 1
 	ifconfig $IF down 2>/dev/null
 	rmmod dhd 2>/dev/null
-	rm -f /tmp/resolv.conf.$IF /tmp/resolv.conf
+	rm -f /tmp/resolv.conf.$IF
+	resolv # the mobile network's name servers stay
 	log "network: Wi-Fi is off"
 }
 
-was=down on=0 tries=0
+was=down on=0 tries=0 gone=0 no4=0
 while :; do
 	if [ -e /data/tinymusic/wifi-off ]; then
 		[ $on = 1 ] && wifi_down
@@ -77,6 +84,34 @@ while :; do
 	if [ "$c" = up ] && [ "$was" != up ]; then
 		log "network: joined"
 		kill -USR1 "$(cat $RUN/dhcp-$IF.pid)" 2>/dev/null
+	fi
+	# out of reach for about 5 s: give the address and the way up, or nothing else (mobile data)
+	# is used until the address runs out, hours later. The next "joined" asks for a new one.
+	if [ "$c" = up ]; then
+		gone=1
+	elif [ $on = 0 ]; then
+		gone=0
+	elif [ $gone -gt 0 ]; then
+		gone=$((gone + 1))
+		if [ $gone -gt 3 ]; then
+			log "network: out of reach"
+			kill -USR2 "$(cat $RUN/dhcp-$IF.pid)" 2>/dev/null
+			gone=0
+		fi
+	fi
+	# IPv6 of this old kernel stops working now and then, and most programs then wait for it
+	# before they try IPv4. It is used only in a network that gives no IPv4 address for 20 s.
+	if [ "$c" != up ]; then
+		no4=0
+	elif ifconfig $IF | grep -q "inet addr"; then
+		no4=0
+		[ "$(cat $V6)" = 1 ] || echo 1 > $V6
+	elif [ $no4 -lt 10 ]; then
+		no4=$((no4 + 1))
+		if [ $no4 = 10 ]; then
+			log "network: no IPv4 address, trying IPv6"
+			echo 0 > $V6
+		fi
 	fi
 	was=$c
 	sleep 2

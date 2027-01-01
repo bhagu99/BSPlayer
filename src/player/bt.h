@@ -64,7 +64,7 @@ typedef struct {
     /* a phone with calls on a headset */
     int headset;    /* a headset for calls is connected */
     int call_sound; /* it has the sound of the call */
-    int key;        /* BTEV_KEY: KEY_ code of its button */
+    int keys[8], nkeys; /* BTEV_KEY: KEY_ codes of its buttons, the oldest first */
 } bt_state_t;
 
 extern bt_state_t BT;
@@ -76,7 +76,7 @@ enum {
     BTEV_TRACK = 8,        /* AVRCP track info changed */
     BTEV_SINK_CHANGED = 16, /* a speaker/headphone connected or disconnected */
     BTEV_MESSAGE = 32,     /* bt_take_message() has text for the user */
-    BTEV_KEY = 128,        /* a button on the headphones: BT.key */
+    BTEV_KEY = 128,        /* buttons on the headphones: BT.keys */
     BTEV_PROMPT = 64,      /* BT.prompt appeared or went away */
 };
 

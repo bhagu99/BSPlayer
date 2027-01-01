@@ -276,8 +276,8 @@ PC and a data cable.
 
 Android stays on the phone: *Settings → System → Start Android* for one time, *Remove* in the Windows menu for good.
 An installed recovery (CWM, TWRP) is replaced while BSPlayer is installed; the Windows file saves it first.
-Works on the test phone: music, YouTube, videos with the decoder chip, Wi-Fi, mobile data, camera, photos, map.
-Not confirmed yet: music and calls over Bluetooth, the position on the map, battery life in standby. Do not rely on it for emergency calls.
+Works on the test phone: music (also over Bluetooth), YouTube, videos with the decoder chip, Wi-Fi, mobile data, camera, photos, map.
+Not confirmed yet: calls over Bluetooth, the position on the map and with it navigation, battery life in standby. Do not rely on it for emergency calls.
 How it works: [PORTING.md](br2-external/board/gti9082/PORTING.md).
 
 ### Datawind UbiSlate 7DC Star (experimental)

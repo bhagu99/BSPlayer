@@ -39,6 +39,8 @@ static struct {
     int wsz[WANT], nwant;
     char *lwant[LARGE];
     int lsz;
+    char *gone[16]; /* deleted since the last reading of the folders began: it may still have seen them */
+    int ngone;
     /* main thread */
     list_ cur;
 } P = { .lk = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .fd = -1 };
@@ -71,6 +73,16 @@ static void list_free(list_ *l)
         free(l->v[i].path);
     free(l->v);
     memset(l, 0, sizeof *l);
+}
+
+static void list_drop(list_ *l, const char *path)
+{
+    for (int i = 0; i < l->n; i++)
+        if (!strcmp(l->v[i].path, path)) {
+            free(l->v[i].path);
+            memmove(l->v + i, l->v + i + 1, (size_t)(--l->n - i) * sizeof *l->v);
+            return;
+        }
 }
 
 static void walk(list_ *l, const char *dir, int depth)
@@ -153,6 +165,14 @@ static void keep(pic_t *v, int n, char *path, int sz, uint32_t *px, int w, int h
     *p = (pic_t){ path, px, w, h, !px, sz, now_ms() };
 }
 
+static int lwanted(const char *path, int sz)
+{
+    int on = 0;
+    for (int i = 0; i < LARGE; i++)
+        on |= P.lwant[i] && P.lsz == sz && !strcmp(P.lwant[i], path);
+    return on;
+}
+
 static void *worker(void *u)
 {
     (void)u;
@@ -181,6 +201,8 @@ static void *worker(void *u)
         }
         if (!path && P.look) {
             P.look = 0;
+            while (P.ngone)
+                free(P.gone[--P.ngone]);
             char *r[ROOTS];
             int n = P.nroot;
             for (int i = 0; i < n; i++)
@@ -197,6 +219,8 @@ static void *worker(void *u)
             pthread_mutex_lock(&P.lk);
             if (!P.ready)
                 LOG("photos: %d found in %d ms", l.n, (int)(now_ms() - t0));
+            for (int i = 0; i < P.ngone; i++)
+                list_drop(&l, P.gone[i]);
             list_free(&P.next);
             P.next = l;
             P.fresh = P.ready = 1;
@@ -216,16 +240,15 @@ static void *worker(void *u)
         } else
             px = square(path, sz);
         pthread_mutex_lock(&P.lk);
-        if (large) { /* it takes the place of one that nobody wants */
-            for (int i = 0; i < LARGE; i++) {
-                int on = 0;
-                for (int k = 0; k < LARGE; k++)
-                    on |= P.large[i].path && P.lwant[k] && !strcmp(P.lwant[k], P.large[i].path);
-                if (on)
-                    P.large[i].used = INT64_MAX / 2;
-                else if (P.large[i].path)
-                    P.large[i].used = 0;
-            }
+        if (large && !lwanted(path, sz)) { /* the finger was faster: it must not push out the one on the screen */
+            free(px);
+            free(path);
+            continue;
+        }
+        if (large) { /* wanted, so one of the others is not, or a place is empty: it goes there */
+            for (int i = 0; i < LARGE; i++)
+                if (P.large[i].path)
+                    P.large[i].used = lwanted(P.large[i].path, P.large[i].sz) ? INT64_MAX / 2 : 0;
             keep(P.large, LARGE, path, sz, px, w, h);
         } else
             keep(P.small, SMALL, path, sz, px, w, h);
@@ -285,6 +308,15 @@ int photos_delete(const char *path)
         if (!strcmp(P.cur.v[i].path, path)) {
             char *p = P.cur.v[i].path;
             memmove(P.cur.v + i, P.cur.v + i + 1, (size_t)(--P.cur.n - i) * sizeof *P.cur.v);
+            pthread_mutex_lock(&P.lk); /* the folders may be read just now, or have been */
+            list_drop(&P.next, path);
+            if (P.ngone < (int)ARRAY_LEN(P.gone))
+                P.gone[P.ngone++] = xstrdup(path);
+            else {
+                P.look = 1;
+                pthread_cond_signal(&P.cv);
+            }
+            pthread_mutex_unlock(&P.lk);
             if (p != path)
                 free(p);
             break;
@@ -433,6 +465,17 @@ int photos_selftest(const char *dir)
         printf("photos: turned %d: %dx%d, red at %d %s\n", i + 1, w, h, q, ok ? "ok" : "WRONG");
         bad += !ok;
         free(px);
+    }
+    char huge[600];
+    uint32_t *px;
+    int w, h;
+    snprintf(huge, sizeof huge, "%s/.huge.png", dir); /* few bytes, but 9000x9000 */
+    if (access(huge, R_OK) == 0) {
+        int ok = media_load_photo(huge, 200, 2048, 0, &px, &w, &h) < 0;
+        printf("photos: one that is too large for the memory is refused: %s\n", ok ? "ok" : "WRONG");
+        bad += !ok;
+        if (!ok)
+            free(px);
     }
     return bad;
 }

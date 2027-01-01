@@ -6,8 +6,8 @@ start partition.** Tested on the phone: installing and updating with the Windows
 switched on), an update over the air from a test server, going back by itself after an update that does not run,
 Android once and back. Not tried: *Remove* and *online* in the Windows file, an update from a real release, starting
 with Home while charging (the files for it are the same as Android's). YouTube search, streams and decoding work on it, and so do mobile data,
-the decoder chip, both cameras, the map and switching the screen's power off and on. **Open:** music and calls over
-Bluetooth, a position from GPS, deep sleep without the cable, a real call and a real message. The
+the decoder chip, both cameras, the map and switching the screen's power off and on. **Open:** calls over
+Bluetooth, a position from GPS and with it navigation, deep sleep without the cable, a real call and a real message. The
 UbiSlate kit must not be used on this phone.
 
 **Goal (2027-01-01):** BSPlayer is the system. Android's interface and apps are gone, and Bluetooth, calls,
@@ -36,6 +36,32 @@ Measured on the phone over adb, with touches and keys sent into its own input dr
 = screen off; Home, Volume or two taps on the glass = screen on (it goes off by itself after a minute, Settings > Display & touch); Volume = 10 % a press, held = goes on (the kernel does not repeat keys); both Volume keys for 8 s = restart, also when the player hangs. After
 5 starts that each end within 30 s, or without its files, the phone goes back to the version before or to Android by itself
 (`/data/bsplayer/log/gave-up.txt`).
+
+## Check of 1.16.0 on the phone (1 January 2027)
+
+Over adb, with touches and keys sent into the phone's own input drivers; sound switched off in the player.
+
+| Part | Result |
+|---|---|
+| Start | Home screen after 9 s, all helpers run, the same programs after 25 s. SIM 1 registered after 11 to 60 s; no second card in the phone |
+| YouTube | 8 of 8 videos one after the other, picture 5 to 9 s after the tap; a song that got `403` at 2 MB went on with a new address |
+| Video | 480p: 811 of 812 pictures to the very end. 1080p: about 28 pictures missing in the first 3 s (controls over the picture), then none; the same with the version before |
+| Wi-Fi, mobile data | Wi-Fi off: data over EDGE after 15 s, names resolve at once. Wi-Fi back: used after 19 s. About 2 KB used |
+| Bluetooth | On, stays on when the player starts again, off. Music with one speaker confirmed by the owner |
+| Camera | Both sides; a photo after 2 s; self-timer and a held volume key together = one photo |
+| Map | Full screen of new squares after 3 s, two fingers in and out, search, way, steps. GPS: one satellite indoors, no position |
+| Storage page | Same figures as `df` and `/proc/meminfo` |
+| Standby | Dark after a minute, our wake lock given back; Home wakes it, also after the player was killed in the dark |
+| Ways out | Player stopped with `SIGSTOP`: both volume keys restart the phone |
+| Airplane mode | Stays on when the player starts again; registered 11 s after it went off |
+
+**Needs a person:** a call and a message, a headset in a call, a position under open sky, guidance on a road, sleep without
+the cable.
+
+**For tests with injected touches:** this kernel reports only axes that change and cannot be asked for the last ones
+(`EVIOCGMTSLOTS` came with 3.5). A player that has just started does not know an x that stays the same, so move the made-up
+finger by a pixel. One `sendevent` per event makes a tap of half a second, which is a long press. Before a player is
+started by hand: `echo on > /sys/power/state`, as `start` does.
 
 ## Installation and updates
 
@@ -121,7 +147,8 @@ rild, rild1  <--Android's modem protocol-->  bsp-phone  <--text lines, /run/phon
 - **Android's contacts, call list and messages:** `tools/import-android.sh`, once, on the phone. Nothing leaves it.
 - **Tests:** `bsp-phone --selftest`, `tests/bsp-phone-test.py` (a made-up modem), `tinymusic --phone-test DIR`,
   and the layout's own check in `--render-test` with `TINYMUSIC_BOARD=gti9082`. All are part of `tests/host-test.sh`.
-- **Known gaps:** airplane mode is forgotten at a restart; no picture messages (MMS); only the SIM in slot 1 was seen.
+- **Airplane mode:** `bsp-phone` reads it from the player's `settings.conf` at its start, before it switches a radio on.
+- **Known gaps:** no picture messages (MMS); only the SIM in slot 1 was seen.
 
 **The Android layout** (`src/player/droid_ui.h` draws, `droid_logic.h` acts) is the default here and can be chosen on
 every board. Look: Android 17, Material 3 Expressive. Fonts and icons are Google's free ones (`assets/android`, OFL and
@@ -144,6 +171,12 @@ Apache 2.0). Most screens are drawn in 4 to 16 ms on this phone, quick settings 
   by a thread of its own. 45 s of a 1080p video: 13 pictures dropped in the first second, then none.
 - **Map:** OpenStreetMap's tiles, four at a time, fetched again after 60 days, 150 MB at most. `dev/build-deps.sh` builds FFmpeg with zlib:
   without it there is no PNG and the map stays empty.
+- **IPv6 on Wi-Fi** stops working after a while: the router does not answer over it, also with all multicast let in, while
+  a PC in the same network has no trouble. The reason is not known. `network` keeps it off unless there is no IPv4 address.
+- **Search and the way** (`route.c`, screens in `droid_map.h`): Photon (`photon.komoot.io`) for names, 0.8 s after the
+  last letter, and OSRM of FOSSGIS (`routing.openstreetmap.de`) for the way. Both are free services for everybody: asked
+  only when the user wants something, a lost way at most every 15 s, names of the sources are shown. Nominatim is not
+  used: it forbids searching while typing.
 - The light of Menu and Back is `backlight/touchkey-led`. Screen sleep does not change it: the player does.
 
 ## Phase 6: standby
@@ -155,6 +188,8 @@ Apache 2.0). Most screens are drawn in 4 to 16 ms on this phone, quick settings 
   the kernel waits up to a second for whoever draws to stop: reading `wait_for_fb_sleep` is the answer. `standby.c`.
 - Deep sleep comes when nobody holds a wake lock. `bsplayer` (the player) is released while the screen is dark, nothing
   plays, no call is on and no Bluetooth device is connected. `bspphone` is held for 5 s when a call or message comes.
+- **A player that ends in the dark** has given its lock back: `start` waits for it (no `exec`) and takes the lock again at once.
+  One that hangs: `bsp-tool rescue` holds `bsprescue` for 10 s from every press of a volume key, so that the 8 s with both keys can pass.
 - **With the data cable connected the kernel holds `usb_accy` and `spa_charge`**, so deep sleep can only be tried
   without it. `player.log` then says at the next waking: `standby: ... it was off for 600 s, 590 s of that in deep sleep`.
 - The modem is told when the screen is off (request 61) and then reports no signal changes.
@@ -173,7 +208,7 @@ On the phone, 2027-01-01, with `zygote` and `surfaceflinger` stopped. AICP 10, A
 | Bluetooth | Switched on through `bluetooth.default.so`; music (A2DP) and hands-free profiles present; a search reported 2 devices |
 | Cameras | Back: preview 28 pictures/s, photo 3264x2448. Front: preview 20 pictures/s, photo 1600x1200 |
 | Video | `OMX.BRCM.vc4.decoder.avc` through `libmediandk.so`: 1080p 49, 720p 110, 480p 210 pictures/s. Decoding only, without showing them |
-| GPS | The chip sent 530 messages in 45 s but saw no satellite. **No position yet**; to repeat outdoors |
+| GPS | The receiver never got the time: it came before the driver was ready, and the driver's own question for it was not answered. Now it is given after the start, at 0.3 and 3 s and on request, and its log shows the right time. Satellite data (`lto2.dat`, the file Android fetched as well) is renewed daily. Only one program may use the receiver. Indoors no satellite is heard: **no position yet**, to repeat outdoors |
 
 **Not tried:** a call and its sound, sending or receiving an SMS, a mobile data connection, playing sound to
 the speaker, pairing a Bluetooth device, Wi-Fi without Android, and a start without Android (the interface was

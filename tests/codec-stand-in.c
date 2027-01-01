@@ -88,14 +88,16 @@ int main(int argc, char **argv)
                     reply('x', 7, 0, 0, 0);
                     break;
                 }
-                int s = half ? 2 : 1, w = f->width / s, h = f->height / s;
+                /* whole blocks of 16, the rest without a picture: the chip's may come like that */
+                int s = half ? 2 : 1, w = ((f->width + 15) & ~15) / s, h = ((f->height + 15) & ~15) / s;
                 uint8_t *d = mem + (size_t)b * z;
                 if ((size_t)(w * h * 3 / 2) > z)
                     return fprintf(stderr, "stand-in: %dx%d does not fit\n", w, h), 1;
                 for (int k = 0; k < 3; k++)
                     for (int y = 0; y < (k ? (h + 1) / 2 : h); y++)
                         for (int x = 0; x < (k ? (w + 1) / 2 : w); x++)
-                            *d++ = f->data[k][y * s * f->linesize[k] + x * s];
+                            *d++ = y * s < (k ? (f->height + 1) / 2 : f->height) && x * s < (k ? (f->width + 1) / 2 : f->width)
+                                       ? f->data[k][y * s * f->linesize[k] + x * s] : 0;
                 have[b] = 1;
                 reply('p', b, w, h, f->pts);
                 av_frame_unref(f);

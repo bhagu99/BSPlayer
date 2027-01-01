@@ -17,7 +17,7 @@
 
 /* raise it when a start image of this version is needed: an update writes the
  * start partition only then */
-#define BOOT_VERSION 4
+#define BOOT_VERSION 5
 #define PAGE 4096u
 #define LIMIT (8u * 1024 * 1024)
 #define MAXRD (64u * 1024 * 1024)

@@ -52,6 +52,8 @@ static void photo_find(void)
         return;
     while (i < n && strcmp(v[i].path, G.dr.ph_path))
         i++;
+    if (i == n && G.dialog == DLG_PHOTO_DELETE)
+        G.dialog = DLG_NONE; /* it asked about the one that has gone */
     if (i < n)
         G.dr.ph_idx = i;
     else if (n)
@@ -81,7 +83,7 @@ static void camera_button(int a, int x, int y)
             camera_shoot();
         break;
     case 1:
-        if (!CAM.shooting) {
+        if (!CAM.shooting && CAM.state != CAM_STARTING) { /* one after the other: the driver needs its time */
             d->cam_at = 0;
             cam_open(!CAM.front);
         }
@@ -206,6 +208,51 @@ static int apps_drag_begin(void)
     d->y0 = d->pan_y = G.mouse_y;
     return 1;
 }
+/* two fingers on the map or a photo */
+static void apps_pinch(int phase, int ax, int ay, int bx, int by)
+{
+    static int on; /* 1 = on the map, 2 = on a photo */
+    static double was, lx, ly;
+    droid_t *d = &G.dr;
+    surface_t *s = gfx_surface();
+    double dist = MAX(hypot(ax - bx, ay - by), 20), x = (ax + bx) / 2.0, y = (ay + by) / 2.0;
+    if (!phase || !s) {
+        if (on) {
+            on = MAP.moving = 0;
+            G.dirty |= DIRTY_FULL;
+        }
+        return;
+    }
+    x -= s->w / 2, y -= s->h / 2;
+    if (phase == 1) {
+        on = !d->down ? 0 : d->press.action == A_D_MAP && G.view == V_MAP ? 1 : d->press.action == A_D_PHOTOV && d->ph_path[0] ? 2 : 0;
+        if (on) { /* not a tap, and one finger does not move it */
+            d->mode = DM_SWIPED;
+            d->moved = 1;
+            d->pressed = d->ph_dx = 0;
+            MAP.moving = G.view == V_MAP;
+        }
+    } else if (phase == 2 && on == 1 && G.view == V_MAP) {
+        int ts = ui_map_square();
+        if (d->map_follow) /* stays in the middle */
+            map_scale(dist / was, 0, 0, ts);
+        else {
+            map_pan(lx - x, ly - y, ts);
+            map_scale(dist / was, x, y, ts);
+        }
+        G.dirty |= DIRTY_FULL;
+    } else if (phase == 2 && on == 2 && G.view == V_PHOTOS) {
+        float z = CLAMP(d->ph_zoom * (float)(dist / was), 1.0f, 8.0f), f = z / d->ph_zoom;
+        d->ph_x = (float)x - ((float)lx - d->ph_x) * f;
+        d->ph_y = (float)y - ((float)ly - d->ph_y) * f;
+        d->ph_zoom = z;
+        d->ph_bars = 0;
+        photo_limit();
+        G.dirty |= DIRTY_FULL;
+    }
+    was = dist, lx = x, ly = y;
+}
+
 static void apps_drag(void)
 {
     droid_t *d = &G.dr;
@@ -253,9 +300,9 @@ static void apps_drag_end(int64_t ms)
     G.dirty |= DIRTY_FULL;
 }
 
-static void photo_delete(void)
+static void photo_delete(const char *path) /* the one that was asked about, not one that took its place */
 {
-    if (!G.dr.ph_path[0])
+    if (!path[0] || strcmp(path, G.dr.ph_path))
         return;
     if (photos_delete(G.dr.ph_path) < 0)
         toast("The photo could not be deleted: %s", strerror(errno));
@@ -268,6 +315,12 @@ static void photo_delete(void)
 static void apps_events(void)
 {
     int c = cam_take(), p = photos_take(), m = map_take(), g = gps_take();
+    map_answers();
+    static int64_t guided; /* satellites are reported as well: only a new position counts */
+    if (g && GPS.at != guided) {
+        guided = GPS.at;
+        map_guide();
+    }
     if (c & CAM_SAVED) {
         if (CAM.err[0])
             toast("%s", CAM.err);
@@ -294,6 +347,45 @@ static void apps_events(void)
     }
     if ((g || m) && G.view == V_MAP)
         G.dirty |= DIRTY_FULL;
+}
+
+/* what is on each disk */
+static void storage_count(void)
+{
+    static volume_t v[MAX_VOLUMES];
+    const char *m[MAX_VOLUMES];
+    int n = 0;
+    while (n < MAX_VOLUMES && nth_volume(n, &v[n])) {
+        m[n] = v[n].mnt;
+        n++;
+    }
+    storage_scan(m, n, G.data_dir);
+}
+
+/* its page, on every board */
+static int storage_tick(int timeout)
+{
+    int64_t now = now_ms();
+    static int64_t st_at, st_scan;
+    static int st_was;
+    int st = app_seen(V_DEVICES) || (app_seen(V_SETTINGS) && G.dr.set_page == SP_STORAGE);
+    if (st && (!st_was || storage_changed))
+        st_at = 0;
+    if (st && !st_was)
+        st_scan = 0;
+    st_was = st;
+    if (st && now >= st_at) { /* the memory changes all the time */
+        st_at = now + (storage_busy() ? 500 : 3000);
+        if ((now >= st_scan || storage_changed) && !storage_busy()) {
+            st_scan = now + 60000;
+            storage_changed = 0;
+            storage_count();
+        }
+        G.dirty |= DIRTY_FULL;
+    }
+    if (st)
+        timeout = MIN(timeout, (int)MAX(st_at - now, 1));
+    return timeout;
 }
 
 static int apps_tick(int timeout)
@@ -336,17 +428,24 @@ static int apps_tick(int timeout)
         } else if (d->cam_ring)
             timeout = MIN(timeout, 100);
     }
+    if (!app_seen(V_MAP)) {
+        MAP.moving = 0; /* the screen may have gone dark under two fingers */
+        map_leave();    /* nothing is fetched for a map that nobody sees, also during guidance */
+    }
     /* the receiver goes on for a moment: to start it again takes time */
-    if (app_seen(V_MAP)) {
+    timeout = map_tick(timeout);
+    if (app_seen(V_MAP) || (map_guiding() && !PH.dark)) {
         gps_until = now + 20000;
         gps_on(1);
+        if (gps_tick())
+            timeout = MIN(timeout, 100);
         static int fresh;
         int f = GPS.at && now - GPS.at < 30000;
         if (f != fresh) {
             fresh = f;
             G.dirty |= DIRTY_FULL;
         }
-    } else if (GPS.on && now > gps_until)
+    } else if (GPS.on && (PH.dark || now > gps_until)) /* dark: at once, the phone may sleep before the moment is over */
         gps_on(0);
     return timeout;
 }

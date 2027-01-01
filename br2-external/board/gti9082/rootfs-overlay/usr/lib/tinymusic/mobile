@@ -3,9 +3,9 @@
 #   mobile up INTERFACE ADDRESS [DNS...]    |    mobile down INTERFACE
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 IF=$2
-resolv() {
-	cat /tmp/resolv.conf.* > /tmp/resolv.conf.new 2>/dev/null
-	mv /tmp/resolv.conf.new /tmp/resolv.conf
+resolv() { # the new file has a name that the * does not find: cat would read what it writes, for ever
+	cat /tmp/resolv.conf.* > /tmp/.resolv.$$ 2>/dev/null
+	mv /tmp/.resolv.$$ /tmp/resolv.conf
 }
 case "$1" in
 up)

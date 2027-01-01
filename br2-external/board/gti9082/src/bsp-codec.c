@@ -238,7 +238,13 @@ static void session(const msg_t *o, uint8_t *mem, size_t bufsz)
     memset(have, 0, sizeof have);
     UNLOCK(lk);
     unsigned long th;
-    pthread_create(&th, NULL, reader, NULL);
+    if (pthread_create(&th, NULL, reader, NULL)) { /* without it nobody would ever say that it is over */
+        say("codec: no thread for the player's messages");
+        reply('x', -1, 0, 0, 0);
+        A.stop(k);
+        A.del(k);
+        return;
+    }
     int w = o->a, h = o->b, st = w, sl = h, half = o->c == 2, err = 0, still = 0;
     long npic = 0;
     int64_t copy = 0;
@@ -353,6 +359,7 @@ static void session(const msg_t *o, uint8_t *mem, size_t bufsz)
     while (!quit)
         pthread_cond_wait(&cv, &lk);
     UNLOCK(lk);
+    pthread_join(th, NULL); /* or its stack stays, 1 MB for every video */
     A.stop(k);
     A.del(k);
     if (err)

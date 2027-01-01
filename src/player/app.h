@@ -14,6 +14,8 @@
 #include "input.h"
 #include "library.h"
 #include "map.h"
+#include "route.h"
+#include "storage.h"
 #include "phone.h"
 #include "photos.h"
 #include "settings.h"
@@ -72,10 +74,13 @@ enum {
     A_D_STAR, A_D_MESSAGE, A_D_THREAD, A_D_NEWMSG, A_D_SEND, A_D_RESEND, A_D_PICK, A_D_SIM, A_D_DIALOG, A_D_FOLDER_UP,
     A_D_SHEET, A_D_ADDNUM, A_D_SAVEQ,
     A_D_MUSIC, A_D_MUALBUM, A_D_MUPLAY, A_D_MUSHUFFLE, A_D_MUARTIST, A_D_MUSEARCH, A_D_MUHEART, A_D_MULYRICS,
-    A_D_CAM, A_D_PHOTO, A_D_PHOTOV, A_D_PHBTN, A_D_MAP, A_D_MAPBTN,
+    A_D_CAM, A_D_PHOTO, A_D_PHOTOV, A_D_PHBTN, A_D_MAP, A_D_MAPBTN, A_D_MAPROW, A_D_MAPGO,
 };
 /* text fields of the Android layout */
-enum { FD_NONE, FD_APPS, FD_CONTACT, FD_TO, FD_DRAFT, FD_NAME, FD_PIN, FD_SONGS, FD_APN, FD_COUNT };
+enum { FD_NONE, FD_APPS, FD_CONTACT, FD_TO, FD_DRAFT, FD_NAME, FD_PIN, FD_SONGS, FD_APN, FD_MAP, FD_COUNT };
+/* what is open on the map, and its buttons (A_D_MAPGO) */
+enum { MS_NONE, MS_FOUND, MS_PLACE, MS_ROUTE, MS_STEPS };
+enum { MG_BACK, MG_CLOSE, MG_WAY, MG_FROM, MG_CAR, MG_GO = MG_CAR + ROUTE_WAYS, MG_STEPS, MG_END };
 /* the pages of the Music app (A_D_MUSIC) */
 enum { MU_HOME, MU_SONGS, MU_ALBUMS };
 #define FAV_NAME "Favourites" /* the playlist of the heart in the player */
@@ -217,6 +222,11 @@ typedef struct {
     int tap_x, tap_y, pan_y;
     /* map */
     int map_follow;       /* the middle goes where the phone goes */
+    int map_sheet, map_way; /* MS_, ROUTE_ */
+    int map_from_set;     /* the way begins at map_from and not here */
+    spot_t map_to, map_from;
+    int64_t map_asked;    /* the last request for a way */
+    char map_words[200];  /* searched for */
     int hk, hs0, lx;      /* the one under the finger */
     float vx, hfling;
     int64_t hfling_t;

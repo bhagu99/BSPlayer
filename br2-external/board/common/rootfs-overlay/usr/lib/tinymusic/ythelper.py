@@ -29,6 +29,8 @@ so FFmpeg only needs plain HTTP.
 """
 
 import os
+import select
+import socket
 import sys
 import threading
 import time
@@ -82,6 +84,19 @@ try:
 except Exception as e:  # no usable yt-dlp: still answer, with errors
     yt_dlp = None
     YTDLP_VERSION = 'missing (%s)' % e
+
+# IPv4 first, IPv6 only when there is nothing else. 1.16.0 on the phone: the router's
+# IPv6 was dead, and each request tried eight such addresses for 17 s before the first
+# one that works; a video took 80 s to open. YouTube also binds a stream's address to
+# the one that asked for it, so that the two must not be mixed.
+_getaddrinfo = socket.getaddrinfo
+
+
+def _v4_first(*a, **k):
+    return sorted(_getaddrinfo(*a, **k), key=lambda r: r[0] != socket.AF_INET)
+
+
+socket.getaddrinfo = _v4_first
 
 _out_lock = threading.Lock()
 
@@ -255,8 +270,15 @@ def do_search(req, kind, query):
 # the group that worked is tried first next time. None: yt-dlp's own choice.
 # Every name must exist in the yt-dlp in use (extractor/youtube/_base.py
 # INNERTUBE_CLIENTS); unknown names are skipped by yt-dlp with a warning.
-CLIENT_GROUPS = [('visionos',), None, ('android_vr', 'ios_producer'), ('tv', 'tv_simply'),
+# Measured again on 2027-01-01 (phone and PC, same version): about one address in
+# seven of visionos gives its first megabyte only and 403 Forbidden for the rest,
+# whatever the size of the piece; of ios_producer none of 35, and it answers in
+# half the time (3.5 s on the GT-I9082). It has the same pictures and AAC, but no
+# Opus: for that visionos is asked first (OPUS_GROUP). android_vr: one small
+# format, mostly refused.
+CLIENT_GROUPS = [('ios_producer',), ('visionos',), None, ('android_vr',), ('tv', 'tv_simply'),
                  ('web_safari', 'mweb')]
+OPUS_GROUP = 1
 _good_group = 0
 
 # Last resort when YouTube blocks the connection itself: cookies of a browser
@@ -311,13 +333,15 @@ def cookie_file():
         return None
 
 
-def extract_video(url, fmt, skip=()):
+def extract_video(url, fmt, skip=(), prefer=None):
     """yt-dlp's info for one video, trying other clients on a bot check.
     Returns (info, the index of the client group that gave it); skip names
-    groups not to ask (their streams were refused)."""
+    groups not to ask (their streams were refused), prefer the one to ask first."""
     global _good_group
     cookies = cookie_file()
     order = [_good_group] + [i for i in range(len(CLIENT_GROUPS)) if i != _good_group]
+    if prefer is not None:
+        order.sort(key=lambda i: i != prefer)
     order = [i for i in order if i not in skip]
     last = RuntimeError('YouTube refuses the streams of every client')
     first = True
@@ -342,34 +366,47 @@ def extract_video(url, fmt, skip=()):
                 last = e     # report the bot check if there was one
             first = False
             continue
-        if i != _good_group and not skip:
+        if i != _good_group and not skip and prefer is None:
             log('clients %s work: using them first from now on' % (CLIENT_GROUPS[i] or 'default',))
             _good_group = i
         return info, i
     raise last
 
 
+LOOK_AT = 2 * 1024 * 1024       # beyond what a limited address gives (1 MB)
+
+
 def stream_refused(f, headers):
-    """None when the first byte of a stream can be read, else the error text.
+    """None when a stream can be read, else the error text.
     1.14.7 report: YouTube sometimes answers 403 Forbidden for an address it
-    has just given, at the first byte and for as long as it is asked. The
-    player then waited about 30 s before it asked for the video again."""
+    has just given, for as long as it is asked. The player then waited about
+    30 s before it asked for the video again. Up to 1.15.0 this read the first
+    byte: an address that is limited to its first megabyte passed, and the
+    player waited after all. One byte further on tells both."""
     h = dict(headers)
     h.setdefault('User-Agent', UA)
-    h['Range'] = 'bytes=0-0'
+    size = f.get('filesize') or 0
+    at = min(size - 1, LOOK_AT) if size > 0 else LOOK_AT
     err = None
-    for attempt in range(2):
+    for attempt in range(3):
+        if err:
+            time.sleep(1)
+        h['Range'] = 'bytes=%d-%d' % (at, at)
         try:
             with urllib.request.urlopen(urllib.request.Request(f.get('url'), headers=h), timeout=10) as r:
                 r.read(1)
             return None
         except urllib.error.HTTPError as e:
-            err = 'HTTP %d %s' % (e.code, e.reason)
+            if e.code == 416 and at:
+                at = 0          # shorter than that
+                continue
             if e.code != 403:
                 return None     # not this fault: the player's own reading deals with it
+            if err:
+                return err
+            err = 'HTTP %d %s at byte %d' % (e.code, e.reason, at)
         except Exception:
             return None         # a slow or broken connection is not a refusal
-        time.sleep(1)
     return err
 
 
@@ -388,14 +425,16 @@ def _wait_available(vid, info, fmts):
 _refused = {}      # client group -> times in a row its streams were refused
 
 
-def extract_playable(vid, fmt):
-    """extract_video, then a look at the first byte of each stream: when
-    YouTube refuses one, the next group of clients is asked at once."""
+def extract_playable(vid, fmt, prefer=None):
+    """extract_video, then a look at each stream: when YouTube refuses one,
+    the next group of clients is asked at once. The preferred clients are asked
+    twice: only some of their addresses are bad, and no others have that sound."""
     skip = []
     kept = None
+    asked_twice = False
     while True:
         try:
-            info, group = extract_video('https://www.youtube.com/watch?v=' + vid, fmt, skip)
+            info, group = extract_video('https://www.youtube.com/watch?v=' + vid, fmt, skip, prefer)
         except Exception:
             if kept is None:
                 raise
@@ -414,7 +453,7 @@ def extract_playable(vid, fmt):
                 break
         if not bad:
             global _good_group
-            if skip:
+            if skip and prefer is None:
                 log('%s: streams of clients %s can be read' % (vid, CLIENT_GROUPS[group] or 'default'))
                 if _refused.get(_good_group, 0) >= 2:
                     log('clients %s were refused twice in a row: using %s first from now on'
@@ -423,13 +462,18 @@ def extract_playable(vid, fmt):
             _refused[group] = 0
             info['bsp_group'] = group
             return info
-        _refused[group] = _refused.get(group, 0) + 1
-        log('%s: YouTube refuses the stream it gave to clients %s, %s; asking other clients'
-            % (vid, CLIENT_GROUPS[group] or 'default', bad))
+        if prefer is None:
+            _refused[group] = _refused.get(group, 0) + 1
+        again = group == prefer and not asked_twice
+        log('%s: YouTube refuses the stream it gave to clients %s, %s; asking %s'
+            % (vid, CLIENT_GROUPS[group] or 'default', bad, 'them again' if again else 'other clients'))
         if kept is None:
             info['bsp_group'] = group
             kept = info
-        skip.append(group)
+        if again:
+            asked_twice = True
+        else:
+            skip.append(group)
 
 
 # Sound-only formats (YouTube Music) per quality setting. YouTube offers
@@ -457,17 +501,19 @@ def do_resolve(req, vid, mode, maxh, aq='normal'):
         fmt = ('bestvideo[vcodec^=avc1][height<=%d][fps<=30]+bestaudio[ext=m4a]/'
                'bestvideo[vcodec^=avc1][height<=%d]+bestaudio[ext=m4a]/'
                'bestvideo[height<=%d]+bestaudio/best[height<=%d]/best' % (h, h, h, h))
-    info = extract_playable(vid, fmt)
+    opus = mode == 'audio' and aq == 'high'
+    info = extract_playable(vid, fmt, OPUS_GROUP if opus else None)
     if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming'):
         raise RuntimeError('live streams cannot be played')
     fmts = info.get('requested_formats') or [info]
     vurl = aurl = '-'
+    family = {'lock': threading.Lock(), 'streams': []}     # picture and sound of one answer
     for f in fmts:
         has_v = f.get('vcodec') not in (None, 'none')
         has_a = f.get('acodec') not in (None, 'none')
         u = PROXY.register(f.get('url'), f.get('http_headers') or info.get('http_headers') or {},
                            f.get('filesize'),
-                           {'vid': vid, 'fmt': fmt, 'format_id': f.get('format_id'), 'group': info.get('bsp_group')})
+                           {'vid': vid, 'fmt': fmt, 'format_id': f.get('format_id'), 'group': info.get('bsp_group')}, family)
         if mode == 'audio':
             aurl = u
             break
@@ -551,8 +597,9 @@ class Proxy:
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
-    def register(self, url, headers, size, again=None):
-        """again: what to ask YouTube for when it refuses this address later"""
+    def register(self, url, headers, size, again=None, family=None):
+        """again: what to ask YouTube for when it refuses this address later;
+        family: the streams that get their new addresses together"""
         if not url:
             return '-'
         with self.lock:
@@ -560,8 +607,11 @@ class Proxy:
             tok = 's%d' % self.n
             h = dict(headers)
             h.setdefault('User-Agent', UA)
-            self.streams[tok] = {'url': url, 'headers': h, 'size': size or 0, 'again': again,
-                                 'given': time.time(), 'renewals': 0, 'renew_lock': threading.Lock()}
+            family = family or {'lock': threading.Lock(), 'streams': []}
+            s = {'url': url, 'headers': h, 'size': size or 0, 'again': again,
+                 'given': time.time(), 'renewals': 0, 'family': family}
+            family['streams'].append(s)
+            self.streams[tok] = s
             if len(self.streams) > 64:      # forget the oldest
                 for k in sorted(self.streams, key=lambda k: int(k[1:]))[:len(self.streams) - 64]:
                     del self.streams[k]
@@ -581,19 +631,30 @@ def _upstream(s, start, end):
 RENEWALS = 4        # new addresses asked for one stream, at most
 
 
-def _renew(s, refused_url):
+def _closed(sock):
+    """the player has gone: it stopped the video or moved to another place"""
+    try:
+        return bool(select.select([sock], [], [], 0)[0]) and not sock.recv(1, socket.MSG_PEEK)
+    except OSError:
+        return True
+
+
+def _renew(s, refused_url, gone=lambda: False):
     """YouTube refuses the address of this stream (403 Forbidden): ask for the
     video again and go on with the new address of the same format, which has
     the same bytes. 1.14.8 on the box: an address that passed the look at its
     first byte was refused when the player read it; the player then waited
-    50 s, or gave up after 150 s. True when there is a new address to try."""
+    50 s, or gave up after 150 s. Picture and sound get theirs from the same
+    answer, and nobody is asked for a video that was closed meanwhile (three
+    of those at once kept the phone busy for a minute). True when there is a
+    new address to try."""
     a = s.get('again')
     if not a or yt_dlp is None:
         return False
-    with s['renew_lock']:
+    with s['family']['lock']:
         if s['url'] != refused_url:
-            return True                 # another reader of this stream already did it
-        if s['renewals'] >= RENEWALS:
+            return True                 # another reader of this video already did it
+        if gone() or s['renewals'] >= RENEWALS:
             return False
         s['renewals'] += 1
         # first the clients that gave it (most refusals are one bad address),
@@ -601,23 +662,33 @@ def _renew(s, refused_url):
         order = [None] if s['renewals'] == 1 else []
         order += [[a['group']]] if a.get('group') is not None else [[]]
         for skip in order:
+            if gone():
+                return False
             try:
                 info, group = extract_video('https://www.youtube.com/watch?v=' + a['vid'], a['fmt'],
                                             skip if skip is not None else ())
             except Exception as e:
                 log('%s: no new address: %s' % (a['vid'], str(e)[:200]))
                 continue
-            for f in info.get('requested_formats') or [info]:
-                if f.get('format_id') == a['format_id'] and f.get('url') and f.get('url') != refused_url:
-                    h = dict(f.get('http_headers') or info.get('http_headers') or {})
-                    h.setdefault('User-Agent', UA)
-                    _wait_available(a['vid'], info, [f])
-                    s['headers'] = h
-                    s['url'] = f.get('url')
-                    s['given'] = time.time()
-                    log('%s: new address for format %s from clients %s (number %d for this stream)'
-                        % (a['vid'], a['format_id'], CLIENT_GROUPS[group] or 'default', s['renewals']))
-                    return True
+            new = {f.get('format_id'): f for f in info.get('requested_formats') or [info] if f.get('url')}
+            f = new.get(a['format_id'])
+            if f and f['url'] != refused_url:
+                _wait_available(a['vid'], info, [f])
+                err = stream_refused(f, f.get('http_headers') or info.get('http_headers') or {})
+                if err:
+                    log('%s: the new address of clients %s is refused, too: %s' % (a['vid'], CLIENT_GROUPS[group] or 'default', err))
+                    continue
+                for m in s['family']['streams']:
+                    g = new.get((m.get('again') or {}).get('format_id'))
+                    if g:
+                        h = dict(g.get('http_headers') or info.get('http_headers') or {})
+                        h.setdefault('User-Agent', UA)
+                        m['headers'] = h
+                        m['url'] = g['url']
+                        m['given'] = time.time()
+                log('%s: new address for format %s from clients %s (number %d for this stream)'
+                    % (a['vid'], a['format_id'], CLIENT_GROUPS[group] or 'default', s['renewals']))
+                return True
             log('%s: clients %s no longer give format %s' % (a['vid'], CLIENT_GROUPS[group] or 'default', a['format_id']))
         return False
 
@@ -705,7 +776,7 @@ class _Handler(BaseHTTPRequestHandler):
                             % (pos, e, a.get('vid', '?'), a.get('format_id', '?'), time.time() - s['given'],
                                CLIENT_GROUPS[a['group']] or 'default' if a.get('group') is not None else '?'))
                         if isinstance(e, urllib.error.HTTPError) and e.code == 403:
-                            if not _renew(s, asked):
+                            if not _renew(s, asked, lambda: _closed(self.connection)):
                                 raise
                             continue        # the same place, at the new address
                         if attempt == 2:

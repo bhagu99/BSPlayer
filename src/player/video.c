@@ -653,6 +653,16 @@ static void noop_free(void *opaque, uint8_t *data)
     (void)data;
 }
 
+/* Nothing is seen through a video. Pixels that go straight to a screen's memory
+ * need 255 in the alpha byte there; FFmpeg keeps the one of the source. */
+static void alpha_full(const AVFrame *f, uint32_t *px, int w, int h)
+{
+    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get((enum AVPixelFormat)f->format);
+    if (d && (d->flags & AV_PIX_FMT_FLAG_ALPHA))
+        for (size_t i = 0, n = (size_t)w * (size_t)h; i < n; i++)
+            px[i] |= 0xFF000000u;
+}
+
 /* scales the (cx, cy, cw, ch) part of f to dw x dh BGRA pixels in dst */
 static int convert(conv_t *cv, const AVFrame *f, int cx, int cy, int cw, int ch, uint32_t *dst, int dw, int dh)
 {
@@ -691,11 +701,14 @@ static int convert(conv_t *cv, const AVFrame *f, int cx, int cy, int cw, int ch,
     int r = d->buf[0] ? sws_scale_frame(cv->sws, d, cv->src) : -1;
     av_frame_unref(d);
     av_frame_unref(cv->src);
+    alpha_full(f, dst, dw, dh);
     return r < 0 ? -1 : 0;
 #else
     uint8_t *dd[4] = { (uint8_t *)dst, NULL, NULL, NULL };
     int dl[4] = { dw * 4, 0, 0, 0 };
-    return sws_scale(cv->sws, (const uint8_t *const *)planes, f->linesize, 0, ch, dd, dl) > 0 ? 0 : -1;
+    int r = sws_scale(cv->sws, (const uint8_t *const *)planes, f->linesize, 0, ch, dd, dl);
+    alpha_full(f, dst, dw, dh);
+    return r > 0 ? 0 : -1;
 #endif
 }
 
@@ -2027,8 +2040,8 @@ int video_decode_test(const char *path)
     int rot = media_stream_rotation(st);
     double t0 = fmt->start_time != AV_NOPTS_VALUE ? fmt->start_time / (double)AV_TIME_BASE : 0;
     double dur = media_duration(fmt, vi);
-    long frames = 0, apkts = 0, converted = 0;
-    int64_t c0 = now_ms();
+    long frames = 0, apkts = 0, converted = 0, back = 0, through = 0, large = 0;
+    int64_t c0 = now_ms(), prev = AV_NOPTS_VALUE;
     for (;;) {
         int r = av_read_frame(fmt, pkt), e;
         if (r >= 0 && pkt->stream_index == ai)
@@ -2036,14 +2049,21 @@ int video_decode_test(const char *path)
     again:
         e = r < 0 ? dec_send(&d, NULL) : pkt->stream_index == vi ? dec_send(&d, pkt) : 0;
         while (dec_receive(&d, f) == 0) {
+            int64_t ts = f->best_effort_timestamp;
+            back += ts != AV_NOPTS_VALUE && prev != AV_NOPTS_VALUE && ts <= prev;
+            prev = ts;
+            large += f->width > st->codecpar->width || f->height > st->codecpar->height;
             if (lim) {
                 int w, h;
                 frames++;
                 converted += render_frame(&d.cv, f, rot, 800, 480, VFIT_FIT, &px, &cap, &w, &h) == 0;
             } else if (frames++ % 10 == 0) { /* every conversion path: fit, fill, stretch */
                 int w, h;
-                if (render_frame(&d.cv, f, rot, 640, 360, (int)(frames / 10 % VFIT_COUNT), &px, &cap, &w, &h) == 0)
+                if (render_frame(&d.cv, f, rot, 640, 360, (int)(frames / 10 % VFIT_COUNT), &px, &cap, &w, &h) == 0) {
                     converted++;
+                    for (int i = 0; i < w * h; i++)
+                        through += px[i] < 0xFF000000u;
+                }
             }
             av_frame_unref(f);
         }
@@ -2107,7 +2127,13 @@ int video_decode_test(const char *path)
            converted, secs > 0.001 && dur > 0 ? dur / secs : 0.0, seek_ok ? "ok" : "FAILED", target, landed,
            ai >= 0 ? avcodec_get_name(fmt->streams[ai]->codecpar->codec_id) : "none", apkts, ntext, nsub, ncues,
            cue);
-    ret = frames > 0 && converted > 0 && seek_ok ? 0 : 1;
+    if (back && d.ph) /* FFmpeg's decoder only says what is in the file */
+        printf("FAIL %ld pictures of the phone's decoder have a time before the one shown before them\n", back);
+    if (large)
+        printf("FAIL %ld pictures are larger than the video says: the rest of their blocks of 16 shows\n", large);
+    if (through)
+        printf("FAIL pictures with holes\n");
+    ret = frames > 0 && converted > 0 && seek_ok && !(back && d.ph) && !large && !through ? 0 : 1;
 out:
     free(px);
     conv_free(&d.cv);

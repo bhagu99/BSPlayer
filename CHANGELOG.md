@@ -26,11 +26,22 @@ were tried with a test server only.**
 - Wi-Fi with the networks saved in Android, and mobile data of either SIM (off until it is
   switched on; the access point can be changed).
 - **Videos use the phone's decoder chip** and go straight to the screen, turned or not.
+  In the first three seconds of a 1080p video, while the controls are shown over it, about one picture in
+  three is missing; after that, and in smaller videos, none.
 - **Camera** (back and front, flash, self-timer, volume key as shutter) and **Photos**.
-- **Map** with your position. Map pictures come from OpenStreetMap over the internet and are
-  kept on the phone (up to 150 MB). The position itself was not found yet: untested outdoors.
-- **Bluetooth** for headsets, speakers and cars: music with titles and keys, and calls. Switching on,
-  searching and pairing work; music and calls are not yet confirmed with a headset.
+- **Map** with your position, moved with one finger and made larger with two. Map pictures come from
+  OpenStreetMap over the internet and are kept on the phone (up to 150 MB). The position itself was
+  not found yet: untested outdoors.
+- **Search and navigation on the map:** places and streets by name, a place chosen with a finger that
+  rests on the map, the way by car, bicycle or on foot with its steps, and guidance with the next turn,
+  the time of arrival and a new way when you leave it. No voice: a banner and the vibrator. It needs
+  the internet: the search (Photon by komoot) gets your words and about where the map is, the route
+  service (FOSSGIS, OSRM) the start and the end of the way, and only when you ask for one. Guidance is
+  not tried on a road yet.
+- **Storage and memory** (Android layout): how much of each disk is used and free, by music, videos,
+  photos and the rest, and the working memory.
+- **Bluetooth** for headsets, speakers and cars: music with titles and keys, and calls. Music is
+  confirmed with one speaker; calls are not yet confirmed with a headset.
 - **Standby:** five seconds after the screen goes off the phone may sleep, when no music plays and
   nothing is connected over Bluetooth. Calls, messages and the Home key wake it. Warnings at 15 and
   5 % battery, and a clean power-off when it is empty. How long the battery lasts is not measured yet.
@@ -39,6 +50,15 @@ were tried with a test server only.**
   song list with search, albums, queue, playlists, covers in every list, lyrics (from the song
   or from a `.lrc` file next to it, in time with the music) and a heart that fills the playlist
   *Favourites*.
+- **All boards: YouTube videos that hang for up to 80 s or do not start.** Two causes, both measured:
+  - About one stream address in seven of the kind asked for first gave its first megabyte and
+    `403 Forbidden` for the rest. The check read only the first byte and did not see it. Now a kind is
+    asked first of which none of 35 was refused and which answers in half the time; each address is
+    checked beyond the first megabyte; picture and sound get a new one together; and nothing is asked
+    for a video that was closed.
+  - IPv6 was tried first. Where it does not work (the phone, now and then), each request waited 17 s.
+    IPv4 comes first now, and the phone uses IPv6 on Wi-Fi only in a network without IPv4.
+  - On the phone: 10 of 10 videos and songs, videos ready in 4 to 9 s.
 - **All boards: a video can be turned** to either side or upside down: the round button next to
   *Options* in the video player, *Options > Turn the picture*, or the key R. The choice is kept.
   A turned picture is drawn by the processor, without the video layer.
@@ -46,6 +66,9 @@ were tried with a test server only.**
   in one step, turned or not, which took 4 ms instead of 17 to 20 ms on the phone, and the
   decoder gives way to the thread that shows the pictures.
 - **All boards:** the Android layout can be chosen in *Settings > Layout*.
+- Android layout: a button pressed for longer than half a second works like a short tap; it did nothing before.
+- **All boards:** the screen no longer stands still for two seconds when the Wi-Fi service ends, as it does
+  when Wi-Fi is switched off on the phone.
 - **All boards:** files copied to or deleted from a drive show up by themselves, without
   "Search for new music and videos".
 - **All boards:** the page *Touch screen test* is gone. Touch screens still get their

@@ -50,7 +50,7 @@ static int put(const void *p, size_t n)
         ssize_t k = send(C.fd, b, n, MSG_NOSIGNAL);
         if (k < 0 && errno == EINTR)
             continue;
-        if (k <= 0)
+        if (k <= 0) /* also when the helper has not read for long: the screen does not wait for it */
             return -1;
         b += k;
         n -= (size_t)k;
@@ -104,7 +104,8 @@ void cam_open(int front)
     C.mem = mmap(NULL, (size_t)NBUF * BUFSZ, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
     if (C.mem == MAP_FAILED)
         C.mem = NULL;
-    C.fd = C.mem ? socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0) : -1;
+    /* not blocking: while the helper hangs in its driver only a few more can connect, the next one would wait for ever */
+    C.fd = C.mem ? socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0) : -1;
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     strcpy(a.sun_path + 1, "bspcam");
     msg_t m = { .op = 'O', .a = front, .b = CAM.flash, .size = BUFSZ };

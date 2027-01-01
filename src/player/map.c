@@ -8,7 +8,9 @@
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
+#include <signal.h>
 #include <spawn.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +27,7 @@
 
 #define SERVER "https://tile.openstreetmap.org"
 #define AGENT "MapViewer/1.0"
-enum { KEEP = 40, WANT = 40, BATCH = 4, OLD_DAYS = 60, DISK_MB = 150 };
+enum { KEEP = 40, WANT = 40, BATCH = 12, OLD_DAYS = 60, DISK_MB = 150, KEEP_MB = 42 };
 extern char **environ;
 
 map_t MAP = { .lat = 20, .lon = 78, .z = 4 };
@@ -37,9 +39,14 @@ typedef struct {
 typedef struct {
     key_ k;
     uint32_t *px;
-    int ts;
+    int ts, old; /* old: there is a newer one in its file */
     unsigned used;
 } tile_t;
+typedef struct {
+    key_ k;
+    int tries;
+    int64_t after; /* not asked for again before */
+} miss_;
 static struct {
     pthread_mutex_t lk;
     pthread_cond_t load, fetch;
@@ -47,10 +54,11 @@ static struct {
     char dir[600];
     tile_t t[KEEP];
     unsigned clock;
-    key_ want[WANT], miss[WANT];
+    key_ want[WANT];
+    miss_ miss[WANT];
     int nwant, nmiss;
     int64_t retry; /* nothing is fetched before */
-    int busy, failed, nbroken;
+    int busy, failed, nbroken, refused;
 } M = { .lk = PTHREAD_MUTEX_INITIALIZER, .load = PTHREAD_COND_INITIALIZER, .fetch = PTHREAD_COND_INITIALIZER, .fd = -1 };
 
 static int same(key_ a, key_ b)
@@ -107,14 +115,32 @@ static void put(key_ k, uint32_t *px, int ts) /* locked */
     for (int i = 0; i < KEEP && !v; i++)
         if (!M.t[i].px)
             v = &M.t[i];
-    if (!v) {
-        v = &M.t[0];
-        for (int i = 1; i < KEEP; i++)
-            if (M.t[i].used < v->used)
-                v = &M.t[i];
+    if (!v) { /* the oldest one; what was only drawn in place of another goes before the squares of the screen */
+        int64_t least = INT64_MAX;
+        for (int i = 0; i < KEEP; i++) {
+            int64_t u = M.t[i].used;
+            for (int j = 0; j < M.nwant; j++)
+                u |= same(M.want[j], M.t[i].k) ? 1LL << 40 : 0;
+            if (u < least)
+                least = u, v = &M.t[i];
+        }
     }
     free(v->px);
-    *v = (tile_t){ k, px, ts, M.clock };
+    *v = (tile_t){ k, px, ts, 0, M.clock };
+    for (;;) { /* not more than KEEP_MB, but what is on the screen stays */
+        size_t all = 0;
+        tile_t *o = NULL;
+        for (int i = 0; i < KEEP; i++)
+            if (M.t[i].px) {
+                all += (size_t)M.t[i].ts * (size_t)M.t[i].ts * 4;
+                if (&M.t[i] != v && M.t[i].used != M.clock && (!o || M.t[i].used < o->used))
+                    o = &M.t[i];
+            }
+        if (all <= KEEP_MB * 1000000u || !o)
+            break;
+        free(o->px);
+        o->px = NULL;
+    }
 }
 
 static void *loader(void *u)
@@ -127,8 +153,8 @@ static void *loader(void *u)
             tile_t *t = find(M.want[i]);
             int miss = 0;
             for (int j = 0; j < M.nmiss; j++)
-                miss |= same(M.miss[j], M.want[i]);
-            if ((!t || t->ts != ts) && !miss)
+                miss |= same(M.miss[j].k, M.want[i]);
+            if ((!t || t->ts != ts || t->old) && !miss)
                 got = i;
         }
         if (got < 0) {
@@ -165,7 +191,7 @@ static void *loader(void *u)
                 LOG("map: a square cannot be read");
         }
         if ((!o || old) && M.nmiss < WANT) {
-            M.miss[M.nmiss++] = k;
+            M.miss[M.nmiss++] = (miss_){ .k = k };
             pthread_cond_signal(&M.fetch);
         }
     }
@@ -218,34 +244,75 @@ static void tidy(void) /* not more than DISK_MB */
     free(v);
 }
 
+/* a PNG that is whole ends like this */
+static int whole(const char *f)
+{
+    unsigned char e[8] = "";
+    FILE *p = fopen(f, "rbe");
+    int ok = p && fseek(p, -8, SEEK_END) == 0 && fread(e, 1, 8, p) == 8 && !memcmp(e, "IEND\xAE\x42\x60\x82", 8);
+    if (p)
+        fclose(p);
+    return ok;
+}
+
+static void have(key_ k) /* locked: its file is there */
+{
+    for (int j = 0; j < M.nmiss; j++)
+        if (same(M.miss[j].k, k)) {
+            M.miss[j] = M.miss[--M.nmiss];
+            break;
+        }
+    tile_t *t = find(k);
+    if (t)
+        t->old = 1; /* loaded again */
+    pthread_cond_signal(&M.load);
+}
+
+/* One curl fetches all that is missing over a few kept connections; each square is shown as soon as its file is
+ * whole. When the map has moved on and none of the rest is on the screen, curl is stopped. */
 static void *fetcher(void *u)
 {
     (void)u;
+    int added = 0; /* since the folder was tidied */
     tidy();
     pthread_mutex_lock(&M.lk);
     for (;;) {
         key_ k[BATCH];
         int n = 0;
-        int64_t now = now_ms();
-        for (int i = 0; i < M.nwant && n < BATCH && now >= M.retry && !MAP.offline; i++) /* what is on the screen now */
+        int64_t now = now_ms(), next = INT64_MAX;
+        for (int i = 0; i < M.nwant && n < BATCH && !MAP.offline; i++) /* what is on the screen now */
             for (int j = 0; j < M.nmiss; j++)
-                if (same(M.want[i], M.miss[j]))
-                    k[n++] = M.want[i];
+                if (same(M.want[i], M.miss[j].k)) {
+                    int64_t at = MAX(M.retry, M.miss[j].after);
+                    if (now >= at)
+                        k[n++] = M.want[i];
+                    else
+                        next = MIN(next, at);
+                    break;
+                }
         if (!n) {
             if (M.busy) {
                 M.busy = 0;
                 wake();
             }
+            if (next == INT64_MAX) { /* all is there, or nobody looks at the map */
+                pthread_cond_wait(&M.fetch, &M.lk);
+                continue;
+            }
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_sec += now < M.retry ? 2 : 60;
+            ts.tv_sec += 1 + MIN(next - now, 10000) / 1000;
             pthread_cond_timedwait(&M.fetch, &M.lk, &ts);
             continue;
         }
         M.busy = 1;
         pthread_mutex_unlock(&M.lk);
+        if (added >= 500) { /* the phone is not started again for weeks; curl does not run now */
+            tidy();
+            added = 0;
+        }
         static char url[BATCH][100], out[BATCH][720];
-        char *a[40];
+        char *a[24 + 3 * BATCH];
         int c = 0;
         a[c++] = "curl";
         a[c++] = "-sf";
@@ -265,7 +332,7 @@ static void *fetcher(void *u)
         a[c++] = "1000000";
         a[c++] = "-Z";
         a[c++] = "--parallel-max";
-        a[c++] = "2";
+        a[c++] = "4";
         for (int i = 0; i < n; i++) {
             char f[700];
             name_of(f, sizeof f, k[i]);
@@ -277,40 +344,62 @@ static void *fetcher(void *u)
         }
         a[c] = NULL;
         pid_t pid;
-        int st = -1, ok = 0;
-        if (posix_spawnp(&pid, "curl", NULL, NULL, a, environ) == 0)
-            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-        int got[BATCH];
-        for (int i = 0; i < n; i++) {
-            struct stat s;
-            char f[700];
-            name_of(f, sizeof f, k[i]);
-            FILE *p = stat(out[i], &s) == 0 && s.st_size > 60 ? fopen(out[i], "rbe") : NULL;
-            unsigned char e[8] = ""; /* a PNG that is whole ends like this */
-            got[i] = p && fseek(p, -8, SEEK_END) == 0 && fread(e, 1, 8, p) == 8 && !memcmp(e, "IEND\xAE\x42\x60\x82", 8);
-            if (p)
-                fclose(p);
-            got[i] = got[i] && rename(out[i], f) == 0;
-            if (!got[i])
-                unlink(out[i]);
-            ok += got[i];
-        }
-        pthread_mutex_lock(&M.lk);
-        for (int i = 0; i < n; i++)
-            for (int j = 0; j < M.nmiss && got[i]; j++)
-                if (same(M.miss[j], k[i])) {
-                    M.miss[j] = M.miss[--M.nmiss];
-                    tile_t *t = find(k[i]);
-                    if (t)
-                        t->ts = 0; /* loaded again */
-                    break;
+        int st = -1, ok = 0, got[BATCH] = { 0 }, stopped = 0;
+        int run = posix_spawnp(&pid, "curl", NULL, NULL, a, environ) == 0;
+        for (int last = !run;; ) {
+            if (!last) {
+                usleep(30000);
+                pid_t r = waitpid(pid, &st, WNOHANG);
+                last = r == pid || (r < 0 && errno != EINTR);
+            }
+            int need = 0;
+            for (int i = 0; i < n; i++) {
+                char f[700];
+                if (got[i])
+                    continue;
+                name_of(f, sizeof f, k[i]);
+                if (whole(out[i]) && rename(out[i], f) == 0) {
+                    got[i] = 1;
+                    ok++;
+                    pthread_mutex_lock(&M.lk);
+                    have(k[i]);
+                    pthread_mutex_unlock(&M.lk);
+                    continue;
                 }
-        M.failed = !ok;
-        if (ok < n)
-            M.retry = MAX(M.retry, now_ms() + (ok ? 2000 : 10000));
-        if (!ok)
-            LOG("map: nothing could be fetched (%d)", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
-        pthread_cond_signal(&M.load);
+                if (last)
+                    unlink(out[i]);
+                pthread_mutex_lock(&M.lk);
+                for (int w = 0; w < M.nwant; w++)
+                    need |= same(M.want[w], k[i]);
+                pthread_mutex_unlock(&M.lk);
+            }
+            if (last)
+                break;
+            if (!need && ok < n && !stopped) {
+                stopped = 1;
+                kill(pid, SIGKILL);
+            }
+        }
+        added += ok;
+        pthread_mutex_lock(&M.lk);
+        if (!stopped) {
+            int why = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+            int few = ok || (why == 22 && n < 4); /* the server has answered, but not with all of them */
+            M.failed = !few;
+            now = now_ms();
+            if (!few) { /* 22: the server said no to everything, and is asked less and less often */
+                M.refused = why == 22 ? M.refused + 1 : 0;
+                M.retry = MAX(M.retry, now + (10000LL << MIN(M.refused, 5)));
+                LOG("map: nothing could be fetched (%d)", why);
+            } else
+                M.refused = 0;
+            for (int i = 0; i < n && few; i++) /* some are missing: those alone wait, each time longer */
+                for (int j = 0; j < M.nmiss && !got[i]; j++)
+                    if (same(M.miss[j].k, k[i])) {
+                        M.miss[j].after = now + (2000LL << MIN(M.miss[j].tries, 7));
+                        M.miss[j].tries++; /* not inside MIN(), which would count it twice */
+                    }
+        }
         wake();
     }
     return NULL;
@@ -372,9 +461,13 @@ static void place(double x, double y, double size, double *lat, double *lon)
     *lon = x / size * 360 - 180;
     *lat = 90 - 360 * atan(exp((y / size - 0.5) * 2 * M_PI)) / M_PI;
 }
+static int square(int ts) /* as two fingers left it */
+{
+    return MAP.k > 0 ? (int)(ts * MAP.k + 0.5) : ts;
+}
 static double size_of(int ts)
 {
-    return (double)ts * (double)(1 << MAP.z);
+    return (double)square(ts) * (double)(1 << MAP.z);
 }
 
 void map_xy(double lat, double lon, int ts, double *x, double *y)
@@ -399,68 +492,136 @@ void map_pan(double dx, double dy, int ts)
 }
 void map_zoom(int d, double dx, double dy, int ts)
 {
-    int z = CLAMP(MAP.z + d, MAP_ZMIN, MAP_ZMAX);
-    if (z == MAP.z)
+    double k = MAP.k > 0 ? MAP.k : 1;
+    int z = CLAMP(MAP.z + (d > 0 ? k < 0.95 ? 0 : d : k > 1.05 ? 0 : d), MAP_ZMIN, MAP_ZMAX); /* to the next whole step */
+    if (z == MAP.z && (MAP.k == 1 || (d > 0 && k >= 1))) /* at the last step, + must not make it smaller */
         return;
     map_pan(dx, dy, ts);
     MAP.z = z;
+    MAP.k = 1;
     map_pan(-dx, -dy, ts);
+}
+void map_at(double dx, double dy, int ts, double *lat, double *lon)
+{
+    double x, y, sz = size_of(ts);
+    world(MAP.lat, MAP.lon, sz, &x, &y);
+    place(fmod(x + dx + sz, sz), CLAMP(y + dy, 0, sz - 1), sz, lat, lon);
+}
+double map_origin(int ts, double *x, double *y)
+{
+    double sz = size_of(ts);
+    world(MAP.lat, MAP.lon, sz, x, y);
+    return sz;
+}
+void map_fit(double x0, double y0, double x1, double y1, int w, int h, int ts)
+{
+    double k = 0;
+    MAP.k = 1;
+    for (MAP.z = 17; MAP.z > MAP_ZMIN; MAP.z--) {
+        double sz = size_of(ts);
+        k = MIN(w / MAX((x1 - x0) * sz, 1), h / MAX((y1 - y0) * sz, 1));
+        if (k >= 1)
+            break;
+    }
+    MAP.k = CLAMP(k, 1, 1.4);
+    place((x0 + x1) / 2, (y0 + y1) / 2, 1, &MAP.lat, &MAP.lon);
 }
 double map_metre(int ts)
 {
     return size_of(ts) / (40075016.7 * cos(MAP.lat * M_PI / 180));
 }
 
-static void blit(uint32_t *dst, int stride, int w, int h, const uint32_t *src, int ts, int dx, int dy)
+/* A part of a square (sx, sy, sw in its pixels) on dw x dh pixels of the screen. Same size: copied. */
+static void blit(uint32_t *dst, int stride, int w, int h, const tile_t *t, double sx, double sy, double sw, int dx, int dy, int dw, int dh)
 {
-    int x0 = MAX(0, -dx), x1 = MIN(ts, w - dx);
-    for (int y = MAX(0, -dy); y < ts && dy + y < h && x1 > x0; y++)
-        memcpy(dst + (size_t)(dy + y) * (size_t)stride + dx + x0, src + (size_t)y * (size_t)ts + x0, (size_t)(x1 - x0) * 4);
+    int x0 = MAX(0, -dx), x1 = MIN(dw, w - dx), y0 = MAX(0, -dy), y1 = MIN(dh, h - dy);
+    if (x1 <= x0 || y1 <= y0 || dw < 1 || dh < 1)
+        return;
+    int same_ = dw == t->ts && dh == t->ts && sw == t->ts;
+    uint32_t step = (uint32_t)(sw * 65536 / dw), from = (uint32_t)(sx * 65536) + step / 2;
+    for (int y = y0; y < y1; y++) {
+        uint32_t *o = dst + (size_t)(dy + y) * (size_t)stride + dx;
+        int r = MIN((int)(sy + (y + 0.5) * sw / dh), t->ts - 1);
+        const uint32_t *p = t->px + (size_t)r * (size_t)t->ts;
+        if (same_) {
+            memcpy(o + x0, p + x0, (size_t)(x1 - x0) * 4);
+            continue;
+        }
+        uint32_t u = from + step * (uint32_t)x0;
+        for (int x = x0; x < x1; x++, u += step)
+            o[x] = p[u >> 16];
+    }
 }
 
-void map_draw(uint32_t *dst, int stride, int w, int h, int ts, uint32_t none)
+/* two fingers: f = how much farther apart than before, around (x, y) from the middle */
+void map_scale(double f, double x, double y, int ts)
+{
+    map_pan(x, y, ts);
+    MAP.k = CLAMP((MAP.k > 0 ? MAP.k : 1) * f, MAP.z <= MAP_ZMIN ? 1 : 0.1, MAP.z >= MAP_ZMAX ? 1.4 : 10);
+    while (MAP.k > 1.4143 && MAP.z < MAP_ZMAX)
+        MAP.z++, MAP.k /= 2;
+    while (MAP.k < 0.7071 && MAP.z > MAP_ZMIN)
+        MAP.z--, MAP.k *= 2;
+    if (MAP.z >= MAP_ZMAX) /* a quick movement went past the last step: no giant or tiny squares */
+        MAP.k = MIN(MAP.k, 1.4143);
+    if (MAP.z <= MAP_ZMIN)
+        MAP.k = MAX(MAP.k, 1);
+    map_pan(-x, -y, ts);
+}
+
+void map_draw(uint32_t *dst, int stride, int w, int h, int ts0, uint32_t none)
 {
     start();
-    double cx, cy, sz = size_of(ts);
+    int ts = square(ts0);
+    double cx, cy, sz = size_of(ts0);
     world(MAP.lat, MAP.lon, sz, &cx, &cy);
     int64_t left = (int64_t)floor(cx) - w / 2, top = (int64_t)floor(cy) - h / 2;
     int n = 1 << MAP.z;
     pthread_mutex_lock(&M.lk);
     M.clock++;
-    M.ts = ts;
+    if (!MAP.moving || !M.ts)
+        M.ts = ts; /* made again in this size when the fingers are off */
     M.nwant = 0;
-    for (int64_t ty = top < 0 ? -1 : top / ts; ty * ts < top + h; ty++)
+    for (int64_t ty = top < 0 ? -((-top + ts - 1) / ts) : top / ts; ty * ts < top + h; ty++)
         for (int64_t tx = left < 0 ? -((-left + ts - 1) / ts) : left / ts; tx * ts < left + w; tx++) {
             int px = (int)(tx * ts - left), py = (int)(ty * ts - top);
             key_ k = { MAP.z, (int)(((tx % n) + n) % n), (int)ty };
             tile_t *t = NULL;
-            if (ty >= 0 && ty < n) {
+            int in = ty >= 0 && ty < n;
+            if (in) {
                 if (M.nwant < WANT)
                     M.want[M.nwant++] = k;
                 t = find(k);
             }
-            if (t && t->ts == ts) {
+            if (t) { /* maybe in another size */
                 t->used = M.clock;
-                blit(dst, stride, w, h, t->px, ts, px, py);
+                blit(dst, stride, w, h, t, 0, 0, t->ts, px, py, ts, ts);
                 continue;
             }
             /* not there yet: a part of a square of less detail */
             int up = 1;
-            for (t = NULL; ty >= 0 && ty < n && up <= 4 && k.z - up >= 0; up++) {
-                t = find((key_){ k.z - up, k.x >> up, k.y >> up });
-                if (t && t->ts == ts)
+            for (; in && up <= 4 && k.z - up >= 0; up++)
+                if ((t = find((key_){ k.z - up, k.x >> up, k.y >> up })))
                     break;
-                t = NULL;
-            }
-            int ox = t ? (k.x & ((1 << up) - 1)) * ts : 0, oy = t ? (k.y & ((1 << up) - 1)) * ts : 0;
-            if (t)
+            if (t) {
+                double part = (double)t->ts / (1 << up);
                 t->used = M.clock;
-            for (int y = MAX(0, -py); y < ts && py + y < h; y++) {
-                uint32_t *o = dst + (size_t)(py + y) * (size_t)stride + px;
-                const uint32_t *r = t ? t->px + (size_t)((oy + y) >> up) * (size_t)ts : NULL;
-                for (int x = MAX(0, -px); x < ts && px + x < w; x++)
-                    o[x] = r ? r[(ox + x) >> up] : none;
-            }
+                blit(dst, stride, w, h, t, (k.x & ((1 << up) - 1)) * part, (k.y & ((1 << up) - 1)) * part, part, px, py, ts, ts);
+            } else
+                for (int y = MAX(0, -py); y < ts && py + y < h; y++) {
+                    uint32_t *o = dst + (size_t)(py + y) * (size_t)stride + px;
+                    for (int x = MAX(0, -px); x < ts && px + x < w; x++)
+                        o[x] = none;
+                }
+            /* after zooming out: what was there before, smaller */
+            for (int d = 2; d >= 1 && in && k.z + d <= MAP_ZMAX; d--)
+                for (int q = 0; q < 1 << (2 * d); q++) {
+                    int qx = q & ((1 << d) - 1), qy = q >> d, x0 = qx * ts >> d, y0 = qy * ts >> d;
+                    if (!(t = find((key_){ k.z + d, (k.x << d) + qx, (k.y << d) + qy })))
+                        continue;
+                    t->used = M.clock;
+                    blit(dst, stride, w, h, t, 0, 0, t->ts, px + x0, py + y0, ((qx + 1) * ts >> d) - x0, ((qy + 1) * ts >> d) - y0);
+                }
         }
     /* the middle first */
     for (int i = 0; i < M.nwant; i++)
@@ -476,13 +637,23 @@ void map_draw(uint32_t *dst, int stride, int w, int h, int ts, uint32_t none)
     for (int j = 0; j < M.nmiss; j++) { /* nobody looks there any more */
         int on = 0;
         for (int i = 0; i < M.nwant; i++)
-            on |= same(M.want[i], M.miss[j]);
+            on |= same(M.want[i], M.miss[j].k);
         if (!on)
             M.miss[j--] = M.miss[--M.nmiss];
     }
     MAP.busy = M.busy;
     MAP.failed = M.failed && M.nmiss;
     pthread_cond_signal(&M.load);
+    pthread_cond_signal(&M.fetch);
+    pthread_mutex_unlock(&M.lk);
+}
+
+void map_leave(void)
+{
+    if (!M.nwant) /* only this thread fills it */
+        return;
+    pthread_mutex_lock(&M.lk);
+    M.nwant = M.nmiss = 0; /* map_draw() fills both again */
     pthread_cond_signal(&M.fetch);
     pthread_mutex_unlock(&M.lk);
 }
@@ -529,6 +700,22 @@ int map_selftest(void)
     double x2, y2;
     map_xy(12.98, 77.60, 256, &x2, &y2);
     bad += fabs(x - x2) > 0.01 || fabs(y - y2) > 0.01 || MAP.z != 17;
+    double m0 = map_metre(256);
+    for (int i = 0; i < 20; i++) /* two fingers: seven times smaller around it */
+        map_scale(0.907, x, y, 256);
+    map_xy(12.98, 77.60, 256, &x2, &y2);
+    bad += fabs(x - x2) > 2 || fabs(y - y2) > 2 || MAP.z != 14 || fabs(map_metre(256) / m0 / pow(0.907, 20) - 1) > 0.01;
+    map_zoom(1, 0, 0, 256);
+    bad += MAP.k != 1;
+    MAP.z = MAP_ZMAX - 1; /* fingers that jump: never more than the last step */
+    map_scale(30, 0, 0, 256);
+    bad += MAP.z != MAP_ZMAX || MAP.k > 1.42;
+    map_zoom(1, 0, 0, 256); /* there is nothing larger: it stays as it is */
+    bad += MAP.z != MAP_ZMAX || MAP.k < 1.41;
+    MAP.z = MAP_ZMIN + 1;
+    MAP.k = 1;
+    map_scale(0.01, 0, 0, 256);
+    bad += MAP.z != MAP_ZMIN || MAP.k < 1;
     MAP = (map_t){ .lat = 0, .lon = 179.9, .z = 3 };
     map_xy(0, -179.9, 256, &x, &y);
     bad += x < 0 || x > 3;
@@ -553,6 +740,116 @@ int gps_there(void)
     return is;
 }
 
+/* Where the satellites will be in the next days: with it the receiver finds them in seconds, and weaker ones
+ * too. It is the chip maker's file for everybody; nothing about this phone or its place is sent. */
+#define LTO "https://gllto.glpals.com/7day/v2/latest/lto2.dat"
+static atomic_int lto_state; /* 1 = being fetched, 2 = a new one is there */
+static void lto_name(char *b, size_t n, const char *end)
+{
+    snprintf(b, n, "%s/satellites.dat%s", M.dir, end);
+}
+static double lto_age(void) /* hours */
+{
+    char f[700];
+    struct stat st;
+    lto_name(f, sizeof f, "");
+    return stat(f, &st) || st.st_size < 1000 ? 1e9 : fabs((double)(time(NULL) - st.st_mtime)) / 3600;
+}
+static void *lto_get(void *u)
+{
+    (void)u;
+    char f[700], p[700];
+    lto_name(f, sizeof f, "");
+    lto_name(p, sizeof p, ".new");
+    int pem = access("/etc/ssl/cert.pem", R_OK) == 0;
+    char *a[] = { "curl", "-sf", "--proto", "=https", "-A", AGENT, "--connect-timeout", "15", "--max-time", "60", "--max-filesize", "300000",
+                  "-o", p, LTO, pem ? "--cacert" : NULL, "/etc/ssl/cert.pem", NULL };
+    pid_t pid;
+    struct stat s;
+    int st = -1;
+    mkdir_p(M.dir);
+    if (posix_spawnp(&pid, "curl", NULL, NULL, a, environ) == 0)
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    int ok = st == 0 && stat(p, &s) == 0 && s.st_size > 1000 && rename(p, f) == 0;
+    if (!ok)
+        unlink(p);
+    LOG("gps: satellite data %s", ok ? "fetched" : "could not be fetched");
+    atomic_store(&lto_state, ok ? 2 : 0);
+    return NULL;
+}
+/* It goes to the helper piece by piece: that one may be busy with its driver for seconds, and neither may the
+ * screen wait for it nor may it get a half file. */
+static uint8_t *lto;
+static size_t lto_n, lto_at;
+static void lto_drop(void)
+{
+    free(lto);
+    lto = NULL;
+    lto_n = lto_at = 0;
+}
+static void lto_load(void)
+{
+    enum { MOST = 300000, HEAD = 32 };
+    char f[700];
+    int fetched = 2;
+    atomic_compare_exchange_strong(&lto_state, &fetched, 0); /* this is the new one */
+    lto_drop();
+    lto_name(f, sizeof f, "");
+    FILE *p = fopen(f, "rbe");
+    lto = p ? malloc(HEAD + MOST) : NULL;
+    size_t n = lto ? fread(lto + HEAD, 1, MOST, p) : 0;
+    if (p)
+        fclose(p);
+    if (n < 1000) {
+        lto_drop();
+        return;
+    }
+    char h[HEAD];
+    int k = snprintf(h, sizeof h, "lto\t%d\n", (int)n);
+    lto_at = (size_t)(HEAD - k);
+    memcpy(lto + lto_at, h, (size_t)k);
+    lto_n = HEAD + n;
+}
+static void lto_push(void)
+{
+    while (lto && lto_at < lto_n) {
+        ssize_t w = send(gfd, lto + lto_at, lto_n - lto_at, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w <= 0)
+            return; /* later; when the helper has gone gps_take() sees it */
+        lto_at += (size_t)w;
+    }
+    lto_drop();
+}
+int gps_tick(void) /* while the map is looked at */
+{
+    static int64_t next;
+    static int tries;
+    if (gfd < 0 || !M.dir[0])
+        return 0;
+    lto_push();
+    int st = atomic_load(&lto_state);
+    if (st == 2 && !lto) {
+        lto_load();
+        lto_push();
+    } else if (!st && now_ms() >= next && !MAP.offline) {
+        next = now_ms() + (60000LL << MIN(tries, 3)); /* up to 8 minutes when it does not come */
+        if (lto_age() < 24) {
+            tries = 0;
+            return lto != NULL;
+        }
+        tries++;
+        atomic_store(&lto_state, 1);
+        pthread_t t;
+        if (pthread_create(&t, NULL, lto_get, NULL) == 0)
+            pthread_detach(t);
+        else
+            atomic_store(&lto_state, 0);
+    }
+    return lto != NULL;
+}
+
 void gps_on(int on)
 {
     if (!on) {
@@ -560,6 +857,7 @@ void gps_on(int on)
             close(gfd); /* the helper switches it off */
         gfd = -1;
         GPS.on = 0;
+        lto_drop();
         return;
     }
     if (gfd >= 0 || !gps_there() || now_ms() < gtry)
@@ -567,7 +865,7 @@ void gps_on(int on)
     gtry = now_ms() + 5000;
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     memcpy(a.sun_path + 1, "bspgps", 6);
-    gfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    gfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0); /* a helper that hangs must not stop the screen */
     if (gfd < 0 || connect(gfd, (struct sockaddr *)&a, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 7)) < 0) {
         if (gfd >= 0)
             close(gfd);
@@ -580,6 +878,8 @@ void gps_on(int on)
     GPS.fails = 0;
     GPS.seen = GPS.used = GPS.best = 0;
     GPS.since = now_ms();
+    if (lto_age() < 24 * 7)
+        lto_load(); /* gps_tick() sends it */
 }
 int gps_fd(void)
 {

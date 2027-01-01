@@ -79,6 +79,7 @@ extern char phone_ussd_text[1024];
 void phone_dial(const char *num);
 void phone_answer(void);
 void phone_hangup(void);  /* the call in front; a call that rings is refused */
+void phone_hangup_call(const ph_call_t *c); /* this one, also when it is on hold */
 void phone_hold(void);
 void phone_merge(void);
 void phone_dtmf(char c);
@@ -118,6 +119,7 @@ void phone_contact_delete(int i);
 enum { TONE_RING, TONE_MESSAGE };
 void phone_ring(int kind, int vol, int vibrate);
 void phone_ring_stop(void);
+void phone_buzz(int ms); /* the vibrator */
 
 void phone_demo(void); /* made-up calls and messages, for the pictures of the tests */
 int phone_selftest(const char *dir); /* the stores, without a modem */

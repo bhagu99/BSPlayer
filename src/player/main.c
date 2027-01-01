@@ -886,7 +886,8 @@ static void playlists_reload(void)
         G.pl[G.pln++] = xstrdup(de->d_name);
     }
     closedir(d);
-    qsort(G.pl, (size_t)G.pln, sizeof *G.pl, cmp_str);
+    if (G.pln)
+        qsort(G.pl, (size_t)G.pln, sizeof *G.pl, cmp_str);
     G.pl_songs = xrealloc(G.pl_songs, (size_t)(G.pln + 1) * sizeof *G.pl_songs);
     for (int i = 0; i < G.pln; i++)
         G.pl_songs[i] = m3u_count(G.pl[i]);
@@ -1771,6 +1772,7 @@ static void handle_mounts(int force)
     char msg[256];
     if (lib_refresh_mounts(msg, sizeof msg) || force) {
         libview_rebuild();
+        storage_changed = 1;
         if (msg[0])
             toast("%s", msg);
         if (!G.cwd || !path_on_volume(G.cwd))
@@ -2185,8 +2187,13 @@ static void handle_bt(void)
             bt_connect(G.set.output + 3);
         }
     }
-    if (ev & BTEV_KEY)
-        on_key(BT.key, 1), on_key(BT.key, 0);
+    if (ev & BTEV_KEY) {
+        int k[ARRAY_LEN(BT.keys)], n = BT.nkeys;
+        memcpy(k, BT.keys, sizeof k);
+        BT.nkeys = 0;
+        for (int i = 0; i < n; i++)
+            on_key(k[i], 1), on_key(k[i], 0);
+    }
     if (ev & BTEV_SINK_CHANGED)
         bt_sinks_changed();
     if (ev & BTEV_STREAM_START)
@@ -2307,7 +2314,7 @@ static int sysup_asked;    /* the user wants to know, not only the clock */
 static void sysup_init(void)
 {
     G.sysup = access(SYSUP_TOOL, X_OK) == 0;
-    G.wifi_off = access(WIFI_OFF, F_OK) == 0;
+    G.wifi_off = net_wifi_off = access(WIFI_OFF, F_OK) == 0;
     G.sysup_pct = -1;
     sysup_next = now_ms() + 90000;
 }
@@ -2382,7 +2389,7 @@ static void sysup_tick(void)
 
 static void wifi_switch(int on)
 {
-    G.wifi_off = !on;
+    G.wifi_off = net_wifi_off = !on;
     if (on)
         unlink(WIFI_OFF);
     else {
@@ -4286,7 +4293,11 @@ static void mouse_down(void)
     case A_THEME: theme_set(h.arg, 0); break;
     case A_BT_POWER: bt_switch(); break;
     case A_BT_VISIBLE: bt_set_visible(!BT.discoverable); break;
-    case A_BT_SCAN: bt_scan(!BT.discovering); break;
+    case A_BT_SCAN:
+        if (G.phone && !BT.powered) /* switches it on: remembered, or the next start switches it off */
+            bt_switch();
+        bt_scan(!BT.discovering);
+        break;
     case A_BT_FORGET:
         if (h.arg >= 0 && h.arg < G.bt_n) {
             G.lists[V_BT].sel = h.arg;
@@ -4440,8 +4451,6 @@ static struct {
 
 static void phone_volume(int dir)
 {
-    if (!PHN.ncalls && camera_key())
-        return;
     if (phone_ringing()) { /* somebody calls: quiet, please */
         phone_ring_stop();
         return;
@@ -4469,6 +4478,15 @@ static void phone_screen(int on)
     if (PH.dark == !on)
         return;
     PH.dark = !on;
+    PH.vol = PH.down = 0; /* in the dark nobody sees that a key is let go */
+    if (!on) {            /* nor a finger */
+        G.dr.down = G.dr.pressed = 0;
+        G.dr.mode = DM_NONE;
+        G.touch_down = G.touch_scrolling = 0;
+        G.touch_hit.action = A_NONE;
+        G.drag = 0;
+        apps_pinch(0, 0, 0, 0, 0);
+    }
     phone_screen_state(on);
     if (on) { /* draw first: the old picture is not seen */
         standby_wake();
@@ -4526,7 +4544,7 @@ static int phone_input(const in_event_t *e)
     }
     if (e->code == KEY_VOLUMEUP || e->code == KEY_VOLUMEDOWN) {
         PH.vol = 0;
-        if (e->value == 1) {
+        if (e->value == 1 && (PHN.ncalls || !camera_key())) { /* one photo for a press, however long it is */
             PH.vol = e->code == KEY_VOLUMEUP ? 1 : -1;
             PH.vol_at = now_ms() + PHONE_VOL_WAIT;
             phone_volume(PH.vol);
@@ -4708,6 +4726,17 @@ static void on_input(const in_event_t *e, void *ud)
             touch_move();
         else
             pointer_moved(e->touch);
+        break;
+    }
+    case IE_PINCH: {
+        int p[4] = { e->ax, e->ay, e->bx, e->by };
+        for (int i = 0; i < 4; i += 2) {
+            touch_transform(&p[i], &p[i + 1]);
+            gfx_turn_point(&p[i], &p[i + 1]);
+            p[i] = (int)((int64_t)p[i] * (sw - 1) / 65535);
+            p[i + 1] = (int)((int64_t)p[i + 1] * (sh - 1) / 65535);
+        }
+        apps_pinch(e->value, p[0], p[1], p[2], p[3]);
         break;
     }
     case IE_BUTTON:
@@ -5703,7 +5732,7 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--silent")) {
             silent = 1;
         } else if (!strcmp(argv[i], "--photo-test") && i + 1 < argc) {
-            return photos_selftest(argv[i + 1]) + map_selftest() > 0;
+            return photos_selftest(argv[i + 1]) + map_selftest() + route_selftest() + storage_selftest("/tmp/bsplayer-storage-test") > 0;
         } else if (!strcmp(argv[i], "--ring-test") && i + 1 < argc) {
             phone_ring(TONE_MESSAGE, CLAMP(atoi(argv[i + 1]), 0, 100), 0);
             usleep(2500000);
@@ -5822,9 +5851,9 @@ int main(int argc, char **argv)
             input_pads_file(pf);
         }
         input_init(G.appliance);
+        if (G.phone) /* before it connects: the service may be on already, and has to stay so */
+            bt_set_powered(G.set.bt_on);
         G.bt_ok = bt_init(TM_PLAYER_NAME) >= 0;
-        if (G.phone && G.bt_ok && G.set.bt_on)
-            bt_set_powered(1);
         handle_bt();
     }
 
@@ -5927,6 +5956,7 @@ int main(int argc, char **argv)
         pfd[n++] = (struct pollfd){ .fd = photos_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = map_fd(), .events = POLLIN };
         pfd[n++] = (struct pollfd){ .fd = gps_fd(), .events = POLLIN };
+        pfd[n++] = (struct pollfd){ .fd = route_fd(), .events = POLLIN };
         int in0 = n;
         n += input_pollfds(pfd + n, (int)ARRAY_LEN(pfd) - n);
 
@@ -5963,7 +5993,7 @@ int main(int argc, char **argv)
             dc_finish();
         if (pfd[9].revents)
             STEP("phone", phone_dispatch());
-        if (pfd[apps0].revents || pfd[apps0 + 1].revents || pfd[apps0 + 2].revents || pfd[apps0 + 3].revents)
+        if (pfd[apps0].revents || pfd[apps0 + 1].revents || pfd[apps0 + 2].revents || pfd[apps0 + 3].revents || pfd[apps0 + 4].revents)
             STEP("apps", apps_events());
         STEP("input", input_dispatch(pfd + in0, n - in0, on_input, NULL));
     }

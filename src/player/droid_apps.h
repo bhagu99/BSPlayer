@@ -264,11 +264,16 @@ int ui_map_square(void) /* pixels of one square of the map: its words are made f
 static void d_map(surface_t *s)
 {
     int ts = ui_map_square();
+    if (map_page(s)) { /* a list covers the map: no squares are fetched for it */
+        map_leave();
+        return;
+    }
     map_draw(s->px, s->stride, W, H, ts, G.set.light ? 0xFFE8E6E0u : 0xFFD8D6D0u);
     hit_add(0, 0, W, H, A_D_MAP, 0, HIT_CONTENT);
     G.dr.smax = 0;
     int64_t now = now_ms();
     int fresh = GPS.have && GPS.at && now - GPS.at < 30000;
+    map_line(s, ts);
     if (GPS.have) { /* here */
         double x, y;
         map_xy(GPS.lat, GPS.lon, ts, &x, &y);
@@ -303,12 +308,15 @@ static void d_map(surface_t *s)
         else
             str_copy(b, sizeof b, "Best under open sky. The first time takes a few minutes.");
     }
-    int ch = S(62), cy = H - D_NAV - ch - S(8);
-    draw_rrect(s, S(12), cy, W - S(24), ch, S(20), P.cont);
-    hit_add(S(12), cy, W - S(24), ch, A_NONE, 0, HIT_CONTENT);
-    ic(s, fresh ? IC_LOCATION_ON : IC_SATELLITE_ALT, (float)S(40), (float)(cy + ch / 2), 24, P.prim, 1);
-    text(s, 1, 15, S(66), b[0] ? cy + S(11) : mid(cy, ch, 1, 15), P.text, a, W - S(90));
-    text(s, 0, 13, S(66), cy + S(34), P.dim, b, W - S(90));
+    int ch = map_card_h(), cy = H - D_NAV - ch - S(8);
+    if (!map_card(s, cy, ch)) {
+        draw_rrect(s, S(12), cy, W - S(24), ch, S(20), P.cont);
+        hit_add(S(12), cy, W - S(24), ch, A_NONE, 0, HIT_CONTENT);
+        ic(s, fresh ? IC_LOCATION_ON : IC_SATELLITE_ALT, (float)S(40), (float)(cy + ch / 2), 24, P.prim, 1);
+        text(s, 1, 15, S(66), b[0] ? cy + S(11) : mid(cy, ch, 1, 15), P.text, a, W - S(90));
+        text(s, 0, 13, S(66), cy + S(34), P.dim, b, W - S(90));
+    }
+    int ty = map_top(s);
     int bx = W - S(38), by = cy - S(36);
     ibtn(s, bx, by, 52, IC_MY_LOCATION, G.dr.map_follow ? P.prim : P.high, G.dr.map_follow ? P.onprim : P.text, A_D_MAPBTN, 0, HIT_CONTENT);
     ibtn(s, bx, by - S(60), 44, IC_REMOVE, P.high, P.text, A_D_MAPBTN, 2, HIT_CONTENT);
@@ -327,5 +335,5 @@ static void d_map(surface_t *s)
     draw_rect(s, lx, ly - S(21), lw, S(2), 0xFF202124u);
     text(s, 0, 11, lx, ly - S(16), 0xFF3C4043u, cr, 0);
     if (MAP.failed)
-        pic_badge(s, W / 2 + text_w(1, 11, "No Internet: the map is not complete") / 2 + S(12), D_STATUS + S(34), "No Internet: the map is not complete", 0xC0000000u);
+        pic_badge(s, W / 2 + text_w(1, 11, "No Internet: the map is not complete") / 2 + S(12), ty + S(34), "No Internet: the map is not complete", 0xC0000000u);
 }

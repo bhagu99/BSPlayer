@@ -5,7 +5,7 @@
 #include <poll.h>
 #include <stddef.h>
 
-enum { IE_KEY, IE_MOVE, IE_BUTTON, IE_WHEEL, IE_ABS };
+enum { IE_KEY, IE_MOVE, IE_BUTTON, IE_WHEEL, IE_ABS, IE_PINCH };
 
 typedef struct {
     int type;
@@ -13,6 +13,7 @@ typedef struct {
     int value;  /* IE_KEY: 0 release, 1 press, 2 autorepeat; IE_BUTTON: 0/1; IE_WHEEL: steps */
     int dx, dy; /* IE_MOVE */
     int ax, ay; /* IE_ABS: 0..65535 */
+    int bx, by; /* IE_PINCH: the second of two fingers; value: 1 both are down, 2 they move, 3 another pair of three, 0 one is gone */
     int touch;  /* event comes from a touch screen (no cursor, tap/drag gestures) */
     int pad;    /* IE_KEY from a game pad: its buttons (BTN_*), and its D-pad and
                  * stick as KEY_LEFT/RIGHT/UP/DOWN. 2: the pad has a button

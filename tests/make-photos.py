@@ -3,8 +3,9 @@
 turned-1.jpg .. turned-8.jpg  grey with a red upper left quarter, each with another EXIF orientation
 large.jpg                     3264x2448 green with a small blue picture inside, as cameras make them
 view-1.jpg ..                 something to look at
+.huge.png                     9000x9000 in a few bytes, hidden from the gallery
 The newest one comes first in this order."""
-import os, struct, subprocess, sys
+import os, struct, subprocess, sys, zlib
 d = sys.argv[1]
 os.makedirs(d, exist_ok=True)
 
@@ -37,6 +38,10 @@ for i, (a, b) in enumerate([("0xF6D365", "0xFDA085"), ("0x0BA360", "0x3CBA92"), 
     s = "1632x1224" if i % 3 else "1224x1632"
     w, h = s.split("x")
     out.append(("view-%d.jpg" % (i + 1), jpeg("gradients=s=%s:c0=%s:c1=%s:x0=0:y0=0:x1=%s:y1=%s:d=1,drawgrid=w=204:h=204:t=3:color=white@0.35" % (s, a, b, w, h), s)))
+def part(k, b):
+    return struct.pack(">I", len(b)) + k + b + struct.pack(">I", zlib.crc32(k + b))
+open(os.path.join(d, ".huge.png"), "wb").write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 9000, 9000, 1, 0, 0, 0, 0)) +
+                                               part(b"IDAT", zlib.compress(b"\0" * (9000 * 1126))) + part(b"IEND", b""))
 t0 = 1700000000
 for i, (n, j) in enumerate(out):
     p = os.path.join(d, n)

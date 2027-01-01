@@ -9,8 +9,9 @@ RUN=/run/tinymusic/net
 log() { echo "<5>bsplayer: $*" > /dev/kmsg 2>/dev/null; }
 
 resolv() {
-	cat /tmp/resolv.conf.* > /tmp/resolv.conf.new 2>/dev/null
-	mv /tmp/resolv.conf.new /tmp/resolv.conf
+	# a name that the pattern does not match: cat would read what it writes, for ever
+	cat /tmp/resolv.conf.* > /tmp/resolv.new.$$ 2>/dev/null
+	mv /tmp/resolv.new.$$ /tmp/resolv.conf
 }
 
 case "$2" in

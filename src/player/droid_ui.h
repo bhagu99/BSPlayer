@@ -1789,8 +1789,113 @@ static void d_files(surface_t *s)
     pg_end(s);
 }
 
+static const char *bytes_text(char *b, size_t n, int64_t v)
+{
+    double m = (double)v / 1e6;
+    if (m >= 995)
+        snprintf(b, n, m < 99500 ? "%.1f GB" : "%.0f GB", m / 1000);
+    else
+        snprintf(b, n, m < 9.95 && v ? "%.1f MB" : "%.0f MB", m);
+    return b;
+}
+typedef struct { const char *name; int64_t v; uint32_t c; } part_t;
+/* a card: what is free, a bar of its parts, and each of them with its size */
+static void usage_card(surface_t *s, uint32_t icon, const char *title, int64_t free_, int64_t total, const part_t *p, int n, const char *note)
+{
+    char a[96], b[32], c[32];
+    int x = S(12), w = W - S(24), rows = 0, in = x + S(18), iw = w - S(36);
+    for (int i = 0; i < n; i++)
+        rows += p[i].v > 0;
+    int h = S(118) + rows * S(26) + S(note[0] ? 26 : 4);
+    if (pg_vis(h)) {
+        int y = pg.y;
+        draw_rrect(s, x, y, w, h, S(24), P.cont);
+        ic(s, icon, (float)(in + S(12)), (float)(y + S(26)), 24, P.prim, 1);
+        text(s, 1, 16, in + S(34), y + S(16), P.text, title, iw - S(34));
+        snprintf(a, sizeof a, "%s free", bytes_text(b, sizeof b, free_));
+        text(s, 1, 24, in, y + S(44), P.text, a, 0);
+        snprintf(a, sizeof a, "%s of %s used", bytes_text(b, sizeof b, MAX(total - free_, 0)), bytes_text(c, sizeof c, total));
+        text_right(s, 0, 13, in + iw, y + S(54), P.dim, a);
+        int by = y + S(82), bh = S(18);
+        draw_rrect(s, in, by, iw, bh, bh / 2, P.highest);
+        double at = 0;
+        int x0 = s->cx0, x1 = s->cx1, y0 = s->cy0, y1 = s->cy1;
+        for (int i = 0; i < n && total > 0; i++) {
+            int l = in + (int)(at / (double)total * iw), r;
+            at += (double)p[i].v;
+            r = MIN(in + (int)(at / (double)total * iw), in + iw);
+            if (r <= l)
+                continue;
+            s->cx0 = MAX(x0, l), s->cx1 = MIN(x1, i < n - 1 ? MAX(r - S(1), l + 1) : r);
+            if (s->cx1 > s->cx0)
+                draw_rrect(s, in, by, iw, bh, bh / 2, p[i].c);
+        }
+        s->cx0 = x0, s->cx1 = x1, s->cy0 = y0, s->cy1 = y1;
+        y = by + bh + S(10);
+        for (int i = 0; i < n; i++) {
+            if (p[i].v <= 0)
+                continue;
+            draw_circle(s, (float)(in + S(6)), (float)(y + S(13)), (float)S(5), p[i].c);
+            text(s, 0, 14, in + S(22), mid(y, S(26), 0, 14), P.text, p[i].name, iw - S(110));
+            text_right(s, 0, 14, in + iw, mid(y, S(26), 0, 14), P.dim, bytes_text(b, sizeof b, p[i].v));
+            y += S(26);
+        }
+        if (note[0])
+            text(s, 0, 13, in, y + S(1), P.dim, note, iw);
+    }
+    pg.y += h + S(10);
+}
+
+/* all memory of the device: disks and working memory */
+static void storage_cards(surface_t *s)
+{
+    static const float hue[] = { 4.6f, 0.45f, 2.5f, 5.5f, 1.45f };
+    static const char *const nm[] = { "Music", "Videos", "Photos and pictures", "BSPlayer's own data", "Other files" };
+    uint32_t c[ST_KINDS], grey = P.outline;
+    for (int i = 0; i < ST_KINDS; i++)
+        c[i] = tone(hue[i], 0.13f, G.set.light ? 55 : 72);
+    disk_t d[8];
+    int n = storage_disks(d, (int)ARRAY_LEN(d));
+    for (int i = 0; i < n; i++) {
+        part_t p[ST_KINDS + 1];
+        int k = 0;
+        int64_t rest = d[i].used;
+        for (int j = 0; j < ST_KINDS; j++) {
+            int64_t v = d[i].ready ? MIN(d[i].kind[j], rest) : 0;
+            rest -= v;
+            p[k++] = (part_t){ nm[j], v, c[j] };
+        }
+        p[k++] = (part_t){ d[i].system ? "Android's files" : d[i].ready ? "System and the rest" : "Used", rest + MAX(d[i].total - d[i].used - d[i].free, 0), grey };
+        char t[160] = "Storage";
+        if (d[i].system)
+            str_copy(t, sizeof t, "System partition");
+        else
+            for (int j = 0; j < MAX_VOLUMES; j++) {
+                volume_t v;
+                if (!nth_volume(j, &v))
+                    break;
+                if (!strcmp(v.mnt, d[i].mnt))
+                    str_copy(t, sizeof t, v.name);
+            }
+        usage_card(s, d[i].system ? IC_ANDROID : IC_STORAGE, t, d[i].free, d[i].total, p, k, d[i].ready ? "" : "Counting the files\xE2\x80\xA6");
+    }
+    ram_t r;
+    storage_ram(&r);
+    if (r.total > 0) {
+        char note[96] = "", b[32], e[32];
+        if (r.swap)
+            snprintf(note, sizeof note, "Swap: %s of %s used", bytes_text(b, sizeof b, r.swap_used), bytes_text(e, sizeof e, r.swap));
+        part_t p[] = { { "BSPlayer", MIN(r.own, r.used), c[0] },
+                       { "System and other programs", r.used - MIN(r.own, r.used), grey },
+                       { "Cache (can be freed)", r.cache, c[2] } };
+        usage_card(s, IC_MEMORY, "Working memory (RAM)", r.free + r.cache, r.total, p, 3, note);
+    }
+}
+
 static void storage_rows(surface_t *s)
 {
+    storage_cards(s);
+    head(s, "Music and videos on them");
     int n = list_count(V_DEVICES);
     for (int i = 0; i < n; i++) {
         volume_t v;
@@ -2114,7 +2219,7 @@ static void d_settings(surface_t *s)
             { IC_PALETTE, 5.2f, "Wallpaper & style", "Colors", A_VIEW, V_THEMES, 1 },
             { IC_MOVIE, 0.5f, "Videos", "Subtitles, resume, picture", A_D_SETPAGE, SP_VIDEO, 2 },
             { IC_SMART_DISPLAY, 0.4f, "YouTube", "Quality, updates", A_D_SETPAGE, SP_ONLINE, 2 },
-            { IC_SD_CARD, 3.4f, "Storage", "Memory and cards", A_D_SETPAGE, SP_STORAGE, 3 },
+            { IC_SD_CARD, 3.4f, "Storage and memory", "How much is used and free", A_D_SETPAGE, SP_STORAGE, 3 },
             { IC_BATTERY_FULL, 2.5f, "Battery", "", A_D_SETPAGE, SP_BATTERY, 3 },
             { IC_SYSTEM_UPDATE, 4.6f, "System update", "", A_D_SETPAGE, SP_UPDATE, 4 },
             { IC_SETTINGS, 4.6f, "System", "Layout, controller, restart", A_D_SETPAGE, SP_SYSTEM, 4 },
@@ -2527,6 +2632,7 @@ static void droid_shot(surface_t *s)
 }
 
 static void droid_scale(surface_t *s);
+#include "droid_map.h"
 #include "droid_apps.h"
 
 static void droid_view(surface_t *s)

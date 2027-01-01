@@ -21,6 +21,7 @@
 #define WPA_DIR "/run/wpa_supplicant"
 
 net_state_t NET;
+int net_wifi_off;
 
 static int wpa_fd = -1;
 static char wpa_bound_if[16];
@@ -74,7 +75,7 @@ static int wpa_open(const char *ifname)
 /* sends cmd, reply into buf (NUL-terminated); returns length or -1 */
 static int wpa_cmd(const char *cmd, char *buf, size_t n)
 {
-    if (!NET.wifi_if[0] || wpa_open(NET.wifi_if) < 0)
+    if (net_wifi_off || !NET.wifi_if[0] || wpa_open(NET.wifi_if) < 0)
         return -1;
     if (send(wpa_fd, cmd, strlen(cmd), 0) < 0) {
         wpa_close();
@@ -86,8 +87,16 @@ static int wpa_cmd(const char *cmd, char *buf, size_t n)
         if (left <= 0)
             return -1;
         struct pollfd p = { wpa_fd, POLLIN, 0 };
-        if (poll(&p, 1, left) <= 0)
+        if (poll(&p, 1, MIN(left, 100)) <= 0) {
+            /* it ended after the question: nobody will answer, and the whole interface waits here */
+            char sock[64];
+            snprintf(sock, sizeof sock, WPA_DIR "/%s", wpa_bound_if);
+            if (access(sock, F_OK) != 0) {
+                wpa_close();
+                return -1;
+            }
             continue;
+        }
         ssize_t r = recv(wpa_fd, buf, n - 1, 0);
         if (r < 0) {
             wpa_close();

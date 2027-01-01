@@ -63,6 +63,7 @@ int ioctl(int, int, ...);
 void *mmap(void *, size_t, int, int, int, long);
 int munmap(void *, size_t);
 int pthread_create(void *, const void *, void *(*)(void *), void *);
+int pthread_join(unsigned long, void **);
 int pthread_mutex_lock(void *);
 int pthread_mutex_unlock(void *);
 int pthread_cond_wait(void *, void *);

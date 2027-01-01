@@ -6,6 +6,7 @@
  *   bsp-tool rescue                 both volume keys held for 8 seconds: restart. Held until BSPlayer
  *                                   starts again (bsp-start asks with "held"): Android.
  *                                   The phone this was made for has no working power button.
+ *                                   It keeps the phone awake for that, whatever the player does.
  *   bsp-tool held                   ends with 0 when both volume keys are down
  *   bsp-tool android                restarts into Android, wherever it is */
 #include <errno.h>
@@ -22,6 +23,7 @@
 #include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 static int setprop(const char *name, const char *value)
@@ -132,14 +134,14 @@ static int android(void)
     return setprop("sys.powerctl", strstr(b, " bootmode=2 ") ? "reboot" : "reboot,recovery");
 }
 
-/* Asks the key driver itself. 1 = both volume keys are down, -1 = no driver. */
-static int both_volumes(int *fd)
+/* Asks the key driver itself: how many of the volume keys are down, -1 = no driver. */
+static int volumes(int *fd)
 {
     unsigned char keys[KEY_MAX / 8 + 1] = { 0 };
     for (int i = 0; *fd < 0 && i < 16; i++) {
         char dev[32], name[32] = "";
         snprintf(dev, sizeof dev, "/dev/input/event%d", i);
-        if ((*fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0)
+        if ((*fd = open(dev, O_RDONLY | O_NONBLOCK | O_CLOEXEC)) < 0)
             continue;
         if (ioctl(*fd, EVIOCGNAME(sizeof name), name) < 0 || strcmp(name, "gpio-keys")) {
             close(*fd);
@@ -153,21 +155,50 @@ static int both_volumes(int *fd)
         *fd = -1;
         return -1;
     }
-    return (keys[KEY_VOLUMEUP / 8] >> KEY_VOLUMEUP % 8 & 1) && (keys[KEY_VOLUMEDOWN / 8] >> KEY_VOLUMEDOWN % 8 & 1);
+    return (keys[KEY_VOLUMEUP / 8] >> KEY_VOLUMEUP % 8 & 1) + (keys[KEY_VOLUMEDOWN / 8] >> KEY_VOLUMEDOWN % 8 & 1);
 }
 
-/* Independent of the player, four times a second. Keys that are down since the
- * start count only after they were let go: they ask for Android (bsp-start). */
+static void awake(void) /* for 10 s: long enough to hold the keys */
+{
+    int fd = open("/sys/power/wake_lock", O_WRONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        if (write(fd, "bsprescue 10000000000", 21) < 0) {}
+        close(fd);
+    }
+}
+
+/* Independent of the player, four times a second, and at once at a key when no player has the
+ * keys for itself (a player that hangs still has them). Keys that are down since
+ * the start count only after they were let go: they ask for Android (bsp-start). A player that
+ * hangs with the screen dark has given its wake lock back, and a key wakes the phone only for a
+ * moment: from the first volume key on it is kept awake here. Once for each press, so that a
+ * stuck key does not empty the battery. */
 static int rescue(void)
 {
-    int held = 0, fd = -1, ready = 0;
-    for (;; usleep(250000)) {
-        int b = both_volumes(&fd);
-        if (b < 0)
+    int fd = -1, ready = 0, was = 0;
+    int64_t since = 0;
+    for (;;) {
+        struct pollfd p = { fd, POLLIN, 0 };
+        if (fd < 0)
+            usleep(250000);
+        else if (poll(&p, 1, 250) > 0) { /* only a reason to look: what the keys do is asked below */
+            struct input_event e[32];
+            if (read(fd, e, sizeof e) <= 0)
+                usleep(250000);
+        }
+        int n = volumes(&fd);
+        if (n < 0)
             continue;
-        ready |= !b;
-        held = b && ready ? held + 1 : 0;
-        if (held == 32) {
+        if (n > was)
+            awake();
+        was = n;
+        ready |= n < 2;
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t); /* stands still while the phone sleeps */
+        int64_t now = t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+        if (n < 2 || !ready || !since)
+            since = n == 2 && ready ? now : 0;
+        else if (now - since >= 8000) {
             setprop("sys.powerctl", "reboot");
             sleep(8); /* init did not do it */
             sync();
@@ -182,7 +213,7 @@ int main(int c, char **v)
         return rescue();
     if (c == 2 && !strcmp(v[1], "held")) {
         int fd = -1;
-        return both_volumes(&fd) != 1;
+        return volumes(&fd) != 2;
     }
     if (c == 2 && !strcmp(v[1], "android"))
         return android();

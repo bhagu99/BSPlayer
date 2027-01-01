@@ -70,4 +70,10 @@ if ! { [ -f $R/run/network.pid ] && [ -d "/proc/$($B cat $R/run/network.pid)" ];
 	$B setsid $B chroot $R /usr/lib/tinymusic/network > $L/network.log 2>&1 < /dev/null &
 fi
 echo "<5>bsplayer: player starting" > /dev/kmsg
-exec $B chroot $R /usr/bin/tinymusic > $L/player.log 2>&1
+# Not "exec": a player that ends while the screen is dark leaves the phone without a wake lock,
+# and it would fall asleep before the next one runs. There is no button to wake it then.
+# (Stopping the service ends the player too: init kills the whole process group.)
+$B chroot $R /usr/bin/tinymusic > $L/player.log 2>&1
+st=$?
+echo bsplayer > /sys/power/wake_lock
+exit $st
