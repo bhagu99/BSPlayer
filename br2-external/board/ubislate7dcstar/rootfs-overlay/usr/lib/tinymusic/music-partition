@@ -1,0 +1,6 @@
+#!/bin/sh
+# The other boards turn the free space of their own card into a MUSIC partition
+# here. On this board the disk is Android's: nothing is partitioned or
+# formatted. This file must stay, or the common script would take its place.
+echo "not on this board: the internal memory belongs to Android"
+exit 0

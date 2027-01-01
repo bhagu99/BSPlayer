@@ -17,8 +17,9 @@ It opens on a **Home** dashboard with a tile for every menu.
 | Raspberry Pi 3 Model B | `BSPlayer-<version>-RPi3B.img.gz` | tested on hardware by the user |
 | Orange Pi 5 Plus (RK3588) | `BSPlayer-<version>-OrangePi5Plus.img.gz` | since v1.3.0; in use by the user, no test report yet |
 | H96 Max+ and other RK3328 TV boxes | `BSPlayer-<version>-H96MaxPlus-RK3328.img.gz` | since v1.12.0; confirmed from the box's own reports: starts from the card, built-in Wi-Fi (5 GHz), YouTube, hardware video decoding. Bluetooth: the chip answers, pairing not yet confirmed |
+| Datawind UbiSlate 7DC Star tablet (MediaTek MT8312C) | none in the releases yet; built on request, `BSPlayer-<version>-UbiSlate7DCStar.zip` | **experimental, untested on hardware** (1.15.0: start, screen, touch, keys). See its section below |
 
-The current version is **1.14.9** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
+The current version is **1.15.0** (see [CHANGELOG.md](CHANGELOG.md) for every release, and
 *Downloads* below for the files of a release).
 
 **New since 1.14.0, all on the RK3328 TV box:**
@@ -263,6 +264,26 @@ BSPlayer card keeps working even if the installed system should not start. U-Boo
 and the system are copied from the card, and Android's partition table (GPT) is replaced. The
 backup's parts are plain gzip files: joined in order (`copy /b emmc.img.gz.001+emmc.img.gz.002
 emmc.img.gz`) they are one image the Multitool can restore too.
+
+### Datawind UbiSlate 7DC Star (experimental)
+
+A 7 inch Android 4.4 tablet: MediaTek MT8312C (MT6572 family), two Cortex-A7 cores, 512 MB RAM,
+800x480. **Untested on hardware**, and not part of the releases yet. BSPlayer starts from the
+recovery partition with the tablet's own kernel; Android stays installed. Installing, the blink
+codes and going back: [INSTALL.md](br2-external/board/ubislate7dcstar/INSTALL.md).
+
+| Feature | Status |
+|---|---|
+| Start from the recovery partition | written, untested on hardware |
+| Screen, touch, volume and power keys, backlight | written, untested on hardware; screen and touch simulated on a PC |
+| Music from the internal storage or an SD card (list, covers, tags) | written, untested on hardware |
+| Diagnostics report (by itself after each start) | written, untested on hardware |
+| Sound (speaker, headphones) | not yet: phase 2. The tablet has no ALSA |
+| Wi-Fi, YouTube | not yet: phases 3 and 5 |
+| Bluetooth | not yet: phase 4. The kernel has no Bluetooth |
+| Video | software decoding only, not measured: phase 5 |
+| Retro Games (Game Boy, Cab Rush) | included, untested on hardware, silent until phase 2 |
+| Android Auto, Dreamcast | not on this board |
 
 ### Supported storage and formats
 * File systems: FAT32, exFAT, NTFS, ext4 (HFS+ as a module). All are mounted **read-only**, so
@@ -609,6 +630,7 @@ first build (most of it is the cross-toolchain and kernel).
 ./build.sh                       # Raspberry Pi 3B (default board)
 ./build.sh --board opi5plus      # Orange Pi 5 Plus
 ./build.sh --board h96maxplus    # H96 Max+ / RK3328 TV boxes
+./build.sh --board ubislate7dcstar   # UbiSlate 7DC Star (makes a zip, not a card image)
 ./build.sh docker                # same, inside the reproducible Docker image
 BOARD=opi5plus ./build.sh docker
 ./build.sh boards                # list the supported boards
@@ -648,6 +670,11 @@ patched for the hardware decoders: `board/h96maxplus/br-patches/ffmpeg` has Libr
 V4L2 "request" patch and one of BSPlayer's own that finds the decoder without libudev (the
 image uses mdev). `board/h96maxplus/WIFI.md` is the working log of the box's Wi-Fi and
 Bluetooth: what each report showed and what was changed.
+
+The UbiSlate 7DC Star build has no kernel: the tablet's own Linux 3.4.67 is used. Buildroot makes a
+32-bit toolchain for the Cortex-A7 (hard float, NEON, VFPv4, musl) with 3.4.67 headers, and the root
+filesystem as squashfs (gzip) and as ext4. `board/ubislate7dcstar/PORTING.md` lists every package
+against the 3.4 kernel and the sources the hardware facts come from.
 
 `build.sh` fetches the Mesa source for the Orange Pi image itself, from three servers in turn
 with a checksum (1.14.4): the 1.14.3 Orange Pi image failed to build because the one server
@@ -695,12 +722,16 @@ br2-external/                    Buildroot external tree
                                  boxwifi (picks the Wi-Fi chip's settings file), boxbt (finds
                                  the Bluetooth chip's pins), br-patches/ (FFmpeg hardware
                                  decoders), patches/linux/, WIFI.md
+  board/ubislate7dcstar/         UbiSlate 7DC Star (experimental): board.conf, buildroot.fragment,
+                                 initramfs/init, tools/ (mtkboot.py, mkramdisk.py), INSTALL.md,
+                                 PORTING.md, its own disk.sh, mount-data and music-partition
   package/tinymusic/             Buildroot package for the player
   package/bsp-aa/                Buildroot package for the Android Auto helper (pins aasdk)
 src/player/                      the player (C)
 src/aa/                          bsp-aa, the Android Auto helper (C++, GPL-3.0, uses aasdk)
 tests/host-test.sh, qemu-smoke.sh, youtube-live.py
 tests/boxtool-test.py, boxwifi-test.py, boxbt-test.py   the TV box tools, on image files and a simulated box
+tests/ubislate-test.sh, mtkboot-test.py, fake-mtkfb.c   UbiSlate 7DC Star: boot image tools, stand-in for its screen and touch panel
 tests/aa-build.sh, fake-bsp-aa.py   Android Auto: helper build + smoke run, fake phone for the UI test
 ```
 
@@ -797,6 +828,7 @@ Nothing below was measured on a physical Raspberry Pi by the author of this repo
 | RK3328 TV box: built-in Bluetooth (BCM4334) | **The chip answers** and BlueZ shows a powered adapter (1.14.4 report), only after about three minutes. 1.14.5 tries the likely pin setting first: not yet confirmed. Pairing and sound not confirmed. The search is tested in `tests/boxbt-test.py` | H96 Max+ section |
 | RK3328 TV box: AV jack, optical output, Ethernet | **Not yet confirmed on hardware** | H96 Max+ section |
 | RK3328 TV box: back up Android, install BSPlayer to the internal memory, restore | **Not yet confirmed on hardware.** `tests/boxtool-test.py` runs the tool on image files (backup round trip, install layout, the Wi-Fi settings step, refusals) | H96 Max+ section |
+| UbiSlate 7DC Star: anything | **Untested on hardware.** `tests/ubislate-test.sh` makes boot images from a made-up stock image and runs the player on a stand-in for the tablet's framebuffer and touch driver. The built files were started once in QEMU up to Home, with a newer kernel than the tablet's | UbiSlate section |
 | Bluetooth: phone → Pi streaming, Pi → speakers/headphones, pairing | **Works on hardware since v1.2.2** (user report; v1.2.0/v1.2.1 failed because bluetoothd blocked the start script) | Bluetooth menu, diagnostics report |
 | Touch: DSI 7", HDMI/USB touch, Waveshare DSI/HDMI, 3.5" SPI | **Waveshare 7" HDMI still fails in v1.2.2** (cause not found yet: v1.2.3 shows a live tap counter in *Settings* and logs the device details); others untested | Touch screens table, diagnostics report |
 | Idle RAM, CPU during playback, boot time | **Not yet measured** | checklist below |

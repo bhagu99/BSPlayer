@@ -1,0 +1,51 @@
+#!/bin/sh
+# This board's version: the settings are in bsplayer/data.img on the FAT volume
+# (an ext4 file system in a file of fixed size, so a power cut cannot damage
+# FAT's own tables). It is unpacked from the image on the first start. No
+# partition is ever repaired or formatted here.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+. /usr/lib/tinymusic/disk.sh
+IMG=/volume/bsplayer/data.img
+LOOP=/dev/loop1
+EMPTY=/usr/share/bsplayer/data.img.gz
+
+log() { echo "<5>bsplayer: $*" > /dev/kmsg 2>/dev/null; }
+
+fresh() {
+	log "creating $IMG"
+	gzip -dc "$EMPTY" > "$IMG.new" && sync && mv "$IMG.new" "$IMG" && sync
+}
+
+attach() { # the settings image on /data
+	losetup "$LOOP" "$IMG" 2>/dev/null || return 1
+	e2fsck -p "$LOOP" >/dev/null 2>&1
+	if [ $? -ge 4 ]; then
+		log "settings damaged, running full repair"
+		e2fsck -fy "$LOOP" >/dev/null 2>&1
+	fi
+	mount -t ext4 -o noatime,commit=30 "$LOOP" /data 2>/dev/null && return 0
+	losetup -d "$LOOP" 2>/dev/null
+	return 1
+}
+
+if [ -n "$VOLUMEDEV" ]; then
+	# its music, in the player's list of drives (read-only like every drive)
+	mkdir -p "/media/$VOLUMENAME"
+	mount --bind /volume "/media/$VOLUMENAME" &&
+		mount -o remount,bind,ro "/media/$VOLUMENAME" 2>/dev/null
+	[ -f "$IMG" ] || fresh
+	if ! attach; then
+		log "settings unusable: kept as data-damaged.img, starting with new ones"
+		mv -f "$IMG" /volume/bsplayer/data-damaged.img 2>/dev/null
+		fresh
+		attach
+	fi
+fi
+if ! grep -q ' /data ' /proc/mounts; then
+	log "no settings storage, settings kept in RAM"
+	mount -t tmpfs -o size=4m tmpfs /data
+fi
+
+mkdir -p /data/tinymusic/playlists
+rm -f /data/tinymusic/*.tmp 2>/dev/null

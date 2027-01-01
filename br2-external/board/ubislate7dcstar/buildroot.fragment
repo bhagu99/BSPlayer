@@ -1,0 +1,70 @@
+# Datawind UbiSlate 7DC Star (MediaTek MT8312C, MT6572 family, 2x Cortex-A7,
+# 512 MB). Complete on its own, together with configs/tinymusicos.fragment;
+# the lines below that turn something off replace the ones there.
+#
+# Boot chain: MediaTek preloader and LK (never touched) -> recovery partition:
+# the tablet's own Linux 3.4.67 kernel + our small RAM disk (initramfs/init) ->
+# bsplayer/rootfs.squashfs (or .ext4) on the SD card or the internal storage.
+# No kernel is built here. PORTING.md says why, and what 3.4 rules out.
+
+# ---------------------------------------------------------------- target
+BR2_arm=y
+BR2_cortex_a7=y
+BR2_ARM_EABIHF=y
+BR2_ARM_FPU_NEON_VFPV4=y
+
+# Headers of the kernel the tablet runs. Newer ones would let programs be built
+# for system calls and structures it does not have.
+BR2_KERNEL_HEADERS_VERSION=y
+BR2_DEFAULT_KERNEL_VERSION="3.4.67"
+BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_3_4=y
+# BR2_LINUX_KERNEL is not set
+
+# ---------------------------------------------------------------- system
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/common/rootfs-overlay $(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/ubislate7dcstar/rootfs-overlay"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/ubislate7dcstar/post-image.sh"
+BR2_ROOTFS_POST_SCRIPT_ARGS="ubislate7dcstar"
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/common/busybox.fragment $(BR2_EXTERNAL_TINYMUSICOS_PATH)/board/ubislate7dcstar/busybox.fragment"
+
+# ---------------------------------------------------------------- images
+# Linux 3.4 reads squashfs with gzip (zstd came in 4.14), if the vendor built
+# squashfs in at all. The ext4 image is for the case that it did not: 3.4 knows
+# neither metadata checksums (3.5) nor the newer features mke2fs turns on.
+# BR2_TARGET_ROOTFS_SQUASHFS4_ZSTD is not set
+BR2_TARGET_ROOTFS_SQUASHFS4_GZIP=y
+BR2_TARGET_ROOTFS_EXT2=y
+BR2_TARGET_ROOTFS_EXT2_4=y
+BR2_TARGET_ROOTFS_EXT2_LABEL="BSPROOT"
+BR2_TARGET_ROOTFS_EXT2_SIZE="200M"
+BR2_TARGET_ROOTFS_EXT2_RESBLKS=0
+BR2_TARGET_ROOTFS_EXT2_MKFS_OPTIONS="-O ^64bit,^metadata_csum,^metadata_csum_seed,^orphan_file"
+# BR2_PACKAGE_HOST_GENIMAGE is not set
+# BR2_PACKAGE_HOST_DOSFSTOOLS is not set
+# BR2_PACKAGE_HOST_MTOOLS is not set
+
+# ---------------------------------------------------------------- not on this board
+# Android Auto (out of scope) and the C++ libraries only it needs
+# BR2_PACKAGE_BSP_AA is not set
+# BR2_PACKAGE_BOOST is not set
+# BR2_PACKAGE_PROTOBUF is not set
+# BR2_PACKAGE_LIBUSB is not set
+# BR2_TOOLCHAIN_BUILDROOT_CXX is not set
+# Bluetooth: the kernel has no Bluetooth subsystem, BlueZ cannot open a socket
+# BR2_PACKAGE_BLUEZ_ALSA is not set
+# BR2_PACKAGE_BLUEZ5_UTILS is not set
+# BR2_PACKAGE_DBUS is not set
+# BR2_PACKAGE_SBC is not set
+# firmware for USB Wi-Fi sticks: the kernel has no drivers for them
+# BR2_PACKAGE_LINUX_FIRMWARE is not set
+# regulatory.db is read by kernels since 4.15
+# BR2_PACKAGE_WIRELESS_REGDB is not set
+# Nothing here may partition or format: the internal memory is Android's
+# BR2_PACKAGE_DOSFSTOOLS is not set
+# BR2_PACKAGE_UTIL_LINUX_BINARIES is not set
+# BR2_PACKAGE_UTIL_LINUX_PARTX is not set
+
+# ---------------------------------------------------------------- FFmpeg
+# without the V4L2 hardware decoders: 3.4 headers lack their definitions and
+# the kernel has no such driver
+BR2_PACKAGE_FFMPEG_DECODERS="mp3 mp3float mp2 flac vorbis opus aac aac_fixed alac pcm_s16le pcm_s16be pcm_s24le pcm_s24be pcm_s32le pcm_f32le pcm_u8 pcm_alaw pcm_mulaw adpcm_ms mjpeg png h264 hevc vp8 vp9 mpeg4 msmpeg4v3 mpeg2video mpeg1video ac3 eac3 dca subrip ass ssa mov_text webvtt text"
+BR2_PACKAGE_FFMPEG_EXTRACONF="--disable-avdevice --disable-avfilter --disable-doc --disable-debug --enable-swresample --disable-hwaccels --disable-v4l2-m2m"

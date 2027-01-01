@@ -15,6 +15,7 @@
 #   rpi3b          Raspberry Pi 3 Model B
 #   opi5plus       Orange Pi 5 Plus
 #   h96maxplus     H96 Max+ and other RK3328 TV boxes
+#   ubislate7dcstar  Datawind UbiSlate 7DC Star tablet (experimental; a zip, not a card image)
 #   e.g.  ./build.sh --board opi5plus      BOARD=opi5plus ./build.sh docker
 # Output: output/<board>/build (Buildroot), output/<board>/deploy (release files)
 #
@@ -50,7 +51,10 @@ list_boards() {
 
 [ -f "$BOARD_DIR/board.conf" ] || { echo "unknown board '$BOARD'; supported:" >&2; list_boards >&2; exit 1; }
 # sets BOARD_NAME IMAGE_SUFFIX BASE_DEFCONFIG KERNEL_CHECK REQUIRED_OPTIONS
-#      OPTIONAL_OPTIONS DEPLOY_EXTRA
+#      OPTIONAL_OPTIONS DEPLOY_EXTRA, and where a board differs from the others:
+#      DROP_OPTIONS (shared options it does without) RELEASE_FORMAT (img, kit)
+DROP_OPTIONS=""
+RELEASE_FORMAT=img
 . "$BOARD_DIR/board.conf"
 BOARD_FRAGMENTS="$BOARD_DIR/buildroot.fragment"
 # release file names carry the version: BSPlayer-1.3.1-RPi3B.img.gz
@@ -185,11 +189,17 @@ configure() {
 		BR2_PACKAGE_DBUS BR2_PACKAGE_BLUEZ5_UTILS
 		BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_AUDIO BR2_PACKAGE_BLUEZ_ALSA $OPTIONAL_OPTIONS"
 	local s missing=0
+	dropped() { case " $(echo $DROP_OPTIONS) " in *" $1 "*) return 0 ;; esac; return 1; }
+	for s in $DROP_OPTIONS; do
+		! grep -q "^$s=y" "$OUT/.config" || { echo "  $s is on, this board turns it off"; missing=1; }
+	done
 	for s in $required; do
+		dropped "$s" && continue
 		grep -q "^$s=y" "$OUT/.config" || { echo "  missing required option: $s"; missing=1; }
 	done
 	[ $missing -eq 0 ] || die "configuration incomplete (see above)"
 	for s in $optional; do
+		dropped "$s" && continue
 		grep -q "^$s=y" "$OUT/.config" || echo "  warning: optional option not enabled: $s"
 	done
 	brmake savedefconfig BR2_DEFCONFIG="$OUT/tinymusicos_defconfig" >/dev/null
@@ -201,6 +211,8 @@ build_image() {
 	patch_buildroot
 	msg "Building (this takes 45-120 minutes the first time)"
 	local start=$SECONDS
+	# a file added on Windows may have lost its executable bit; Buildroot runs this one directly
+	[ -x "$BOARD_DIR/post-image.sh" ] || chmod +x "$BOARD_DIR/post-image.sh"
 	brmake ${JOBS:+BR2_JLEVEL=$JOBS}
 	msg "Build finished in $(( (SECONDS - start) / 60 )) min"
 	check_kernel
@@ -232,7 +244,38 @@ package_source() {
 	fi
 }
 
+# A board that is not started from a card image (RELEASE_FORMAT=kit): its
+# post-image.sh made the folder images/kit, which is released as one zip.
+package_kit() {
+	local kit="$OUT/images/kit" t
+	[ -d "$kit" ] || die "no files at $kit - run ./build.sh first"
+	mkdir -p "$DEPLOY"
+	msg "Packaging release files in $DEPLOY"
+	rm -f "$DEPLOY"/BSPlayer-*.zip "$DEPLOY"/BSPlayer-*.sha256 "$DEPLOY"/SHA256SUMS-* "$DEPLOY"/size-report-*
+	t="$(mktemp -d)"
+	cp -r "$kit" "$t/$NAME"
+	(cd "$t" && zip -q -9 -X -r "$DEPLOY/$NAME.zip" "$NAME")
+	rm -rf "$t"
+	cp "$OUT/tinymusicos_defconfig" "$DEPLOY/tinymusicos_defconfig"
+	local bc
+	bc=$(ls -d "$OUT"/build/busybox-*/.config 2>/dev/null | head -n1 || true)
+	[ -z "$bc" ] || cp "$bc" "$DEPLOY/busybox.config"
+	package_source
+	(cd "$DEPLOY" && sha256sum "$NAME.zip" "$SRCZIP" > "SHA256SUMS-$REL" &&
+		sha256sum "$NAME.zip" > "$NAME.zip.sha256")
+	local mb='{ printf "%.1f MiB", $1 / 1048576 }'
+	{
+		echo "BSPlayer $VERSION ($BOARD_NAME) - size report"
+		echo "  zip                  : $(stat -c %s "$DEPLOY/$NAME.zip" | awk "$mb")"
+		echo "  root filesystem      : $(stat -c %s "$kit/bsplayer/rootfs.squashfs" | awk "$mb") (squashfs, gzip)"
+		echo "  RAM disk             : $(stat -c %s "$kit/ramdisk.cpio.gz" | awk "$mb")"
+		echo "  target dir (unpacked): $(du -sb "$OUT/target" | awk "$mb")"
+		echo "  player binary        : $(stat -c %s "$OUT/target/usr/bin/tinymusic" | awk '{ printf "%.0f KiB", $1 / 1024 }')"
+	} | tee "$DEPLOY/size-report-$REL.txt"
+}
+
 package() {
+	[ "$RELEASE_FORMAT" = img ] || { package_kit; return; }
 	local img="$OUT/images/sdcard.img"
 	[ -f "$img" ] || die "no image at $img - run ./build.sh first"
 	mkdir -p "$DEPLOY"
@@ -296,6 +339,6 @@ menuconfig | linux-menuconfig | busybox-menuconfig | savedefconfig) fetch_buildr
 clean) rm -rf "$ROOT/output/$BOARD" ;;
 boards) list_boards ;;
 docker) shift; run_docker "${@:-all}" ;;
--h | --help | help) sed -n '2,22p' "$0" ;;
+-h | --help | help) sed -n '2,23p' "$0" ;;
 *) die "unknown command: $1 (try --help)" ;;
 esac

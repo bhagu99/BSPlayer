@@ -1,0 +1,6 @@
+#!/bin/sh
+# Writes the diagnostics report by itself a minute after each start (see
+# inittab), into the bsplayer folder.
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+sleep 60
+exec /usr/lib/tinymusic/diagnostics >/tmp/log/autoreport.log 2>&1

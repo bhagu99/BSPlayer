@@ -1,0 +1,9 @@
+# UbiSlate 7DC Star, on top of board/common/busybox.fragment: what the RAM disk
+# (initramfs/init) needs
+CONFIG_BLOCKDEV=y
+CONFIG_LOSETUP=y
+CONFIG_SWITCH_ROOT=y
+CONFIG_FEATURE_MOUNT_LOOP=y
+CONFIG_FEATURE_MOUNT_FLAGS=y
+CONFIG_USLEEP=y
+CONFIG_DMESG=y

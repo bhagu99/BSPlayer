@@ -1,0 +1,51 @@
+#!/bin/sh
+# The UbiSlate 7DC Star's part of the diagnostics report: what the vendor's 3.4
+# kernel offers. Only reads; the MediaTek devices are listed, not opened.
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+. /usr/lib/tinymusic/disk.sh
+
+show() {
+	for f in "$@"; do
+		[ -f "$f" ] || continue
+		echo; echo "### $f"; cat "$f" 2>&1
+	done
+}
+
+show /proc/version /proc/cpuinfo /proc/filesystems /proc/partitions /proc/modules /proc/meminfo
+
+echo; echo "### framebuffer"
+for f in name bits_per_pixel virtual_size stride pan rotate blank state; do
+	echo "$f: $(cat /sys/class/graphics/fb0/$f 2>&1)"
+done
+echo; echo "### backlight and LEDs"
+for l in /sys/class/leds/* /sys/class/backlight/*; do
+	[ -e "$l/brightness" ] && echo "${l##*/}: $(cat "$l/brightness") of $(cat "$l/max_brightness" 2>/dev/null)"
+done
+echo; echo "### processor"
+for f in online possible; do echo "$f: $(cat /sys/devices/system/cpu/$f 2>&1)"; done
+for f in scaling_governor scaling_available_governors scaling_cur_freq scaling_max_freq; do
+	echo "$f: $(cat /sys/devices/system/cpu/cpu0/cpufreq/$f 2>&1)"
+done
+echo; echo "### battery and temperature"
+for p in /sys/class/power_supply/*; do
+	[ -e "$p" ] && echo "${p##*/}: status $(cat "$p/status" 2>/dev/null) online $(cat "$p/online" 2>/dev/null) capacity $(cat "$p/capacity" 2>/dev/null)"
+done
+for t in /sys/class/thermal/thermal_zone*; do
+	[ -e "$t/temp" ] && echo "$(cat "$t/type"): $(cat "$t/temp")"
+done
+echo; echo "### MediaTek devices"
+ls -l /dev/eac /dev/accdet /dev/stp* /dev/wmt* /dev/ttyMT* /dev/fb* /dev/graphics /dev/loop[01] 2>&1
+ls /sys/class/misc /sys/class/switch 2>&1
+for s in /sys/class/switch/*; do [ -e "$s/state" ] && echo "switch ${s##*/}: $(cat "$s/state")"; done
+echo; echo "### volume of BSPlayer: $VOLUMEDEV"
+ls -la /volume/bsplayer /volume/bsplayer/logs 2>&1
+show /volume/bsplayer/logs/boot.txt /tmp/log/autoreport.log
+
+# the kernel's configuration, once, in a file of its own
+if [ -r /proc/config.gz ]; then
+	[ -f "$REPORT_DIR/kernel-config.txt" ] || gzip -dc /proc/config.gz > "$REPORT_DIR/kernel-config.txt"
+	echo; echo "### from /proc/config.gz (all of it is in kernel-config.txt)"
+	gzip -dc /proc/config.gz | grep -E 'SQUASHFS|BLK_DEV_LOOP|DEVTMPFS|EXT4_FS=|VFAT|EXFAT|CONFIG_(BT|CFG80211|SND|MODULES|MODVERSIONS|VT|USB_STORAGE|HID_MULTITOUCH|ANDROID_PARANOID_NETWORK|WATCHDOG)[= ]'
+else
+	echo; echo "no /proc/config.gz"
+fi

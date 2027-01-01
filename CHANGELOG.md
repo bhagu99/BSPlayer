@@ -3,6 +3,33 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
+## 1.15.0 - 2026-12-24
+
+**New experimental board, untested on hardware: the Datawind UbiSlate 7DC Star
+tablet (MediaTek MT8312C). First step: start, screen, touch and keys. No sound,
+Wi-Fi or Bluetooth on it yet. Nothing changes on the other boards.**
+
+- The tablet starts BSPlayer from its recovery partition with its own Linux
+  3.4 kernel; Android stays installed and starts as before. The root filesystem
+  is a file on the internal storage or an SD card. `board/ubislate7dcstar` has
+  the parts, `INSTALL.md` there the steps and the way back.
+- The kernel is not part of BSPlayer: `mtkboot.py` joins the one read from the
+  tablet with BSPlayer's RAM disk on a PC. It checks the size, the MediaTek
+  headers and what the kernel can do, and refuses an image that cannot start.
+- Android's partitions are switched to read-only before anything else happens,
+  and the image has no program that partitions or formats.
+- Screen: MediaTek's `mtkfb` framebuffer is set to 32 bits a pixel, gets an
+  opaque alpha byte and is told about every change (`FBIOPAN_DISPLAY`), and the
+  tablet's backlight follows the brightness setting. Touch: MediaTek's
+  `mtk-tpd` announces axes it never sends; the ones it does send are used.
+- The player also builds with Linux 3.4 headers. Input events are read in the
+  kernel's own layout: with old headers and musl the structure was too large on
+  32-bit ARM.
+- The tablet starts with the car layout (large buttons). The Android Auto and
+  Dreamcast entries are not shown on it.
+- A diagnostics report is written by itself a minute after each start of the
+  tablet, and the screen's light blinks a number when the start fails.
+
 ## 1.14.9 - 2026-12-20
 
 **H96 Max+ / RK3328 TV box, read live over the USB cable (1.14.8's "Connect

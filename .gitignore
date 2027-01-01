@@ -1,4 +1,10 @@
 /output/
 /.cache/
+# images read from a tablet (UbiSlate 7DC Star): the vendor's, never committed
+/stock/
+/boot.img
+/recovery.img
+/bsplayer-recovery.img
+__pycache__/
 src/player/*.o
 src/player/tinymusic

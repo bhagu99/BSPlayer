@@ -12,6 +12,13 @@ if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 524288 ]; then
 	mv -f "$LOG" "$LOG.1"
 fi
 
+# UbiSlate 7DC Star: settings for a test (NAME=value lines) without a new image
+if [ -f /volume/bsplayer/player.env ]; then
+	set -a
+	. /volume/bsplayer/player.env
+	set +a
+fi
+
 echo "<5>bsplayer: player starting" > /dev/kmsg
 /usr/bin/tinymusic >> "$LOG" 2>&1
 rc=$?

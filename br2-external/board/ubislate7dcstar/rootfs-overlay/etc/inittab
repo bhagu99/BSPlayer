@@ -1,0 +1,21 @@
+# BSPlayer /etc/inittab (BusyBox init)
+#
+# No login prompt on the screen: the music player owns the display.
+# A root shell for maintenance is on the serial console only (UART pads on the
+# tablet's board, 921600 8N1, ttyMT0: the stock kernel's console).
+
+::sysinit:/etc/init.d/rcS
+
+# The player. BusyBox init restarts it automatically if it ever exits/crashes.
+::respawn:/usr/bin/tinymusic-launch
+
+# A diagnostics report one minute after every start: with a dead screen or
+# touch panel nobody could ask for one in Settings.
+::once:/usr/lib/tinymusic/autoreport
+
+# Serial maintenance console
+ttyMT0::respawn:/sbin/getty -L 921600 ttyMT0 vt100
+
+::ctrlaltdel:/sbin/reboot
+::shutdown:/etc/init.d/rcK
+::restart:/sbin/init

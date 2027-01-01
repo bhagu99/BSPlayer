@@ -1,0 +1,160 @@
+#!/bin/sh
+# First program of BSPlayer on the UbiSlate 7DC Star. The tablet's own kernel
+# starts it from the recovery partition. It looks for
+#   bsplayer/rootfs.squashfs  or  bsplayer/rootfs.ext4
+# on the SD card, then on the internal storage (the FAT partition Android shows
+# as its storage), and goes on into it.
+#
+# There is no console to read, so a failure is shown with the backlight, which
+# blinks this many times, three rounds, and then the tablet restarts (into
+# Android, unless the recovery keys are held):
+#   1  no SD card or internal storage could be opened
+#   2  there is no bsplayer/rootfs file on it
+#   3  the kernel cannot read that kind of root filesystem
+#   4  the root filesystem file could not be opened (incomplete copy?)
+#   5  the file is not BSPlayer for this tablet
+# Everything is also written to bsplayer/logs/boot.txt when there is a place.
+#
+# Nothing on the internal memory is ever formatted or partitioned here, and all
+# partitions except the storage are switched to read-only first.
+
+export PATH=/bin
+BOARD=ubislate7dcstar
+VOL=/volume
+NEW=/newroot
+LOG=/boot.txt
+LIGHT=/sys/class/leds/lcd-backlight/brightness
+
+log() {
+	echo "$*" >> $LOG
+	echo "<5>bsplayer-init: $*" > /dev/kmsg 2>/dev/null
+}
+
+save_log() {
+	grep -q " $VOL " /proc/mounts || return 0
+	mkdir -p $VOL/bsplayer/logs 2>/dev/null
+	{
+		cat $LOG
+		for f in /proc/version /proc/cmdline /proc/filesystems /proc/partitions /proc/mounts /proc/meminfo; do
+			echo; echo "### $f"; cat $f
+		done
+		echo; echo "### dmesg"; dmesg
+	} > $VOL/bsplayer/logs/boot.txt 2>&1
+	sync
+}
+
+fail() { # fail CODE TEXT
+	code=$1
+	shift
+	log "FAILED ($code): $*"
+	save_log
+	umount $VOL 2>/dev/null
+	round=0
+	while [ $round -lt 3 ]; do
+		n=0
+		while [ $n -lt "$code" ]; do
+			echo 0 > $LIGHT 2>/dev/null; usleep 400000
+			echo 255 > $LIGHT 2>/dev/null; usleep 400000
+			n=$((n + 1))
+		done
+		sleep 2
+		round=$((round + 1))
+	done
+	sync
+	reboot -f
+	sleep 60
+}
+
+mkdir -p /proc /sys /dev /tmp $VOL $NEW
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+# Android kernels have no devtmpfs: the device files are made here, by mdev
+mount -t devtmpfs dev /dev 2>/dev/null || mount -t tmpfs -o mode=0755,size=1m dev /dev
+mdev -s
+log "started, up $(cut -d' ' -f1 /proc/uptime) s"
+[ -e $LIGHT ] && echo 200 > $LIGHT
+
+# ------------------------------------------------------------ find the files
+is_fat_volume() { # opens DEVICE read-only at $VOL
+	mount -t vfat -o ro,utf8,shortname=mixed "$1" $VOL 2>/dev/null ||
+		mount -t vfat -o ro "$1" $VOL 2>/dev/null
+}
+DEV=
+SEEN=
+try=0
+while [ -z "$DEV" ] && [ $try -lt 24 ]; do
+	mdev -s
+	for d in /dev/mmcblk1p1 /dev/mmcblk1 /dev/mmcblk0p7; do
+		[ -b $d ] || continue
+		# a card needs a moment longer than the internal memory: it goes first
+		[ $d = /dev/mmcblk0p7 ] && [ $try -lt 4 ] && continue
+		# a card with partitions is not opened as a whole
+		[ $d = /dev/mmcblk1 ] && [ -b /dev/mmcblk1p1 ] && continue
+		is_fat_volume $d || continue
+		SEEN="$SEEN $d"
+		if [ -f $VOL/bsplayer/rootfs.squashfs ] || [ -f $VOL/bsplayer/rootfs.ext4 ]; then
+			DEV=$d
+			break
+		fi
+		umount $VOL
+	done
+	[ -n "$DEV" ] && break
+	# opened the internal storage and nothing there: waiting longer changes nothing
+	case "$SEEN" in *mmcblk0p7*) break ;; esac
+	usleep 500000
+	try=$((try + 1))
+done
+if [ -z "$DEV" ]; then
+	[ -n "$SEEN" ] || fail 1 "no FAT storage found on mmcblk1 or mmcblk0p7"
+	# leave the log where the files were expected
+	for d in $SEEN; do VDEV=$d; done
+	mount -t vfat -o rw "$VDEV" $VOL
+	fail 2 "no bsplayer/rootfs.squashfs or rootfs.ext4 on:$SEEN"
+fi
+log "files found on $DEV"
+
+# ------------------------------------------------- Android's partitions: hands off
+for d in /dev/mmcblk0p* /dev/mmcblk0boot*; do
+	[ -b "$d" ] || continue
+	[ "$d" = "$DEV" ] && continue
+	[ "$d" = /dev/mmcblk0p7 ] && continue
+	blockdev --setro "$d" 2>/dev/null || log "could not make $d read-only"
+done
+# settings and logs are written next to the root filesystem
+umount $VOL
+mount -t vfat -o rw,noatime,utf8,shortname=mixed "$DEV" $VOL 2>/dev/null ||
+	mount -t vfat -o rw,noatime "$DEV" $VOL || fail 1 "cannot open $DEV for writing"
+
+# ------------------------------------------------------------ root filesystem
+KNOWN=
+OPENED=
+for t in squashfs ext4; do
+	f=$VOL/bsplayer/rootfs.$t
+	[ -f $f ] || continue
+	if ! grep -qw $t /proc/filesystems; then
+		log "$f is there, but this kernel has no $t"
+		continue
+	fi
+	KNOWN=1
+	losetup -r /dev/loop0 $f 2>>$LOG || { log "losetup failed for $f"; continue; }
+	opt=ro
+	[ $t = ext4 ] && opt=ro,noload
+	if mount -t $t -o $opt /dev/loop0 $NEW 2>>$LOG; then
+		OPENED=$f
+		break
+	fi
+	log "cannot mount $f ($(wc -c < $f) bytes)"
+	losetup -d /dev/loop0 2>/dev/null
+done
+[ -n "$KNOWN" ] || fail 3 "no usable root filesystem type; put the other rootfs file on the storage"
+[ -n "$OPENED" ] || fail 4 "the root filesystem file could not be opened"
+[ -x $NEW/sbin/init ] && [ "$(cat $NEW/etc/bsplayer-board 2>/dev/null)" = $BOARD ] ||
+	fail 5 "$OPENED is not BSPlayer for $BOARD"
+log "starting $(cat $NEW/etc/bsplayer-release 2>/dev/null) from $OPENED, up $(cut -d' ' -f1 /proc/uptime) s"
+save_log
+
+mount --move $VOL $NEW/volume
+mount --move /sys $NEW/sys
+mount --move /proc $NEW/proc
+mount --move /dev $NEW/dev
+exec switch_root -c /dev/console $NEW /sbin/init
