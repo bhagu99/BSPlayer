@@ -40,6 +40,7 @@ struct phdec {
     int ntimes, no_pts, delay;
     int waiting; /* packets on the way to the decoder */
     int end_sent, ended, flushed, err;
+    long left_out;
     msg_t q[NBUF];
     int nq;
     uint8_t in[sizeof(msg_t)];
@@ -105,6 +106,7 @@ static void pump(phdec_t *d, int ms)
         case 'i': d->waiting -= d->waiting > 0; break;
         case 'e': d->ended = 1; break;
         case 'f': d->flushed = 1; break;
+        case 's': d->left_out++; break;
         case 'x':
             LOG("video: the phone's decoder reports error %d", m.a);
             d->err = 1;
@@ -317,11 +319,18 @@ int phdec_receive(phdec_t *d, AVFrame *f)
     return 0;
 }
 
-void phdec_flush(phdec_t *d)
+long phdec_left_out(const phdec_t *d) { return d->left_out; }
+
+void phdec_flush(phdec_t *d, int64_t from)
 {
     if (d->err)
         return;
-    say(d, 'F', 0);
+    msg_t m = { .op = 'F' };
+    if (from != AV_NOPTS_VALUE && d->no_pts == 0) { /* without display times the packets' times say nothing */
+        m.c = 1;
+        m.pts = av_rescale_q(from, d->tb, us);
+    }
+    put(d, &m, sizeof m);
     d->flushed = 0;
     for (int i = 0; !d->flushed && !d->err && i < 20; i++) {
         pump(d, 50);

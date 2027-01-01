@@ -5,6 +5,7 @@
 #   /data/bsplayer/root       the version in use
 #   /data/bsplayer/root.new   an update, complete when it has the file .ready
 #   /data/bsplayer/root.old   the version before; rollback = a file that asks for it
+#   /data/bsplayer/no-android Android was removed; rescue.tar.gz = the version to fall back on then
 #   /data/bsplayer/data       settings, messages, saved networks: the same for all versions
 B=${BSP_BUSYBOX:-/sbin/busybox}
 T=${BSP_TOOL:-/sbin/bsp-tool}
@@ -35,12 +36,62 @@ away() {
 	while [ -e $D/trash.$i ]; do i=$((i + 1)); done
 	$B mv "$1" $D/trash.$i
 }
-good() { [ -x "$1/usr/bin/tinymusic" ] && [ -f "$1/usr/lib/tinymusic/start" ]; }
+good() { [ -s "$1/usr/bin/tinymusic" ] && [ -x "$1/usr/bin/tinymusic" ] && [ -s "$1/usr/lib/tinymusic/start" ]; }
+mounted() { $B grep -q " $D/root" /proc/mounts; }
+
+# The version that was running when Android was removed, unpacked again.
+unpack_rescue() {
+	[ -f $D/rescue.tar.gz ] || return 1
+	away $D/root.tmp
+	$B mkdir -p $D/root.tmp
+	if $B tar -xzf $D/rescue.tar.gz -C $D/root.tmp --strip-components 1 && good $D/root.tmp; then
+		$B chmod 755 $D/root.tmp
+		$B sync # its contents first: a power cut must not leave empty files behind
+		away $R
+		$B mv $D/root.tmp $R
+		: > $D/rescued
+		$B sync
+		say "the rescue version is unpacked"
+		return 0
+	fi
+	away $D/root.tmp
+	return 1
+}
+# BSPlayer cannot run. Android is the way out, and without it the rescue version. When that one
+# does not run either (or is missing), the phone stays on, so that a PC can repair it over adb.
+give_up() {
+	# looks for Android itself as well: should /data/bsplayer be lost, the two start partitions,
+	# both BSPlayer's, must not start each other for ever
+	[ -e $D/no-android ] || [ ! -d ${BSP_SYS:-/system}/framework ] || android "$1"
+	$B mkdir -p $L && echo "$1" > $L/gave-up.txt
+	$B rm -f $L/short-runs
+	if [ ! -e $D/rescued ] && [ -f $D/rescue.tar.gz ]; then
+		if ! mounted; then
+			say "$1, unpacking the rescue version"
+			unpack_rescue && return 0
+		else # its folder is in use until the next start
+			say "$1, restarting with the rescue version"
+			: > $D/rescue-now
+			$B sync
+			$T setprop sys.powerctl reboot
+			$B sleep 20
+			$B reboot -f
+			exit
+		fi
+	fi
+	say "$1, waiting for a PC"
+	$B sleep 600
+	exit
+}
 
 # Folders are changed only right after the phone started: later they have /dev,
 # /system and the phone's files inside. Every step can be repeated after a power cut.
-if ! $B grep -q " $D/root" /proc/mounts; then
-	if [ -e $D/rollback ]; then
+if ! mounted; then
+	if [ -e $D/rescue-now ]; then
+		$B rm -f $D/rescue-now
+		away $D/root.new
+		unpack_rescue || : > $D/rescued # not again and again: then it waits for a PC
+	elif [ -e $D/rollback ]; then
 		if good $D/root.old; then
 			say "back to the version before"
 			away $D/root.bad
@@ -68,13 +119,13 @@ if ! $B grep -q " $D/root" /proc/mounts; then
 fi
 
 # both volume keys held while BSPlayer starts
-$T held && android "both volume keys"
-good $R || android "no BSPlayer files in $R"
+[ -e $D/rescued ] || { $T held && give_up "both volume keys"; }
+good $R || give_up "no BSPlayer files in $R"
 
 $B mkdir -p $L
 t0=$($B cut -d. -f1 /proc/uptime)
 # running for 30 seconds = a good start
-($B sleep 30 && $B rm -f $L/short-runs) &
+($B sleep 30 && $B rm -f $L/short-runs $D/rescued) &
 ok=$!
 BSP_DIR=$D $B sh $R/usr/lib/tinymusic/start
 say "player ended with status $?"
@@ -94,7 +145,7 @@ if [ $((t1 - t0)) -lt 30 ]; then
 			$B reboot -f
 			exit
 		fi
-		android "the player ended 5 times within 30 seconds"
+		give_up "the player ended 5 times within 30 seconds"
 	fi
 fi
 $B sleep 2

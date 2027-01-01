@@ -21,6 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
@@ -3952,6 +3954,23 @@ static int render_video_planes(surface_t *s, const vframe_t *f, int dirty)
     return 0;
 }
 
+/* This thread before the decoder's, while it draws the pictures itself: they have some in hand, and it was held up
+ * 15 ms for each picture (GT-I9082). Only from the first picture on, so that no other thread is started like that. */
+static void video_first(int on)
+{
+    static int is, no, was;
+    if (is == on || no)
+        return;
+    id_t me = (id_t)syscall(SYS_gettid);
+    if (on)
+        was = getpriority(PRIO_PROCESS, me);
+    if (setpriority(PRIO_PROCESS, me, on ? -8 : was) < 0) {
+        no = 1; /* not allowed: as before */
+        return;
+    }
+    is = on;
+}
+
 /* Without a video layer: what is over the picture is drawn once on a transparent surface and put over each
  * picture on its way to the screen. Drawing it with every picture took 60 to 90 ms on the phone. */
 static struct {
@@ -3981,6 +4000,7 @@ static int render_video_over(surface_t *s, const vframe_t *f, int dirty, const c
     if (gfx_show_picture_over(f->px, f->w, f->h, redraw) < 0)
         return -1;
     video_note_show((double)(now_ms() - t0));
+    video_first(1);
     OV.valid = 1;
     OV.deg = gfx_turn();
     OV.seq = f->seq;
@@ -4042,6 +4062,7 @@ void ui_render_video(int dirty)
             hit_add(0, 0, W, H, A_V_PICTURE, 0, HIT_CONTENT);
             leave_video_planes();
             video_note_show((double)(now_ms() - t0));
+            video_first(1);
             return;
         }
     }
@@ -4081,6 +4102,7 @@ void ui_render(int full)
     surface_t *s = gfx_surface();
     if (!s)
         return;
+    video_first(0);
     if (droid_on()) {
         droid_render(s, full);
         return;

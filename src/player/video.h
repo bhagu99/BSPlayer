@@ -53,6 +53,10 @@ void video_begin(const struct AVCodecParameters *par, int tb_num, int tb_den, do
                  int rotation, uint32_t gen, double drop_before, int want_hw);
 void video_close(void);
 void video_flush(uint32_t gen, double drop_before);
+void video_start_at(uint32_t gen, double drop_before); /* after video_flush(), before the first packet: another place */
+/* 1 while the first picture after the start or a skip is still to come (full:
+ * the sound has no room left, so no more packets come either) */
+int video_first_pending(uint32_t gen, int full);
 int video_feed(const struct AVPacket *pkt, uint32_t gen);
 void video_set_eof(uint32_t gen);
 
@@ -108,5 +112,7 @@ int sub_find_files(const char *video, char (*paths)[1024], char (*labels)[48], i
 
 /* Self test: decode every picture, convert, seek. */
 int video_decode_test(const char *path);
+int yuvpx_selftest(void); /* yuvpx.c */
+int video_skip_selftest(const char *path); /* the sound waits for the picture after a skip */
 
 #endif

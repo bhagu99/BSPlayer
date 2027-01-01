@@ -2335,7 +2335,8 @@ static void d_settings(surface_t *s)
         pg.y += S(10);
         set_row(s, SET_REBOOT, 1, 0);
         if (G.phone)
-            item(s, (it_t){ .icon = IC_ANDROID, .title = "Start Android", .action = A_D_OPT, .arg = OPT_ANDROID }, 0, 0);
+            if (!getenv("BSP_NO_ANDROID")) /* it was removed from the phone */
+                item(s, (it_t){ .icon = IC_ANDROID, .title = "Start Android", .action = A_D_OPT, .arg = OPT_ANDROID }, 0, 0);
         set_row(s, SET_SHUTDOWN, 0, 1);
         break;
     case SP_UPDATE: d_sysupdate(s); break;

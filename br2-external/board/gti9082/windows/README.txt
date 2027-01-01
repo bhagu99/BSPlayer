@@ -30,3 +30,12 @@ Back to Android
   - for good: 4 in the menu.
   If BSPlayer cannot start five times in a row, the phone goes back to the
   version before, and when there is none, to Android, by itself.
+
+Without Android
+  7 in the menu deletes Android for good: its apps, yours, all their data, and its
+  system programs (about 1.7 GB, 1.5 GB of it for your files). Music, videos,
+  photos and downloads stay. The driver files in /system stay too: calls, camera,
+  Bluetooth, GPS and videos need them. There is no way back to Android then. When
+  BSPlayer cannot start, the version that was running at that time is unpacked
+  again; when that one fails too, the phone stays on for a repair over the cable:
+  1 in the menu installs BSPlayer again.

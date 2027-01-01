@@ -45,7 +45,9 @@ Over adb, with touches and keys sent into the phone's own input drivers; sound s
 |---|---|
 | Start | Home screen after 9 s, all helpers run, the same programs after 25 s. SIM 1 registered after 11 to 60 s; no second card in the phone |
 | YouTube | 8 of 8 videos one after the other, picture 5 to 9 s after the tap; a song that got `403` at 2 MB went on with a new address |
-| Video | 480p: 812 of 812 pictures to the very end. 1080p: 474 pictures in the first 20 s, none missing (27 before the controls were drawn once instead of with every picture); with the statistics panel over it 1 of 234 in 10 s |
+| Video | 480p: 812 of 812 pictures to the very end. 1080p: none of 937 missing in four starts of 10 s. 27 were before the controls were drawn once instead of with every picture, 2 to 6 before the own scaler (`yuvpx.c`: 22 % of a core instead of 52 %) and the priority of the thread that shows the pictures. The first video after a start lost 23 to 121: `bsp-codec` decodes 16 grey pictures 3 s after its start now, and right after a restart none was missing in four starts |
+| Skipping, 1080p | Six skips: picture after 0.1 to 0.3 s together with the sound, none missing. Before: sound after 0.1 to 0.2 s, picture after 0.5 to 2.5 s, up to 123 missing after one skip |
+| Without Android | After `sysinstall clean`: started from both partitions; the same programs run; SIM registered, Wi-Fi joined, decoder, both cameras with a photo each, Bluetooth on, search and off. 1.5 GB more free in `/data`. The rescue version was unpacked and started on the phone |
 | Statistics | Memory 85 MB used; 86 MB after `/proc/meminfo` |
 | Wi-Fi, mobile data | Wi-Fi off: data over EDGE after 15 s, names resolve at once. Wi-Fi back: used after 19 s. About 2 KB used |
 | Bluetooth | On, stays on when the player starts again, off. Music with one speaker confirmed by the owner |
@@ -252,12 +254,23 @@ with 112 or another emergency number.
 - **Closed files stay on the phone:** they are used from `/system` (read-only) and never copied into the
   repository or a release.
 
+## Without Android
+
+`sysinstall clean PACKAGE` (7 in the Windows menu) deletes Android for good. `/system` keeps `bin`, `lib`, `vendor`,
+`etc`, `usr` (time zones), `fonts` and `xbin` (`su`): the programs and closed libraries BSPlayer uses. No running
+program had a file open in, or a library from, what goes: `app`, `priv-app`, `framework`, `media`, `tts`.
+
+`/data/bsplayer/no-android` marks such a phone. `bsp-start` then never starts Android. Order of the ways out: the
+version before, `rescue.tar.gz` (the version that ran at the time), then it stays on with adb and tries again every
+10 minutes. `boot/phone.img` (before: `android.img`) is still
+needed: every start image is made from its kernel.
+
 ## Partitions
 
 | Partition | Use |
 |---|---|
 | p5 `/boot` | BSPlayer's start image |
-| p6 `/recovery` | Android's start image, the way back: `adb reboot recovery`, or *Start Android* |
+| p6 `/recovery` | Android's start image, the way back: `adb reboot recovery`, or *Start Android*. After `sysinstall clean`: BSPlayer's start image once more |
 | p17 `/efs` | IMEI and radio data. **Never write, never format**; back it up before phase 1 |
 | p19 `/system` | Android's drivers. Needed for good, read-only |
 | p21 `/data` | BSPlayer in `/data/bsplayer`, Android's data, the user's music |

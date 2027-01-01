@@ -56,6 +56,7 @@ int main(int argc, char **argv)
         AVFrame *q[64];
         for (int i = 0; i < 64; i++)
             q[i] = av_frame_alloc();
+        int64_t from = INT64_MIN;
         int nq = 0, owed = 0, ended = 0, over = 0, npic = 0;
         while (!over) {
             int b = -1;
@@ -84,6 +85,11 @@ int main(int argc, char **argv)
                 AVFrame *x0 = q[0];
                 memmove(q, q + 1, (size_t)--nq * sizeof *q);
                 q[nq] = x0;
+                if (f->pts != AV_NOPTS_VALUE && f->pts < from) { /* before the place of a seek */
+                    reply('s', 0, 0, 0, f->pts);
+                    av_frame_unref(f);
+                    continue;
+                }
                 if (limit >= 0 && total++ >= limit) {
                     reply('x', 7, 0, 0, 0);
                     break;
@@ -118,7 +124,7 @@ int main(int argc, char **argv)
                 owed++;
                 break;
             case 'E': avcodec_send_packet(cc, NULL); reply('i', 0, 0, 0, 0); break;
-            case 'F': avcodec_flush_buffers(cc); ended = nq = owed = 0; reply('f', 0, 0, 0, 0); break;
+            case 'F': avcodec_flush_buffers(cc); from = m.c ? m.pts : INT64_MIN; ended = nq = owed = 0; reply('f', 0, 0, 0, 0); break;
             case 'R': have[m.a] = 0; break;
             default: over = 1;
             }

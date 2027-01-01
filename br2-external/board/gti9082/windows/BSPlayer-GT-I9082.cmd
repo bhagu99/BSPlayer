@@ -1,6 +1,6 @@
 @echo off
 rem BSPlayer on the Samsung Galaxy Grand Duos GT-I9082, over the data cable.
-rem Double-click for the menu, or:  BSPlayer-GT-I9082.cmd install|online|android|remove|log|status [/y]
+rem Double-click for the menu, or:  BSPlayer-GT-I9082.cmd install|online|android|remove|log|status|clean [/y]
 rem The work on the phone is done by files\sysinstall; this only finds the phone,
 rem copies the files and shows what it says.
 setlocal EnableExtensions DisableDelayedExpansion
@@ -33,6 +33,7 @@ echo  3  Start Android once (the next restart is BSPlayer again)
 echo  4  Remove BSPlayer: Android starts by itself again
 echo  5  Save BSPlayer's log files in this folder
 echo  6  Show what is installed on the phone
+echo  7  Delete Android from the phone for good
 echo  0  End
 echo.
 set "N="
@@ -45,6 +46,7 @@ if "%N%"=="3" set "A=android"
 if "%N%"=="4" set "A=remove"
 if "%N%"=="5" set "A=log"
 if "%N%"=="6" set "A=status"
+if "%N%"=="7" set "A=clean"
 if not defined A goto :menu
 call :phone && call :do_%A%
 goto :menu
@@ -59,7 +61,8 @@ if not exist "files\%FILE%" (
 )
 echo.
 echo BSPlayer %VERSION% becomes the system of this phone: it starts by itself.
-echo Android stays on the phone ("Start Android" in BSPlayer, or 3 in this menu).
+echo Android stays on the phone ("Start Android" in BSPlayer, or 3 in this menu),
+echo unless you have deleted it.
 echo Music, photos, contacts and messages stay. Keep the cable connected.
 call :ask "Go on" || exit /b 1
 call :copy || exit /b 1
@@ -86,6 +89,7 @@ call :do_install
 exit /b %errorlevel%
 
 :do_android
+call :noandroid && exit /b 1
 echo Starting Android...
 "%ADB%" -s %S% reboot recovery
 echo When you restart the phone from Android, BSPlayer comes back.
@@ -94,12 +98,36 @@ exit /b 0
 :do_remove
 echo.
 echo Android starts by itself again. BSPlayer's settings and messages stay in /data/bsplayer.
+call :noandroid && exit /b 1
 call :ask "Remove BSPlayer" || exit /b 1
 call :copy || exit /b 1
 call :run "remove" || exit /b 1
 "%ADB%" -s %S% shell "rm -rf %T%"
 "%ADB%" -s %S% reboot
 echo The phone starts Android now.
+exit /b 0
+
+:do_clean
+call :package
+if not exist "files\%FILE%" (
+	echo The package files\%FILE% is missing.
+	exit /b 1
+)
+echo.
+echo This deletes Android from the phone FOR GOOD: its apps, the apps you installed, all
+echo their data (contacts, messages and accounts of Android too) and its system programs.
+echo It cannot be undone, and BSPlayer cannot be removed afterwards. Music, videos, photos
+echo and downloads stay, and so do BSPlayer's own contacts, messages and settings.
+echo The phone must run BSPlayer %VERSION% now.
+call :ask "Delete Android for good" || exit /b 1
+call :copy || exit /b 1
+echo Copying the package to the phone...
+"%ADB%" -s %S% push "files\%FILE%" %T%/package.tar.gz || exit /b 1
+call :run "clean %T%/package.tar.gz %SHA256%" || exit /b 1
+"%ADB%" -s %S% shell "rm -rf %T%"
+"%ADB%" -s %S% reboot
+call :wait || exit /b 1
+call :do_status
 exit /b 0
 
 :do_log
@@ -118,6 +146,11 @@ call :su "%T%/busybox sh %T%/sysinstall status"
 exit /b 0
 
 rem ---------------- parts ----------------
+
+:noandroid
+"%ADB%" -s %S% shell "su -c 'ls /data/bsplayer/no-android'" | findstr /c:"No such" >nul && exit /b 1
+echo Android was deleted from this phone. BSPlayer is its only system.
+exit /b 0
 
 :package
 set "VERSION=" & set "FILE=" & set "SHA256="
@@ -175,6 +208,7 @@ exit /b 0
 :nobackup
 if exist "backup\start-partition.img" del "backup\start-partition.img"
 echo The backup did not work. Nothing was changed on the phone.
+echo Unplug the cable, plug it in again and start this once more.
 exit /b 1
 
 :find_adb

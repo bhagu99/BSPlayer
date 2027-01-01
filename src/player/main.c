@@ -2380,7 +2380,7 @@ static void sysup_tick(void)
             G.sysup_state = SU_IDLE;
         if (G.sysup_state == SU_READY)
             toast(TM_PLAYER_NAME " %s is ready: restart to use it", G.sysup_ver);
-    } else if (now > sysup_next && NET.online && !NET.mobile && G.sysup_state != SU_READY && G.sysup_state != SU_NEW) {
+    } else if (!G.vp.active && now > sysup_next && NET.online && !NET.mobile && G.sysup_state != SU_READY && G.sysup_state != SU_NEW) {
         sysup_next = now + 24 * 3600 * 1000LL;
         sysup_start(0);
         sysup_asked = 0;
@@ -5716,6 +5716,8 @@ int main(int argc, char **argv)
             video_test = argv[i][2] == 'v';
             decode_from = i + 1;
             break;
+        } else if (!strcmp(argv[i], "--skip-test") && i + 1 < argc) {
+            return video_skip_selftest(argv[i + 1]);
         } else if (!strcmp(argv[i], "--eq-test")) {
             return eq_selftest() | loud_selftest();
         } else if (!strcmp(argv[i], "--touch-driver-test") && i + 1 < argc) {
@@ -5732,7 +5734,7 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--silent")) {
             silent = 1;
         } else if (!strcmp(argv[i], "--photo-test") && i + 1 < argc) {
-            return photos_selftest(argv[i + 1]) + map_selftest() + gps_selftest("/tmp/bsplayer-gps-test") + route_selftest() + storage_selftest("/tmp/bsplayer-storage-test") > 0;
+            return photos_selftest(argv[i + 1]) + map_selftest() + yuvpx_selftest() + gps_selftest("/tmp/bsplayer-gps-test") + route_selftest() + storage_selftest("/tmp/bsplayer-storage-test") > 0;
         } else if (!strcmp(argv[i], "--ring-test") && i + 1 < argc) {
             phone_ring(TONE_MESSAGE, CLAMP(atoi(argv[i + 1]), 0, 100), 0);
             usleep(2500000);

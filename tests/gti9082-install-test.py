@@ -28,7 +28,7 @@ def text(p):
 
 
 shutil.rmtree(OUT, ignore_errors=True)
-os.makedirs(OUT + "/parts")
+os.makedirs(OUT + "/parts"), os.makedirs(OUT + "/system/framework")
 BB = shutil.which("busybox")
 D, P = OUT + "/bsplayer", OUT + "/parts"
 BOOT, RECO = P + "/KERNEL", P + "/RECOVERY"
@@ -115,7 +115,7 @@ def start(n=1):
         if os.path.exists(D + "/" + f):
             os.remove(D + "/" + f)
     for _ in range(n):
-        r, o = sh([BB, "sh", B + "/boot/bsp-start"], BSP_DIR=D, BSP_BUSYBOX=OUT + "/bb", BSP_TOOL=OUT + "/tool", BSP_KMSG=OUT + "/kmsg")
+        r, o = sh([BB, "sh", B + "/boot/bsp-start"], BSP_DIR=D, BSP_SYS=OUT + "/system", BSP_BUSYBOX=OUT + "/bb", BSP_TOOL=OUT + "/tool", BSP_KMSG=OUT + "/kmsg")
     return (text(D + "/ran") or "").split(), text(OUT + "/asked")
 
 
@@ -256,9 +256,87 @@ cmd = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../br2-exte
 asks = [x.strip() for x in cmd.splitlines() if re.search(r'(?:"|; )rm (?!-r?f )', x)]
 ck("Windows file: no rm that asks", "rm -rf %T%" in cmd and not asks, asks)
 
-ck("the early start deletes no folder", not os.path.exists(OUT + "/deleted"), text(OUT + "/deleted"))
-
 # ---- away with it
 r, o = inst("remove")
 ck("removed: both partitions are as they were", r == 0 and open(BOOT, "rb").read() == android and open(RECO, "rb").read() == recovery, o)
+
+# ---- Android deleted for good
+sysd, data = OUT + "/system", OUT + "/data"
+keep = [sysd + "/lib/libril.so", sysd + "/bin/rild", sysd + "/fonts/a.ttf", sysd + "/usr/share/zoneinfo/tz", data + "/media/0/Music/song.mp3", data + "/media/0/DCIM/p.jpg",
+        data + "/misc/adb/adb_keys", data + "/misc/bluetooth/x", data + "/property/p", data + "/gps/x", data + "/system/entropy.dat", data + "/local/x"]
+gone = [sysd + "/app/Mms/Mms.apk", sysd + "/priv-app/Phonesky/a.apk", sysd + "/framework/framework.jar", data + "/app/x-1/base.apk", data + "/data/com.x/databases/sms.db",
+        data + "/dalvik-cache/arm/a.dex", data + "/system/packages.xml", data + "/system/users/0/a", data + "/misc/keystore/user_0/k", data + "/system/gesture.key", data + "/user/10/com.x/a", data + "/media/0/Android/data/x"]
+for f in keep + gone:
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    open(f, "w").write("x")
+os.symlink(data + "/data", data + "/user/0")
+E.update(BSP_SYS=sysd, BSP_DATA=data)
+inst("install", *package("1.5.0"))
+start()
+f16, s16 = package("1.6.0")
+before = open(RECO, "rb").read()
+untouched = lambda: all(map(os.path.exists, keep + gone)) and open(RECO, "rb").read() == before and not os.path.exists(D + "/no-android")
+r, o = inst("clean", f16, s16)
+ck("not with another version's package", r and "not the version that runs" in o and untouched(), o)
+inst("install", f16, s16)
+r, o = inst("clean", f16, s16)
+ck("not while an update waits", r and "restart" in o and untouched(), o)
+start()
+r, o = inst("clean", f16, "0" * 64)
+ck("not with a damaged package", r and "damaged" in o and untouched(), o)
+r, o = inst("clean", f16, s16)
+ck("Android is deleted", r == 0 and o.strip().split("\n")[-1].startswith("ok Android is removed") and not any(map(os.path.exists, gone)), o)
+ck("drivers, adb keys and the user's files stay", all(map(os.path.exists, keep)), [f for f in keep if not os.path.exists(f)])
+ck("the link of the first user stays", os.path.islink(data + "/user/0") and not os.path.exists(D + "/lock"))
+ck("both partitions start BSPlayer", kind(BOOT) == kind(RECO) and kind(BOOT).startswith("bsplayer"), (kind(BOOT), kind(RECO)))
+ck("installers from before do not find Android's start image", not os.path.exists(D + "/boot/android.img") and os.path.exists(D + "/boot/phone.img"))
+r, o = inst("remove")
+ck("BSPlayer cannot be removed any more", r and kind(BOOT).startswith("bsplayer"), o)
+r, o = inst("clean", f16, s16)
+ck("deleting twice does no harm", r == 0 and all(map(os.path.exists, keep)), o)
+r, o = inst("install", *package("1.7.0"))
+ran, _ = start()
+ck("updates go on without Android, which is not written back", r == 0 and ran == ["1.7.0"] and kind(RECO).startswith("bsplayer"), (o, ran))
+open(BOOT, "r+b").write(b"\0" * 4096)
+r, o = inst("install", *package("1.7.0"))
+ck("a damaged start partition is repaired", r == 0 and kind(BOOT).startswith("bsplayer"), o)
+start()
+shutil.rmtree(D + "/root"), shutil.rmtree(D + "/root.old", ignore_errors=True)
+ran, asked = start()
+ck("no version left: the rescue version is unpacked and runs", ran == ["1.6.0"] and not asked, (ran, asked))
+ck("it is there only once, and settings stay", os.path.exists(D + "/rescued") and text(D + "/data/tinymusic/mine") == "keep me")
+os.remove(D + "/rescued")  # it ran for 30 seconds
+inst("install", *package("1.8.0", "exit 1"))
+start(5), start()  # back to the version before
+shutil.rmtree(D + "/root.old", ignore_errors=True)
+inst("install", *package("1.8.1", "exit 1"))
+start()
+shutil.rmtree(D + "/root.old")
+ran, asked = start(4)
+ck("a version that does not run, none before it: the rescue version, never Android", ran == ["1.8.1"] * 4 + ["1.6.0"] * (len(ran) - 4) and "android" not in (asked or ""), (ran, asked))
+ran, asked = start()
+ck("and it runs", ran == ["1.6.0"] and not asked, (ran, asked))
+shutil.rmtree(D + "/root")
+ran, asked = start()
+ck("the rescue version did not run either: the phone waits for a PC", not ran and not asked and os.path.exists(D + "/rescue.tar.gz"), (ran, asked))
+os.remove(D + "/rescued")
+open(OUT + "/held", "w").close()
+ran, asked = start()
+ck("both volume keys at the start: the rescue version", ran == ["1.6.0"] and not asked, (ran, asked))
+ran, asked = start()
+ck("the keys still held: it goes on with that version", ran == ["1.6.0"] and not asked, (ran, asked))
+os.remove(OUT + "/held"), os.remove(D + "/rescued")
+whole = open(D + "/rescue.tar.gz", "rb").read()
+open(D + "/rescue.tar.gz", "wb").write(whole[:-900])
+open(D + "/rescue-now", "w").close()
+open(D + "/root/usr/lib/tinymusic/start", "w").write("exit 1\n")
+start(), start(5)
+ck("a damaged rescue version: no restart without end", not os.path.exists(D + "/rescue-now") and "reboot" not in (text(OUT + "/asked") or ""), text(OUT + "/asked"))
+open(D + "/rescue.tar.gz", "wb").write(whole)
+shutil.move(D, D + ".lost"), os.makedirs(D)
+ran, asked = start()
+ck("the whole folder lost: waits for a PC", not ran and not asked, (ran, asked))
+shutil.rmtree(D), shutil.move(D + ".lost", D)
+
+ck("the early start deletes no folder", not os.path.exists(OUT + "/deleted"), text(OUT + "/deleted"))
 sys.exit(1 if bad else 0)

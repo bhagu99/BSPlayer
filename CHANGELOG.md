@@ -3,7 +3,7 @@
 Each section below becomes the description of its GitHub release. The release
 workflow adds the download list and flashing steps.
 
-## 1.16.0 - 2027-01-01
+## 1.16.0 - 2027-01-02
 
 **New board: the Samsung Galaxy Grand Duos GT-I9082. BSPlayer is the phone's system:
 music, videos, calls, messages and Wi-Fi in an Android 17 style layout. Made for and
@@ -15,6 +15,10 @@ were tried with a test server only.**
   from its own, so nothing of Samsung or Android is in the download.
 - **Windows:** `BSPlayer-GT-I9082.cmd` in the ZIP installs, updates and removes BSPlayer
   over the data cable, saves both start partitions first and saves the log files.
+- **Without Android, when you want that** (7 in the Windows menu, cannot be undone): deletes Android's
+  apps, your apps, all their data and its system programs. Your music, videos, photos and downloads stay,
+  and so do the driver files that calls, camera, Bluetooth, GPS and videos need. BSPlayer then is in both
+  start partitions, and when it cannot run, the version of that day is unpacked again.
 - **Updates over the air:** *Settings > System update* looks for a new version, fetches it
   over HTTPS and checks it. The version before is kept. When the new one ends five times in
   a row within 30 seconds, the phone goes back by itself; settings, messages and music stay.
@@ -26,7 +30,7 @@ were tried with a test server only.**
 - Wi-Fi with the networks saved in Android, and mobile data of either SIM (off until it is
   switched on; the access point can be changed).
 - **Videos use the phone's decoder chip** and go straight to the screen, turned or not.
-  No picture was missing in the first 20 s of a 1080p video, nor in a whole 480p video.
+  No picture was missing in four starts of a 1080p video, nor in a whole 480p video.
 - **Camera** (back and front, flash, self-timer, volume key as shutter) and **Photos**.
 - **Map** with your position, moved with one finger and made larger with two. Map pictures come from
   OpenStreetMap over the internet and are kept on the phone (up to 150 MB). The receiver is told
@@ -50,6 +54,10 @@ were tried with a test server only.**
   song list with search, albums, queue, playlists, covers in every list, lyrics (from the song
   or from a `.lrc` file next to it, in time with the music) and a heart that fills the playlist
   *Favourites*.
+- **All boards: skipping in a video.** The sound went on at once and the picture came later, by up to
+  2.5 s on the phone, with up to 120 pictures lost after it. Now the sound waits for the picture and both start
+  together, at the start of a video as well. Pictures that nobody will see are left out on the way, and a long
+  skip goes to a place within 5 s from which the video can start at once.
 - **All boards: YouTube videos that hang for up to 80 s or do not start.** Two causes, both measured:
   - About one stream address in seven of the kind asked for first gave its first megabyte and
     `403 Forbidden` for the rest. The check read only the first byte and did not see it. Now a kind is
@@ -66,6 +74,8 @@ were tried with a test server only.**
   in one step, turned or not, which took 4 ms instead of 17 to 20 ms on the phone, and the
   decoder gives way to the thread that shows the pictures. The controls over a video are drawn only when they
   change, not with every picture (60 to 90 ms each), and their shading has no stripes any more.
+  Pictures get their size and colours with the vector unit on 32-bit ARM, in less than half the processor time, and the
+  thread that shows them goes before the decoder's.
 - The memory figure in the system statistics was wrong on kernels before 3.14, as on the phone: all memory
   looked used. It now agrees with *Storage and memory*.
 - **All boards:** the Android layout can be chosen in *Settings > Layout*.

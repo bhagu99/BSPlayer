@@ -8,13 +8,14 @@
  * Every message is a msg_t; "P" has SIZE bytes after it.
  * player:  O a=width b=height c=1, or 2 for pictures of half the size; with the memory's file: NBUF times SIZE bytes
  *          P pts size    one picture of the stream, with start codes
- *          F             forget everything (seek)
+ *          F c=1 pts     forget everything (seek); with c the pictures before pts are only counted, see 's'
  *          E             no more: the rest of the pictures, please
  *          R a=buffer    shown, can be used again
- * answers: o a=0 or an error, i a packet was taken, p a=buffer b=width c=height pts, f forgotten, e that was the last, x error */
+ * answers: o a=0 or an error, i a packet was taken, p a=buffer b=width c=height pts, f forgotten, s a picture from before the place of the seek, e that was the last, x error */
 #define BSP_MAIN
 #include "android.h"
 #include <arm_neon.h>
+#include "codec-warm.h"
 
 enum { NBUF = 5 };
 typedef struct { uint32_t op; int32_t a, b, c; int64_t pts; uint32_t size, pad; } msg_t;
@@ -247,7 +248,7 @@ static void session(const msg_t *o, uint8_t *mem, size_t bufsz)
     }
     int w = o->a, h = o->b, st = w, sl = h, half = o->c == 2, err = 0, still = 0;
     long npic = 0;
-    int64_t copy = 0;
+    int64_t copy = 0, from = -1LL << 62; /* pictures before this time are not wanted */
     item_t *i = NULL; /* taken from the queue: the reader empties that one at a seek */
     while (!err) {
         int did = 0, b = -1;
@@ -274,6 +275,7 @@ static void session(const msg_t *o, uint8_t *mem, size_t bufsz)
             int done = 1;
             if (i->m.op == 'F') {
                 err = A.flush(k);
+                from = i->m.c ? i->m.pts : -1LL << 62;
                 reply('f', 0, 0, 0, 0);
             } else {
                 int n = A.in(k, 0);
@@ -306,7 +308,9 @@ static void session(const msg_t *o, uint8_t *mem, size_t bufsz)
                 size_t z = 0;
                 uint8_t *s = in.size ? A.outbuf(k, (size_t)n, &z) : NULL;
                 int ow = half ? w / 2 : w, oh = half ? h / 2 : h, cw = (ow + 1) / 2, ch = (oh + 1) / 2;
-                if (s && (size_t)(ow * oh + 2 * cw * ch) <= bufsz && (size_t)in.off + (size_t)(st * sl * 3 / 2) <= z + (size_t)st * 32) {
+                if (s && in.pts < from) {
+                    reply('s', 0, 0, 0, in.pts);
+                } else if (s && (size_t)(ow * oh + 2 * cw * ch) <= bufsz && (size_t)in.off + (size_t)(st * sl * 3 / 2) <= z + (size_t)st * 32) {
                     int64_t t = ms();
                     uint8_t *d = mem + (size_t)b * bufsz;
                     s += in.off;
@@ -366,6 +370,50 @@ static void session(const msg_t *o, uint8_t *mem, size_t bufsz)
         _exit(1); /* started again: nothing of this is left */
 }
 
+/* The first video after a start had 20 to 60 pictures come too late: the library and the chip set up much only when
+ * they are used. So a few grey pictures go through before anybody waits for one. */
+static void warm(void)
+{
+    enum { W = 1920, H = 1080, N = sizeof warm_len / sizeof *warm_len };
+    int64_t t = ms();
+    void *k = codec_open(W, H);
+    uint8_t *to = k ? malloc(W * H / 4) : NULL;
+    int sent = 0, at = 0, got = 0, end = 0;
+    while (to && !end && ms() - t < 5000) {
+        int n = sent <= N ? A.in(k, 0) : -1;
+        if (n >= 0) {
+            size_t cap = 0, z = sent < N ? warm_len[sent] : 0;
+            uint8_t *d = A.inbuf(k, (size_t)n, &cap);
+            if (!d || z > cap)
+                break;
+            memcpy(d, warm_pic + at, z);
+            A.queue(k, (size_t)n, 0, z, (uint64_t)sent * 41667, sent < N ? 0 : 4);
+            at += (int)z;
+            sent++;
+        }
+        info_t in;
+        n = A.out(k, &in, 10000);
+        if (n >= 0) {
+            size_t z = 0;
+            uint8_t *s = in.size ? A.outbuf(k, (size_t)n, &z) : NULL;
+            if (s && z >= (size_t)in.off + W * H) {
+                plane(to, s + in.off, W, W, H, 1);
+                got++;
+            }
+            A.release(k, (size_t)n, 0);
+            end = in.fl & 4;
+        } else if (n != -1 && n != -2 && n != -3) {
+            break;
+        }
+    }
+    free(to);
+    if (k) {
+        A.stop(k);
+        A.del(k);
+    }
+    say("codec: warmed up with %d pictures in %d ms", got, (int)(ms() - t));
+}
+
 int main(int c, char **v)
 {
     (void)v;
@@ -378,6 +426,9 @@ int main(int c, char **v)
     int l = abstract_listen("bspcodec");
     if (l < 0 || load() < 0)
         return 1;
+    pollfd_t p = { l, P_IN, 0 };
+    if (!poll(&p, 1, 3000)) /* unless a video is waiting already; the home screen first */
+        warm();
     for (;;) {
         fd = root_accept(l);
         if (fd < 0) {

@@ -663,6 +663,9 @@ static int dec_step(dec_t *D, char *err, size_t errn)
 /* ---- video files ---- */
 
 #define AUDIO_GAP_MAX 1.5  /* sound this far behind the picture: missing, fill with silence */
+#define KEY_CLOSE     0.5  /* s: pictures decoded before the wanted one without anybody noticing */
+#define KEY_SLACK_MAX 5.0  /* s: a long skip may end this far from where it was aimed */
+#define HOLD_MAX_MS   8000 /* the sound waits this long for the first picture, then goes on without it */
 #define AUDIO_JITTER  0.04 /* timestamp wobble tolerated before correcting */
 
 /* silence up to media time t */
@@ -821,11 +824,34 @@ static int dec_step_video(dec_t *D, char *err, size_t errn)
     return D->nout;
 }
 
+/* Where a skip to pos in a video really goes. Everything from the key picture
+ * before pos has to be decoded first, and these can be 10 s apart: seconds of
+ * waiting on a slow decoder. A key picture close enough (slack, seconds) is
+ * shown at once. Without one, or without a table of them, it stays pos. */
+static double key_near(const dec_t *D, double pos, double slack)
+{
+    AVStream *st = D->fmt->streams[D->vidx];
+    int64_t ts = (int64_t)((pos + D->t0) / av_q2d(st->time_base));
+    const AVIndexEntry *a = avformat_index_get_entry_from_timestamp(st, ts, AVSEEK_FLAG_BACKWARD);
+    const AVIndexEntry *b = avformat_index_get_entry_from_timestamp(st, ts, 0);
+    /* MP4 has the times of decoding there: a key picture is shown that many pictures later */
+    double fps = av_q2d(st->avg_frame_rate), late = fps > 1 ? MAX(st->codecpar->video_delay, 0) / fps : 0;
+    double ta = a ? ts_sec(a->timestamp, st->time_base, D->t0) + late : -1e9;
+    double tb = b ? ts_sec(b->timestamp, st->time_base, D->t0) + late : 1e9;
+    if (ta > pos)
+        ta = -1e9;
+    if (pos - ta < KEY_CLOSE)
+        return pos; /* decoded in a moment */
+    double t = pos - ta <= tb - pos ? ta : tb;
+    return fabs(t - pos) <= slack && t >= 0 ? t : pos;
+}
+
 /* exact seek: from the keyframe before pos; video.c and the sound trimming
  * drop what lies before pos */
 static void dec_seek_video(dec_t *D, double pos)
 {
-    int64_t ts = (int64_t)((pos + D->t0) * AV_TIME_BASE);
+    /* 2 ms more: a position that is a key picture's own time finds that one in spite of rounding */
+    int64_t ts = (int64_t)((pos + D->t0 + 0.002) * AV_TIME_BASE);
     if (avformat_seek_file(D->fmt, -1, INT64_MIN, ts, ts, 0) < 0)
         av_seek_frame(D->fmt, -1, ts, AVSEEK_FLAG_BACKWARD);
     if (D->afmt) {
@@ -877,6 +903,7 @@ static struct {
     int cmd;
     char *cmd_path;
     double cmd_pos;
+    double cmd_slack; /* CMD_SEEK in a video: how far from cmd_pos it may end */
     int cmd_video; /* CMD_PLAY of a video file, with cmd_vopts */
     video_opts_t cmd_vopts;
     uint32_t gen;
@@ -892,6 +919,7 @@ static struct {
     uint64_t frames_out;
     long delay;
     int64_t upd_us; /* when frames_out/delay were measured (clock interpolation) */
+    int64_t skip_at; /* ms: a skip in a video whose sound has not come yet (0: none) */
     audio_status_t st;
     media_tracks_t tracks;
 
@@ -1009,7 +1037,8 @@ static void *dec_main(void *arg)
         if (A.cmd != CMD_NONE) {
             int cmd = A.cmd;
             char *path = A.cmd_path;
-            double pos = A.cmd_pos;
+            double pos = A.cmd_pos, slack = A.cmd_slack;
+            uint32_t cmd_gen = A.gen;
             int vmode = A.cmd_video;
             video_opts_t vo = A.cmd_vopts;
             A.cmd = CMD_NONE;
@@ -1100,9 +1129,14 @@ static void *dec_main(void *arg)
                 dec_close(&D);
                 pthread_mutex_lock(&A.lk);
             } else if (cmd == CMD_SEEK) {
+                double to = D.fmt && D.video ? key_near(&D, pos, slack) : pos;
                 if (D.fmt)
-                    dec_seek(&D, pos);
+                    dec_seek(&D, to);
                 pthread_mutex_lock(&A.lk);
+                if (to != pos && A.gen == cmd_gen && A.cmd == CMD_NONE) { /* nothing was fed yet */
+                    A.base_pos = to;
+                    video_start_at(A.gen, to);
+                }
             } else {
                 pthread_mutex_lock(&A.lk);
             }
@@ -1361,6 +1395,23 @@ static size_t pcm_whole_blocks(snd_pcm_t *p)
     return block;
 }
 
+/* A video starts with its picture: after a skip the decoder needs up to some
+ * seconds to get there, and the sound (the clock of the pictures) waits. */
+static int sound_waits(uint32_t *gen, int64_t *since) /* locked; since < 0: this skip is over */
+{
+    int64_t now = now_ms();
+    if (*gen != A.gen || !*since) {
+        *gen = A.gen;
+        *since = now;
+    }
+    if (!A.st.video || *since < 0)
+        return 0;
+    if (video_first_pending(A.gen, A.fill + LOW_WATER >= RING_FRAMES) && now - *since < HOLD_MAX_MS)
+        return 1;
+    *since = -1;
+    return 0;
+}
+
 static void *out_main(void *arg)
 {
     (void)arg;
@@ -1368,6 +1419,8 @@ static void *out_main(void *arg)
     int pcm_rate = 0, pcm_paused = 0, reported = 0, pcm_game = 0;
     uint32_t seen_gen = 0;
     int64_t retry_at = 0;
+    uint32_t wait_gen = 0;
+    int64_t wait_since = 0;
     size_t block = 0, bufn = CHUNK_FRAMES; /* see pcm_whole_blocks() */
     int16_t *buf = xmalloc(bufn * 2 * sizeof(int16_t));
     eq_state_t eq;
@@ -1412,6 +1465,10 @@ static void *out_main(void *arg)
         }
 
         int playing = A.st.state == AS_PLAYING && !A.paused;
+        if (playing && A.fill > 0 && sound_waits(&wait_gen, &wait_since)) {
+            cond_wait_ms(10);
+            continue;
+        }
         if (!playing || A.fill == 0) {
             if (playing && A.dec_eof && A.fill == 0) {
                 /* end of track: let ALSA play out its buffer, then report */
@@ -1569,6 +1626,10 @@ static void *out_main(void *arg)
             notify(AEV_DEVICE);
         }
         if (g == A.gen) {
+            if (A.skip_at) {
+                LOG("audio: sound goes on %d ms after the skip", (int)(now_ms() - A.skip_at));
+                A.skip_at = 0;
+            }
             A.frames_out += n - MIN(n, (size_t)(left > 0 ? left : 0));
             A.delay = (long)d;
             A.upd_us = now_us();
@@ -1795,11 +1856,18 @@ void audio_seek(double pos)
         A.base_pos = pos;
     } else if (A.st.state == AS_PLAYING || A.st.state == AS_PAUSED ||
                A.st.state == AS_LOADING) {
+        double from = A.base_pos;
+        if (A.rate > 0 && (long)A.frames_out > A.delay)
+            from += (double)((long)A.frames_out - A.delay) / A.rate;
         A.cmd = CMD_SEEK;
         A.cmd_pos = pos;
+        A.cmd_slack = MIN(fabs(pos - from) * 0.1, KEY_SLACK_MAX); /* 1 s for 10 s: it must not end where it began */
         ring_flush();
-        if (A.st.video)
+        A.skip_at = 0;
+        if (A.st.video) {
             video_flush(A.gen, pos);
+            A.skip_at = now_ms();
+        }
         A.base_pos = pos;
     }
     pthread_cond_broadcast(&A.cv);

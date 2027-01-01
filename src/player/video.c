@@ -12,7 +12,8 @@
  * `gen` is the audio engine's generation: it changes on every seek, so
  * packets and pictures from before a seek are recognised and dropped.
  * Locking: V.lk is never held while calling into audio.c; audio.c may call
- * video_begin/close/flush with its own lock held (order: audio -> video). */
+ * video_begin/close/flush/first_pending with its own lock held (order: audio ->
+ * video), so audio_clock() and audio_clock_age() are never called with V.lk held. */
 #include "video.h"
 #include "audio.h"
 #include "gfx.h"
@@ -44,6 +45,8 @@
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
+
+#include "yuvpx.h"
 
 #define NSLOT         4
 #define MAX_PKTS      3000
@@ -98,6 +101,9 @@ static struct {
     int rotation, want_hw;
     int live; /* live stream (Android Auto): newest picture at once, no clock */
     double drop_before;
+    int64_t skip_at; /* ms: a skip whose first picture has not come yet (0: none) */
+    int first_due;  /* no picture is ready yet since the start or the last skip: the sound waits */
+    int busy;       /* the decoder has a packet in hand */
     int need_first; /* show the next picture at once (start, seek while paused) */
     int eof;
     uint32_t eof_gen;
@@ -239,7 +245,8 @@ static void begin(const AVCodecParameters *par, int tb_num, int tb_den, double t
     V.live = live;
     V.gen = gen;
     V.drop_before = drop_before;
-    V.need_first = 1;
+    V.skip_at = 0;
+    V.need_first = V.first_due = 1;
     V.eof = 0;
     V.active = 1;
     V.par_serial++;
@@ -300,10 +307,27 @@ void video_flush(uint32_t gen, double drop_before)
     queue_clear();
     ready_clear(); /* the picture on screen stays until the new one is ready */
     V.drop_before = drop_before;
-    V.need_first = 1;
+    V.skip_at = now_ms();
+    V.need_first = V.first_due = 1;
     V.eof = 0;
     pthread_cond_broadcast(&V.cv);
     pthread_mutex_unlock(&V.lk);
+}
+
+void video_start_at(uint32_t gen, double drop_before)
+{
+    pthread_mutex_lock(&V.lk);
+    if (gen == V.gen)
+        V.drop_before = drop_before;
+    pthread_mutex_unlock(&V.lk);
+}
+
+int video_first_pending(uint32_t gen, int full)
+{
+    pthread_mutex_lock(&V.lk);
+    int r = V.active && !V.live && gen == V.gen && V.first_due && !V.failed && !(full && !V.npkt && !V.busy);
+    pthread_mutex_unlock(&V.lk);
+    return r;
 }
 
 int video_feed(const AVPacket *pkt, uint32_t gen)
@@ -584,6 +608,7 @@ typedef struct {
     int ysw, ysh, ysf, ydf;
     uint8_t *row;
     size_t row_cap;
+    yuvpx_t *own; /* the faster way for planar 4:2:0 */
 } conv_t;
 
 static int ncpu(void)
@@ -671,6 +696,8 @@ static int convert(conv_t *cv, const AVFrame *f, int cx, int cy, int cw, int ch,
         cv->sws = sws_make(cw, ch, f->format, dw, dh);
         if (!cv->sws)
             return -1;
+        yuvpx_free(cv->own);
+        cv->own = YUVPX_FAST && (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P) ? yuvpx_new(cw, ch, dw, dh) : NULL;
         cv->sw = cw;
         cv->sh = ch;
         cv->sf = f->format;
@@ -679,6 +706,11 @@ static int convert(conv_t *cv, const AVFrame *f, int cx, int cy, int cw, int ch,
     }
     uint8_t *planes[4];
     crop_planes(f, cx, cy, planes);
+    if (cv->own) {
+        const uint8_t *p[3] = { planes[0], planes[1], planes[2] };
+        yuvpx_run(cv->own, p, f->linesize, f->format == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG, dst, dw);
+        return 0;
+    }
 #if LIBSWSCALE_VERSION_MAJOR >= 6
     /* sws_scale_frame() is the call that uses the slice threads */
     if (!cv->src)
@@ -716,6 +748,7 @@ static void conv_free(conv_t *cv)
 {
     sws_freeContext(cv->sws);
     sws_freeContext(cv->ysws);
+    yuvpx_free(cv->own);
     free(cv->row);
     av_frame_free(&cv->src);
     av_frame_free(&cv->dst);
@@ -896,6 +929,7 @@ typedef struct {
     int no_import;  /* its pictures cannot go to the video layer as they are: copied */
     int told;       /* the log has the way the pictures take */
     AVFrame *swf;   /* a DRM picture copied to ordinary memory */
+    int early;       /* the packets are from before the place of a skip */
     int skip_level;  /* 0 normal, 1 no loop filter, 2 also skip non-reference pictures */
     int64_t last_conv; /* ms */
     int64_t waited;       /* us this packet's pictures waited for a free slot */
@@ -920,8 +954,50 @@ static void adapt_skip(vdec_t *d, double lag)
     if (lvl != d->skip_level) {
         d->skip_level = lvl;
         d->cc->skip_loop_filter = lvl >= 1 ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
-        d->cc->skip_frame = lvl >= 2 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+        d->cc->skip_frame = lvl >= 2 || d->early ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
     }
+}
+
+/* H.264 with the length before each part (MP4, Matroska): no other picture
+ * needs this one */
+static int not_needed(const AVCodecParameters *par, const AVPacket *p)
+{
+    if (par->codec_id != AV_CODEC_ID_H264 || par->extradata_size < 7 || par->extradata[0] != 1)
+        return 0;
+    int ln = (par->extradata[4] & 3) + 1, seen = 0;
+    for (int at = 0; at + ln < p->size;) {
+        uint32_t n = 0;
+        for (int i = 0; i < ln; i++)
+            n = n << 8 | p->data[at + i];
+        at += ln;
+        if (n == 0 || n > (uint32_t)(p->size - at))
+            return 0;
+        int type = p->data[at] & 31, ref = p->data[at] >> 5 & 3;
+        if (type >= 1 && type <= 5) {
+            if (ref)
+                return 0;
+            seen = 1;
+        }
+        at += (int)n;
+    }
+    return seen;
+}
+
+/* On the way from the key picture to the place of a skip: what is neither
+ * shown nor needed is left out. 1 = this packet goes nowhere.
+ * Not with interlaced videos: the two fields of a picture may be two packets,
+ * and one of them alone damages the pictures after it. */
+static int catch_up(vdec_t *d, const AVCodecParameters *par, const AVPacket *p, double drop_before, double t0, AVRational tb)
+{
+    if (par->field_order != AV_FIELD_UNKNOWN && par->field_order != AV_FIELD_PROGRESSIVE)
+        return 0;
+    int early = p->pts != AV_NOPTS_VALUE && p->pts * av_q2d(tb) - t0 < drop_before - 0.001;
+    if (early != d->early) {
+        d->early = early;
+        if (!d->hw)
+            d->cc->skip_frame = early || d->skip_level >= 2 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+    }
+    return early && d->hw && not_needed(par, p);
 }
 
 /* the slot's hardware picture, if it holds one: the display's view first,
@@ -1126,6 +1202,7 @@ static void handle_frame(vdec_t *d, AVFrame *f, uint32_t gen)
     if (!ok)
         ok = render_frame(&d->cv, df, rot, sw, sh, fit, &s->px, &s->cap, &w, &h) == 0;
     d->last_conv = now_ms();
+    int skip_ms = -1;
 
     pthread_mutex_lock(&V.lk);
     if (ok && gen == V.gen && V.active && V.rq_n < NSLOT) {
@@ -1136,21 +1213,26 @@ static void handle_frame(vdec_t *d, AVFrame *f, uint32_t gen)
         s->pts = t;
         V.rq[(V.rq_head + V.rq_n) % NSLOT] = si;
         V.rq_n++;
+        V.first_due = 0;
         notify();
+        skip_ms = V.skip_at ? (int)(now_ms() - V.skip_at) : -1;
+        V.skip_at = 0;
     } else {
         s->state = SL_FREE;
     }
     pthread_cond_broadcast(&V.cv);
     pthread_mutex_unlock(&V.lk);
+    if (skip_ms >= 0)
+        LOG("video: picture %.2f s ready %d ms after the skip", t, skip_ms);
 }
 
 /* FFmpeg's decoder, or the one of a phone's chip (then cc is only there to be filled) */
 static int dec_send(vdec_t *d, const AVPacket *p) { return d->ph ? phdec_send(d->ph, p) : avcodec_send_packet(d->cc, p); }
 static int dec_receive(vdec_t *d, AVFrame *f) { return d->ph ? phdec_receive(d->ph, f) : avcodec_receive_frame(d->cc, f); }
-static void dec_flush(vdec_t *d)
+static void dec_flush(vdec_t *d, double from, double t0, AVRational tb)
 {
-    if (d->ph)
-        phdec_flush(d->ph);
+    if (d->ph) /* 2 ms less: what is left out here must not be missing because of rounding */
+        phdec_flush(d->ph, from > 0 ? (int64_t)((from + t0 - 0.002) / av_q2d(tb)) : AV_NOPTS_VALUE);
     else
         avcodec_flush_buffers(d->cc);
 }
@@ -1198,6 +1280,7 @@ static void *video_main(void *arg)
     AVRational tb = { 1, 1000 };
     uint32_t serial = 0, cur_gen = 0;
     int sent_eof = 0, no_frames = 0, live = 0;
+    long left_out = 0;
     AVFrame *f = av_frame_alloc();
 
     pthread_mutex_lock(&V.lk);
@@ -1225,7 +1308,7 @@ static void *video_main(void *arg)
                 else
                     LOG("video: no decoder for %s", name);
             }
-            d.skip_level = 0;
+            d.skip_level = d.early = 0;
             d.yuv_failed = 0;
             d.frames = 0;
             d.last_pts = 0;
@@ -1243,19 +1326,23 @@ static void *video_main(void *arg)
             continue;
         }
         pnode_t *n = V.head;
+        V.busy = 0;
         if (!n) {
             if (d.cc && V.active && V.eof && V.eof_gen == V.gen && !sent_eof) {
                 /* end of file: let the decoder hand out its last pictures */
                 uint32_t g = V.gen;
+                double from = V.drop_before, t0 = V.t0;
                 sent_eof = 1;
                 pthread_mutex_unlock(&V.lk);
                 if (cur_gen != g) {
-                    dec_flush(&d);
+                    dec_flush(&d, from, t0, tb);
                     cur_gen = g;
                 }
                 dec_send(&d, NULL);
                 receive_all(&d, f, g);
                 pthread_mutex_lock(&V.lk);
+                if (g == V.gen)
+                    V.first_due = 0; /* all pictures were before the place: no more to wait for */
                 continue;
             }
             if (d.cc && V.active && !V.eof)
@@ -1270,6 +1357,7 @@ static void *video_main(void *arg)
             V.tail = NULL;
         V.npkt--;
         V.bytes -= (size_t)n->pkt->size;
+        V.busy = 1;
         pthread_cond_broadcast(&V.cv); /* room for the feeder */
         uint32_t g = n->gen;
         if (g != V.gen || !d.cc) { /* stale, or nothing can decode it */
@@ -1278,13 +1366,19 @@ static void *video_main(void *arg)
             pthread_mutex_lock(&V.lk);
             continue;
         }
+        double drop_before = V.drop_before, t0 = V.t0;
         pthread_mutex_unlock(&V.lk);
 
         if (cur_gen != g || sent_eof) { /* after a seek */
-            dec_flush(&d);
+            dec_flush(&d, drop_before, t0, tb);
             cur_gen = g;
             sent_eof = 0;
             d.last_conv = 0;
+        }
+        if (!live && par && catch_up(&d, par, n->pkt, drop_before, t0, tb)) {
+            node_free(n);
+            pthread_mutex_lock(&V.lk);
+            continue;
         }
         long before = d.frames;
         int r = 0;
@@ -1328,7 +1422,9 @@ static void *video_main(void *arg)
                 V.dec_max = ms;
             pthread_mutex_unlock(&V.lk);
         }
-        no_frames = d.frames > before ? 0 : no_frames + 1;
+        long left = d.ph ? phdec_left_out(d.ph) : 0;
+        no_frames = d.frames > before || left != left_out ? 0 : no_frames + 1;
+        left_out = left;
         if (d.hw && (no_frames > 90 || (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_INVALIDDATA))) {
             /* the hardware decoder does not cope with this stream */
             LOG("video: hardware decoder failed (%d), switching to software", r);
@@ -1479,7 +1575,7 @@ int video_take(vframe_t *out, double *wait)
     pthread_mutex_lock(&V.lk);
     int live = V.live;
     pthread_mutex_unlock(&V.lk);
-    double clk = live ? 0 : video_clock();
+    double clk = live ? 0 : video_clock(), age = live ? -1 : audio_clock_age();
     int got = 0;
     char late[520] = "";
     pthread_mutex_lock(&V.lk);
@@ -1531,7 +1627,7 @@ int video_take(vframe_t *out, double *wait)
                          "video: late: picture %.3f s taken %.0f ms after its time, %d more ready; %.0f ms since the "
                          "last picture was taken:%s; sound clock measured %.0f ms ago",
                          V.slot[s].pts, ms, V.rq_n - 1, V.took_us ? (double)(now_us() - V.took_us) / 1000.0 : 0.0,
-                         V.trace[0] ? V.trace : " nothing timed", audio_clock_age());
+                         V.trace[0] ? V.trace : " nothing timed", age);
             }
         }
         V.trace[0] = 0;
@@ -1591,6 +1687,7 @@ static void trace_add(const char *what, double ms)
 void video_note_far(double wait)
 {
     char line[300] = "";
+    double age = audio_clock_age();
     pthread_mutex_lock(&V.lk);
     if (V.active && !V.live && !V.eof && !V.need_first && V.nshown > 0 && V.lines < LATE_LINES) {
         int nfree = 0, nfill = 0, nshown = 0;
@@ -1604,12 +1701,12 @@ void video_note_far(double wait)
             snprintf(line, sizeof line,
                      "video: no picture ready %.0f ms after the last one was taken (places: %d free, %d being filled, "
                      "%d shown); sound clock measured %.0f ms ago",
-                     V.took_us ? (double)(now_us() - V.took_us) / 1000.0 : 0.0, nfree, nfill, nshown, audio_clock_age());
+                     V.took_us ? (double)(now_us() - V.took_us) / 1000.0 : 0.0, nfree, nfill, nshown, age);
         else
             snprintf(line, sizeof line,
                      "video: the next picture is %.0f ms ahead of the sound clock, %d ready, %.0f ms after the last one "
                      "was taken; sound clock measured %.0f ms ago",
-                     wait * 1000.0, V.rq_n, V.took_us ? (double)(now_us() - V.took_us) / 1000.0 : 0.0, audio_clock_age());
+                     wait * 1000.0, V.rq_n, V.took_us ? (double)(now_us() - V.took_us) / 1000.0 : 0.0, age);
     }
     pthread_mutex_unlock(&V.lk);
     if (line[0])
@@ -2082,7 +2179,7 @@ int video_decode_test(const char *path)
     double target = dur > 2 ? dur / 2 : 0, landed = -1;
     int64_t ts = (int64_t)((target + t0) * AV_TIME_BASE);
     avformat_seek_file(fmt, -1, INT64_MIN, ts, ts, 0);
-    dec_flush(&d);
+    dec_flush(&d, target, t0, st->time_base);
     for (int i = 0; i < 2000 && landed < 0; i++) {
         int r = av_read_frame(fmt, pkt);
         int e;
@@ -2143,4 +2240,53 @@ out:
     avformat_close_input(&fmt);
     sub_clear();
     return ret;
+}
+
+/* --skip-test: skips in a video with sound: the sound may only go on once the
+ * first picture is there, and that one is where it should be. The output "null"
+ * takes the sound at once, so a sound that does not wait is seen at once. */
+int video_skip_selftest(const char *path)
+{
+    /* the clip has a key picture every 5 s: {from, to, where it has to end} */
+    static const double at[][3] = { { 0, 14.4, 15 }, { 15, 8, 8 }, { 8, 9.5, 9.5 }, { 3, 18, 18 }, { 18, 0, 0 }, { 2, 5.2, 5.2 } };
+    audio_output_t o = { .id = "null", .label = "null", .pcm = { "null" } };
+    int bad = 0;
+    if (audio_init() < 0 || video_init() < 0)
+        return 1;
+    audio_set_output(&o);
+    video_set_screen(640, 360, VFIT_FIT);
+    for (unsigned i = 0; i < sizeof at / sizeof *at; i++) {
+        video_opts_t vo = { .astream = -1, .sstream = -1 };
+        audio_status_t st;
+        audio_play_video(path, at[i][0], 1, &vo);
+        int64_t t0 = now_ms();
+        do {
+            usleep(2000);
+            audio_get_status(&st);
+        } while (st.state != AS_PAUSED && now_ms() - t0 < 5000);
+        t0 = now_ms();
+        audio_seek(at[i][1]);
+        audio_set_paused(0);
+        vframe_t f = { .pts = -1 };
+        int early = 0, got = 0;
+        while (!got && now_ms() - t0 < 6000) {
+            double clk = audio_clock(); /* first the clock: when it has moved, the picture must be there */
+            got = video_take(&f, NULL);
+            early |= !got && clk > at[i][2] + 0.01;
+            usleep(500);
+        }
+        int ms = (int)(now_ms() - t0), ok = got && !early && fabs(f.pts - at[i][2]) < 0.06;
+        int goes = 0; /* or it is over already: "null" takes the last seconds in a moment */
+        for (t0 = now_ms(); ok && !goes && now_ms() - t0 < 3000; usleep(1000)) {
+            audio_get_status(&st);
+            goes = audio_clock() >= at[i][2] + 0.2 || st.state == AS_STOPPED;
+        }
+        printf("skip from %.1f to %.1f s: picture %.2f s after %d ms, sound %s, %s\n", at[i][0], at[i][1], f.pts, ms,
+               early ? "TOO EARLY" : goes ? "after it" : "MISSING", ok && goes ? "ok" : "WRONG");
+        bad += !(ok && goes);
+        audio_stop();
+    }
+    audio_shutdown();
+    video_shutdown();
+    return bad > 0;
 }

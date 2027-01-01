@@ -4,10 +4,12 @@
 # (BSPlayer-GT-I9082.cmd) and for updates over the air (sysupdate).
 #   sysinstall install PACKAGE.tar.gz [SHA256]   next start = this version
 #   sysinstall remove                            Android starts by itself again
+#   sysinstall clean PACKAGE.tar.gz [SHA256]     deletes Android for good; the package is the one that runs
 #   sysinstall backup FOLDER                     copies of the two partitions, for the PC
 #   sysinstall status
 # The last line is "ok ..." or "err ...". Never touches another partition than
-# the two the phone can start from, and /data/bsplayer.
+# the two the phone can start from, and /data/bsplayer ("clean": Android's files
+# in /system and /data as well).
 B=${BSP_BUSYBOX:-/data/bsplayer/root/bin/busybox}
 [ -x "$B" ] || B=$(dirname "$0")/busybox
 D=${BSP_DIR:-/data/bsplayer}
@@ -15,6 +17,8 @@ BY=${BSP_PARTS:-/dev/block/platform/sdhci.1/by-name}
 BOOT=$BY/KERNEL
 RECO=$BY/RECOVERY
 SIZE=8388608
+SYS=${BSP_SYS:-/system}
+DATA=${BSP_DATA:-/data}
 PATH=$PATH:/sbin:/system/bin:/system/xbin
 say() { echo "$1"; [ -n "$BSP_STATUS" ] && echo "run $1" > "$BSP_STATUS"; }
 err() {
@@ -76,6 +80,7 @@ start_image() {
 	want="bsplayer $("$MK" version)"
 	say "Start partition: $k, recovery partition: $r"
 	A=$D/boot/android.img
+	[ -e "$D/no-android" ] && [ -f "$D/boot/phone.img" ] && A=$D/boot/phone.img
 	if [ "$k" = android ]; then
 		save "$BOOT" "$A"
 	elif [ ! -f "$A" ] && [ "$r" = android ]; then
@@ -84,7 +89,10 @@ start_image() {
 	[ -f "$A" ] && [ "$(kind "$A")" = android ] || err "Android's start image was not found on this phone"
 	[ "$r" = recovery ] && [ ! -f "$D/boot/recovery.img" ] && save "$RECO" "$D/boot/recovery.img"
 	case "$k" in
-	"$want") [ -n "$BSP_FORCE_BOOT" ] || { [ "$r" = android ] && return 0; } ;;
+	"$want") [ -n "$BSP_FORCE_BOOT" ] || case "$r" in
+		android) [ -e "$D/no-android" ] || return 0 ;;
+		bsplayer*) [ -e "$D/no-android" ] && return 0 ;;
+		esac ;;
 	esac
 	say "Making the start image"
 	$B mkdir -p "$D/boot/parts"
@@ -92,7 +100,14 @@ start_image() {
 	"$MK" make "$A" "$D/boot/new.img" "$D/boot/parts" || err "the start image could not be made"
 	$B rm -rf "$D/boot/parts"
 	[ "$(kind "$D/boot/new.img")" = "$want" ] || err "the new start image is not right"
-	if [ "$r" != android ]; then
+	if [ -e "$D/no-android" ]; then
+		# a start image of BSPlayer in both: the older one stays as it is, it is known to work
+		case "$r" in
+		bsplayer*) ;;
+		*) flash "$D/boot/new.img" "$RECO" || err "the recovery partition could not be written" ;;
+		esac
+		A=$D/boot/bsplayer.img # what goes back when writing fails
+	elif [ "$r" != android ]; then
 		say "Writing Android to the recovery partition"
 		flash "$A" "$RECO" || {
 			[ "$k" = android ] && err "the recovery partition could not be written; Android still starts as before"
@@ -101,7 +116,7 @@ start_image() {
 	fi
 	say "Writing BSPlayer to the start partition"
 	flash "$D/boot/new.img" "$BOOT" || {
-		flash "$A" "$BOOT" && err "the start partition could not be written; Android is back in it"
+		flash "$A" "$BOOT" && err "the start partition could not be written; it has what was in it before"
 		err "the start partition could not be written. Do not switch the phone off: start it with the recovery partition (adb reboot recovery)"
 	}
 	$B mv "$D/boot/new.img" "$D/boot/bsplayer.img"
@@ -141,8 +156,88 @@ install() {
 	echo "ok BSPlayer $v is installed and runs after the next restart"
 }
 
+# For good: afterwards BSPlayer is the only system. The driver files in /system stay, calls,
+# camera, Bluetooth, GPS and the video decoder need them.
+clean() {
+	[ -f "$1" ] || err "package $1 not found"
+	checks
+	MK=$D/root/sbin/mkboot
+	v=$(cat "$D/root/etc/bsplayer-release" 2>/dev/null)
+	[ -x "$MK" ] && [ -n "$v" ] || err "BSPlayer is not installed"
+	[ ! -e "$D/root.new/.ready" ] || err "restart the phone first: an update is waiting"
+	[ "$(kind "$BOOT")" = "bsplayer $("$MK" version)" ] || err "the phone does not start BSPlayer $v by itself. Install it again first"
+	[ -n "$BSP_TEST" ] || $B grep -q " $D/root/proc " /proc/mounts || err "start the phone with BSPlayer first, not with Android"
+	[ -z "$2" ] || [ "$(sum "$1")" = "$2" ] || err "the package is damaged (checksum)"
+	# every later start image is made from this one
+	if [ ! -f "$D/boot/phone.img" ] && [ "$(kind "$D/boot/android.img" 2>/dev/null)" != android ]; then
+		[ "$(kind "$RECO")" = android ] || err "the phone's own start image is not in $D/boot"
+		save "$RECO" "$D/boot/android.img"
+	fi
+	say "Keeping BSPlayer $v as the version to fall back on"
+	$B cp "$1" "$D/rescue.tmp" && [ "$(sum "$D/rescue.tmp")" = "$(sum "$1")" ] || { rm -f "$D/rescue.tmp"; err "no space for the rescue version"; }
+	[ "$($B tar -xzOf "$D/rescue.tmp" root/etc/bsplayer-release)" = "$v" ] || { rm -f "$D/rescue.tmp"; err "the package is not the version that runs ($v)"; }
+	$B chmod 600 "$D/rescue.tmp"
+	$B mv "$D/rescue.tmp" "$D/rescue.tar.gz"
+	: > "$D/no-android"
+	# should the phone go back to the version before: that one's installer has to know this, too
+	[ -d "$D/root.old/usr/lib/tinymusic" ] && $B cp "$D/root/usr/lib/tinymusic/sysinstall" "$D/root.old/usr/lib/tinymusic/sysinstall"
+	sync
+	case "$(kind "$RECO")" in
+	bsplayer*) ;;
+	*)
+		say "Writing BSPlayer to the recovery partition, in Android's place"
+		$B dd if="$BOOT" of="$D/boot/new.img" bs=65536 2>/dev/null
+		flash "$D/boot/new.img" "$RECO" || {
+			flash "$D/boot/android.img" "$RECO" && rm -f "$D/no-android"
+			err "the recovery partition could not be written. Android was not removed"
+		}
+		rm -f "$D/boot/new.img"
+		;;
+	esac
+	# under another name: installers from before this do not find it, and so cannot put the
+	# start image of an Android that is not there any more into the recovery partition
+	[ -f "$D/boot/android.img" ] && $B mv "$D/boot/android.img" "$D/boot/phone.img"
+	sync
+	say "Deleting Android's apps and their data"
+	# without Android running nothing of this is in use. Not touched: media (the user's files),
+	# misc but for the lines below, property, gps, local, bsplayer
+	for f in app app-asec app-lib app-private dalvik-cache data resource-cache backup anr tombstones; do
+		[ -d "$DATA/$f" ] && $B find "$DATA/$f" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+	done
+	for f in "$DATA"/user/*; do # 0 is a link to data
+		[ -L "$f" ] || [ ! -d "$f" ] || rm -rf "$f"
+	done
+	for f in gesture.key password.key users packages.xml packages.list package-usage.list appops.xml locksettings.db locksettings.db-shm locksettings.db-wal \
+		accounts.db sync usagestats registered_services shared_prefs inputmethod recent_images recent_tasks procstats netstats \
+		batterystats.bin batterystats-checkin.bin dockbatterystats.bin dropbox install_sessions install_sessions.xml job profiles.xml \
+		theme uiderrors.txt device_policies.xml called_pre_boots.dat framework_atlas.config netpolicy.xml ifw cache; do
+		rm -rf "$DATA/system/$f"
+	done
+	for f in keystore keychain vpn sms user shared_relro; do
+		[ -d "$DATA/misc/$f" ] && $B find "$DATA/misc/$f" -mindepth 1 -type f -exec rm -f {} +
+	done
+	[ -d "$D/data/wifi" ] && rm -f "$DATA/misc/wifi/wpa_supplicant.conf" "$DATA/misc/wifi/networkHistory.txt"
+	rm -rf "$DATA/media/0/Android"
+	say "Deleting Android's system programs"
+	[ -n "$BSP_TEST" ] || mount -o remount,rw "$SYS" || err "$SYS cannot be changed; the apps' data is deleted"
+	for f in app priv-app framework media tts addon.d recovery-from-boot.p; do
+		rm -rf "${SYS:?}/$f"
+	done
+	sync
+	[ -n "$BSP_TEST" ] || mount -o remount,ro "$SYS"
+	for f in "$SYS/app" "$SYS/priv-app" "$SYS/framework"; do
+		[ ! -e "$f" ] || err "$f could not be deleted"
+	done
+	for f in app data dalvik-cache; do
+		[ -z "$($B ls -A "$DATA/$f" 2>/dev/null)" ] || err "$DATA/$f could not be emptied. Start this again"
+	done
+	rmdir "$D/lock" 2>/dev/null
+	echo "ok Android is removed. BSPlayer $v is the only system of this phone"
+}
+
 remove() {
 	checks
+	[ ! -e "$D/no-android" ] || err "Android was removed from this phone: there is nothing else to start"
 	MK=$D/root/sbin/mkboot
 	[ -x "$MK" ] || MK=$D/root.new/sbin/mkboot
 	A=$D/boot/android.img
@@ -161,12 +256,15 @@ lock() {
 	$B mkdir -p "$D"
 	# a lock from before the last start does not count
 	[ -d "$D/lock" ] && [ $(($($B date +%s) - $($B stat -c %Y "$D/lock"))) -gt "$($B cut -d. -f1 /proc/uptime)" ] && rmdir "$D/lock"
-	mkdir "$D/lock" 2>/dev/null || { echo "err another installation is running"; exit 1; }
+	mkdir "$D/lock" 2>/dev/null || { echo "err another installation is running. If not, restart the phone and try again"; exit 1; }
+	trap 'rmdir "$D/lock" 2>/dev/null' EXIT # the cable may come out in the middle
+	trap 'exit 1' HUP INT PIPE TERM
 }
 
 case "$1" in
 install) lock; install "$2" "$3" ;;
 remove) lock; remove ;;
+clean) lock; clean "$2" "$3" ;;
 backup)
 	for p in "$BOOT:start" "$RECO:recovery"; do
 		save "${p%:*}" "$2/${p##*:}-partition.img"
@@ -180,8 +278,9 @@ status)
 	[ -e "$D/root.new/.ready" ] && echo "next $(cat "$D/root.new/etc/bsplayer-release")"
 	[ -f "$D/root.old/etc/bsplayer-release" ] && echo "before $(cat "$D/root.old/etc/bsplayer-release")"
 	[ -x "$MK" ] && echo "start partition: $(kind "$BOOT")" && echo "recovery partition: $(kind "$RECO")"
+	[ -e "$D/no-android" ] && echo "Android: removed"
 	[ -f "$D/log/gave-up.txt" ] && echo "note: $(cat "$D/log/gave-up.txt")"
 	echo ok
 	;;
-*) echo "err sysinstall install PACKAGE [SHA256] | remove | status"; exit 2 ;;
+*) echo "err sysinstall install PACKAGE [SHA256] | clean PACKAGE [SHA256] | remove | status"; exit 2 ;;
 esac

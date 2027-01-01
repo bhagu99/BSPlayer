@@ -208,11 +208,16 @@ ff -f lavfi -i "color=red@0.3:s=320x240:r=5:d=3,format=rgba" -c:v png "$OUT/clip
 mapfile -d '' VIDEOS < <(find "$MUSIC" "$OUT/clips" -type f \( -name '*.mp4' -o -name '*.mkv' -o -name '*.avi' \) -print0 | sort -z)
 "$PLAYER" --video-test "${VIDEOS[@]}" | tee "$OUT/video-test.txt"
 
+echo "==> skips in a video: the sound waits for the picture"
+ff -f lavfi -i "testsrc2=s=1280x720:r=25:d=20" -f lavfi -i "sine=440:d=20" -c:v libx264 -preset veryfast -g 125 -sc_threshold 0 -pix_fmt yuv420p -c:a aac "$OUT/skips.mp4"
+"$PLAYER" --skip-test "$OUT/skips.mp4" | tee "$OUT/skip-test.txt"
+
 echo "==> video test with the decoder of a phone's chip (a stand-in for bsp-codec): every picture comes, as with FFmpeg's"
 ${CC:-cc} -Wall -Wextra -O1 -g -o "$OUT/codec-stand-in" "$ROOT/tests/codec-stand-in.c" $(${PKG_CONFIG:-pkg-config} --cflags --libs libavcodec libavutil)
 "$OUT/codec-stand-in" > "$OUT/codec-stand-in.txt" 2>&1 & standin=$!
 for i in 1 2 3 4 5 6 7 8 9 10; do grep -q ready "$OUT/codec-stand-in.txt" && break; sleep 0.2; done
 BSP_CODEC=1 "$PLAYER" --video-test "${VIDEOS[@]}" | tee "$OUT/video-test-phone.txt" || { kill $standin; exit 1; }
+BSP_CODEC=1 "$PLAYER" --skip-test "$OUT/skips.mp4" | tee "$OUT/skip-test-phone.txt" || { kill $standin; exit 1; }
 kill $standin
 grep -q "h264 (phone)" "$OUT/video-test-phone.txt" || { echo "the phone's decoder was not used"; exit 1; }
 [ "$(grep -o 'frames=[0-9]*' "$OUT/video-test.txt")" = "$(grep -o 'frames=[0-9]*' "$OUT/video-test-phone.txt")" ] || { echo "pictures are missing"; exit 1; }
